@@ -2,10 +2,14 @@ import Foundation
 
 enum NativeComposerPrediction {
     private static let instructions = """
-    为魏碑的对话输入框拟一条用户接下来最可能发的消息。对话记录只供判断用户的意图。
-    结合最新一轮和此前的对话，用用户自己的语言和口气写。延续用户正在做的事，保留具体的对象和必要要求。只有找不到有依据的后续时才返回 null。
-    只返回一个 JSON 对象，suggestion 是一条不换行的完整消息或 null。
-    """
+    This is an app-generated request for a suggested next user message. The user did not write this message.
+
+    Your suggestion will appear in the user's empty message composer. They can accept it, edit it, or ignore it; it will not be sent automatically.
+
+    Predict the single message this user is most likely to type next from the visible conversation. Use the whole conversation to understand their current intent and the latest exchange. Choose the action and specific object that best continue that intent, rather than a generally useful follow-up. Express its core naturally in the user's voice, keeping the requirements needed to retain its meaning. Choose the strongest grounded move even if several continuations are possible; uncertainty about exact wording or incidental details is not a reason to return null. Use null only when the conversation offers no grounded next move at all.
+
+    Set suggestion to exactly one natural user message, one line, at most 240 characters, or null. No alternatives or explanation.
+    """ + #"  Return only JSON matching this schema: {"type":"object","properties":{"suggestion":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["suggestion"],"additionalProperties":false}."#
 
     private struct TranscriptEntry: Encodable {
         let role: AgentRole
