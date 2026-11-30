@@ -222,6 +222,7 @@
 		E498931F372E542246CCF1E8 /* lanting-observe-kinds.png in Resources */ = {isa = PBXBuildFile; fileRef = A19EDFF7CF12F407B045AAFC /* lanting-observe-kinds.png */; };
 		E56FDBD0C5978CC30B934430 /* WorkspacePersistStatusDot.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E51498E496D5A61D998523 /* WorkspacePersistStatusDot.swift */; };
 		EAA3DEB378944BAE947BD215 /* WeiBeiUpdateControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA12C4B125CC4E2394E84785 /* WeiBeiUpdateControl.swift */; };
+		87A4D4C83952796B0C7C1CE0 /* NativeComposerPrediction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C249125A5C6CD9ACCF519A7 /* NativeComposerPrediction.swift */; };
 		E60BC6DE707366A0549B937C /* NativeSessionTitle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 433E5657BF2C1DCD29347D42 /* NativeSessionTitle.swift */; };
 		E7939285E4E0C9937364F5C3 /* AgentReplyMemoryUpdateTag.swift in Sources */ = {isa = PBXBuildFile; fileRef = 963BCB482D54E37E6DE3C842 /* AgentReplyMemoryUpdateTag.swift */; };
 		E818370843CF10A7F41BD707 /* AgentReplyProfileUpdateTag.swift in Sources */ = {isa = PBXBuildFile; fileRef = 672C78FE92DA58E70D7B494E /* AgentReplyProfileUpdateTag.swift */; };
@@ -364,6 +365,7 @@
 		3CF453C08CC7FE075BE53DB1 /* WorkspaceStore+SelectionChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceStore+SelectionChat.swift"; sourceTree = "<group>"; };
 		3F8AE41B74F7B80807871FAF /* WeiBei.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = WeiBei.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		433E5657BF2C1DCD29347D42 /* NativeSessionTitle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSessionTitle.swift; sourceTree = "<group>"; };
+		5C249125A5C6CD9ACCF519A7 /* NativeComposerPrediction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeComposerPrediction.swift; sourceTree = "<group>"; };
 		435F8DC910B624960FFAD416 /* NativeAgentSkills.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAgentSkills.swift; sourceTree = "<group>"; };
 		44E87C1AE4D0D3E665F54F98 /* WorkspaceStore+LibraryRoot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceStore+LibraryRoot.swift"; sourceTree = "<group>"; };
 		4639CC2F72655275FF9EF5C5 /* WorkspaceStore+GlobalSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceStore+GlobalSearch.swift"; sourceTree = "<group>"; };
@@ -849,6 +851,7 @@
 				0F82757F4C2076211922411C /* NativeModelUsage.swift */,
 				DDE9B5B430C16C2C8DB95AD2 /* NativeProviderRouting.swift */,
 				FE6C78C1E289D5F3493FC478 /* NativeProviderOAuth.swift */,
+				5C249125A5C6CD9ACCF519A7 /* NativeComposerPrediction.swift */,
 				433E5657BF2C1DCD29347D42 /* NativeSessionTitle.swift */,
 				ED67BE51713D6E75443BEBF3 /* NativeStudyAgentRuntime.swift */,
 				B804330B9F87807BF475EB80 /* NativeToolSchemaValidation.swift */,
@@ -1242,6 +1245,7 @@
 				41918BF9770E9F4CC9A236BC /* NativeModelUsage.swift in Sources */,
 				2710FFF4B0438D9457EA84D5 /* NativeProviderRouting.swift in Sources */,
 				9387CA4E62E5A93D69CD65BA /* NativeProviderOAuth.swift in Sources */,
+				87A4D4C83952796B0C7C1CE0 /* NativeComposerPrediction.swift in Sources */,
 				E60BC6DE707366A0549B937C /* NativeSessionTitle.swift in Sources */,
 				49DE6B677DD3ED924746300C /* NativeStudyAgentRuntime.swift in Sources */,
 				E3C57A914FAF086CBC2EE87E /* NativeToolSchemaValidation.swift in Sources */,

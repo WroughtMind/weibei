@@ -2472,8 +2472,6 @@ struct ComposerContextStrip: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(height: (placement == .insideComposer ? 34 : 24) * textScale)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("composer-context-strip")
         }
     }
 }

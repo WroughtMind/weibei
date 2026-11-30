@@ -15,6 +15,7 @@ extension WorkspaceStore {
         guard !conversationQuotes(in: sessionID).contains(where: { $0.text == text && $0.messageID == messageID }) else { return true }
         studySessions[index].composerQuotes.append(
             ConversationQuoteAttachment(text: text, messageID: messageID))
+        discardComposerPrediction(in: sessionID)
         save()
         return true
     }
@@ -34,6 +35,7 @@ extension WorkspaceStore {
 
     func saveComposerDraft(_ draft: String, for sessionID: UUID?) {
         guard let sessionID else { return }
+        if !draft.isEmpty { discardComposerPrediction(in: sessionID) }
         sessionDrafts.textBySession[sessionID] = draft
         if sessionID == activeStudySessionID {
             pendingComposerDraft = draft
