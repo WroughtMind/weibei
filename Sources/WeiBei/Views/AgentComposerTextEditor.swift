@@ -35,6 +35,7 @@ struct AgentComposerTextEditor: NSViewRepresentable {
     var accessibilityLabel: String
     /// 摘抄框与对话输入框共用这个视图。只有对话输入框才响应菜单里的 ⌘↩。
     var submitsAgentDraft = true
+    var acceptSuggestion: (() -> Bool)? = nil
     var submit: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -85,7 +86,11 @@ struct AgentComposerTextEditor: NSViewRepresentable {
         scrollView.applyFocusRequest(focusRequest)
         applyPresentation(to: textView)
         if !textView.hasMarkedText(), textView.string != text {
+            let wasEmpty = textView.string.isEmpty
             textView.string = text
+            if wasEmpty {
+                textView.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+            }
         }
         updateFocus(of: textView)
     }
@@ -200,6 +205,11 @@ struct AgentComposerTextEditor: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertTab(_:)),
+               textView.string.isEmpty, !textView.hasMarkedText(),
+               parent.acceptSuggestion?() == true {
+                return true
+            }
             let isReturn = commandSelector == #selector(NSResponder.insertNewline(_:))
                 || commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))
             guard isReturn,

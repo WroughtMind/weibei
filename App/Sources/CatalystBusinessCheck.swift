@@ -1154,6 +1154,7 @@ enum CatalystBusinessCheck {
             answerControl.setValue("Bearer catalyst-test-only", forHTTPHeaderField: "Authorization")
             let (_, held) = try await URLSession.shared.data(for: answerControl)
             guard (held as? HTTPURLResponse)?.statusCode == 204 else { throw Failure("test answer hold failed") }
+            store.composerPredictionsEnabled = true
             _ = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
             let originalMotion = store.motionPreference
             do {
@@ -1203,6 +1204,24 @@ enum CatalystBusinessCheck {
             let reply = store.messages.last!
             try check("original_http_agent_tools_and_uikit_stream", reply.completionState == .completed && !reply.sources.isEmpty
                 && controller.messages.last!.blocks.first === originalFirstBlock)
+            let followUp = "能按刚才的资料再举个例子吗"
+            try await until("predicted follow-up registered as a native Tab command") {
+                store.composerSuggestion(in: store.activeStudySessionID)?.text == followUp
+                    && composer.text.isEmpty && composer.keyCommands?.contains { $0.input == "\t" } == true
+            }
+            let messageIDs = store.messages.map(\.id)
+            guard let tab = composer.keyCommands?.first(where: { $0.input == "\t" }),
+                  UIApplication.shared.sendAction(tab.action, to: composer, from: tab, for: nil) else {
+                throw Failure("native Tab command did not accept the prediction")
+            }
+            try await until("Tab turns the suggestion into an editable draft") {
+                composer.text == followUp && composer.selectedRange.location == followUp.utf16.count
+                    && store.composerDraft(for: store.activeStudySessionID) == followUp
+            }
+            try check("composer_prediction_fills_draft_without_sending", store.messages.map(\.id) == messageIDs
+                && !store.isAgentRunningInActiveChat && store.composerSuggestion(in: store.activeStudySessionID) == nil)
+            store.composerPredictionsEnabled = false
+            if let id = store.activeStudySessionID { store.replaceComposerDraft("", for: id) }
             result["first_round_message_count"] = store.messages.count
             result["parse_count"] = controller.store.parseCount
             try await verifyCitationPresentation(appearance: store.appearanceMode)

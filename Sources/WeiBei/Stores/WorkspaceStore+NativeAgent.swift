@@ -51,7 +51,10 @@ extension WorkspaceStore {
         for run in runs {
             let runProviderID = run.credentialProviderID?.trimmingCharacters(in: .whitespacesAndNewlines)
             guard runProviderID == providerID else { continue }
-            if let chatID = run.chatID { cancelAgentRequest(in: chatID) }
+            if let chatID = run.chatID {
+                discardComposerPrediction(in: chatID)
+                cancelAgentRequest(in: chatID)
+            }
         }
         return affectsCurrent
     }
@@ -100,6 +103,57 @@ extension WorkspaceStore {
 
     func isAgentRunning(in chatID: UUID) -> Bool {
         agentRuns[chatID]?.agentRequestTask != nil
+    }
+
+    func startComposerPrediction(after replyID: UUID, in run: AgentConversationRun) {
+        let generate = run.generateComposerPrediction
+        run.generateComposerPrediction = nil
+        guard !Task.isCancelled, let generate, let chatID = run.chatID,
+              agentRuns[chatID] === run, run.composerPredictionTask == nil,
+              canOfferComposerPrediction(after: replyID, in: chatID) else { return }
+        let messages = conversationMessages(in: chatID)
+        run.composerPredictionTask = Task(priority: .utility) { @MainActor [weak self, weak run] in
+            defer { run?.composerPredictionTask = nil }
+            guard !Task.isCancelled, let text = await generate(messages), !Task.isCancelled,
+                  let self, let run, self.agentRuns[chatID] === run,
+                  self.canOfferComposerPrediction(after: replyID, in: chatID) else { return }
+            run.composerSuggestion = AgentComposerSuggestion(replyID: replyID, text: text)
+            self.objectWillChange.send()
+        }
+    }
+
+    func composerSuggestion(in chatID: UUID?) -> AgentComposerSuggestion? {
+        guard let chatID, !isAgentRunning(in: chatID),
+              let suggestion = agentRuns[chatID]?.composerSuggestion,
+              canOfferComposerPrediction(after: suggestion.replyID, in: chatID) else { return nil }
+        return suggestion
+    }
+
+    func acceptComposerSuggestion(_ suggestion: AgentComposerSuggestion, in chatID: UUID) -> Bool {
+        guard composerSuggestion(in: chatID) == suggestion else { return false }
+        replaceComposerDraft(suggestion.text, for: chatID)
+        return true
+    }
+
+    func discardComposerPrediction(in chatID: UUID?) {
+        guard let chatID, let run = agentRuns[chatID] else { return }
+        run.generateComposerPrediction = nil
+        run.composerPredictionTask?.cancel()
+        if run.composerSuggestion != nil {
+            run.composerSuggestion = nil
+            objectWillChange.send()
+        }
+    }
+
+    private func canOfferComposerPrediction(after replyID: UUID, in chatID: UUID) -> Bool {
+        let visible = (showAgent && activeStudySessionID == chatID)
+            || (agentSurface == .selectionFloat && activeSelectionAskThreadID == chatID)
+        guard composerPredictionsEnabled, visible,
+              composerDraft(for: chatID).isEmpty, conversationQuotes(in: chatID).isEmpty,
+              let reply = conversationMessages(in: chatID).last,
+              reply.id == replyID, reply.role == .assistant,
+              reply.completionState == .completed, reply.failureKind == nil else { return false }
+        return !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var hasPersistedGeneratingAgentReply: Bool {
@@ -349,6 +403,15 @@ extension WorkspaceStore {
                 }
             )
             run.sessionLedger = await runtime.currentSessionLedger()
+            if composerPredictionsEnabled {
+                let requestID = request.id
+                let effort = resolvedRequest.reasoningEffort
+                run.generateComposerPrediction = { messages in
+                    await runtime.predictNextUserMessage(
+                        in: messages, requestID: requestID, reasoningEffort: effort
+                    )
+                }
+            }
             return reply
         } catch {
             run.sessionLedger = await runtime.currentSessionLedger()

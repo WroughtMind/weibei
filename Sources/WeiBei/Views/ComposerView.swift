@@ -62,6 +62,7 @@ struct ComposerView: View {
         let textHeight = max(editorHeight, fontSize + 3)
         let reservedControlHeight = sendButtonSize * textScale + verticalPadding * 2
         let controlBottomInset = max(verticalPadding, (height - sendButtonSize * textScale) / 2)
+        let suggestion = visibleDraft.isEmpty ? store.composerSuggestion(in: targetID) : nil
         HStack(alignment: .bottom, spacing: 0) {
             ZStack(alignment: .topLeading) {
                 AgentComposerTextEditor(
@@ -74,12 +75,16 @@ struct ComposerView: View {
                     focusRequest: focusRequest,
                     appearanceMode: store.appearanceMode,
                     accessibilityLabel: prompt,
+                    acceptSuggestion: suggestion.map { candidate in { acceptSuggestion(candidate) } },
                     submit: commitAndSubmit
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: textHeight)
 
-                if visibleDraft.isEmpty && (isFloating || !editorActive) {
+                if let suggestion {
+                    suggestionRow(suggestion)
+                        .frame(height: textHeight)
+                } else if visibleDraft.isEmpty && (isFloating || !editorActive) {
                     Text(prompt)
                         .weiBeiText(fontSize)
                         .foregroundStyle(WeiBeiTheme.placeholderInk)
@@ -179,6 +184,42 @@ struct ComposerView: View {
             )
         }
         .accessibilityIdentifier("agent-composer-compact")
+    }
+
+    private func suggestionRow(_ suggestion: AgentComposerSuggestion) -> some View {
+        HStack(spacing: 8) {
+            Text(suggestion.text)
+                .weiBeiText(fontSize)
+                .foregroundStyle(WeiBeiTheme.placeholderInk)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            Button {
+                _ = acceptSuggestion(suggestion)
+            } label: {
+                Text("Tab")
+                    .weiBeiText(11, weight: .medium)
+                    .foregroundStyle(WeiBeiTheme.secondaryInk)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(WeiBeiTheme.paperInset, in: RoundedRectangle(cornerRadius: 4))
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel(store.ui("采用建议", "Use suggestion"))
+            .accessibilityValue(suggestion.text)
+            .accessibilityIdentifier("agent-composer-suggestion")
+            .help(suggestion.text)
+        }
+    }
+
+    private func acceptSuggestion(_ suggestion: AgentComposerSuggestion) -> Bool {
+        guard visibleDraft.isEmpty, let targetID,
+              store.acceptComposerSuggestion(suggestion, in: targetID) else { return false }
+        if !isFloating { mainDraft = suggestion.text }
+        focusRequest &+= 1
+        return true
     }
 
     private var reasoningEffortPicker: some View {

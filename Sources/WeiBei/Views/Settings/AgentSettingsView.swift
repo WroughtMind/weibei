@@ -25,6 +25,16 @@ extension SettingsView {
                     }
                 }
             }
+            settingsRow(
+                title: store.ui("预测下一条消息", "Predict next message"),
+                detail: store.ui("回复后建议一条消息草稿，会额外调用本轮模型。", "Suggest a draft after each response with an extra call to the same model.")
+            ) {
+                settingsSwitch(
+                    isOn: $store.composerPredictionsEnabled,
+                    accessibilityLabel: store.ui("预测下一条消息", "Predict next message")
+                )
+                .accessibilityIdentifier("agent-composer-predictions")
+            }
         }
     }
 }

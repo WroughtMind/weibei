@@ -83,11 +83,7 @@ public actor NativeStudyAgentRuntime: StudyAgentRuntime {
         if await ledger.historyWasUnavailable {
             prompt += "\n\n本次运行未能读取以往模型历史。请依据当前问题、已提供上下文及实际可用工具完成任务，不要假设缺失的对话内容。"
         }
-        let meteredAdapter = NativeMeteredLLMAdapter(
-            base: adapter, providerID: providerID, requestID: request.id,
-            usageURL: ledgerURL.deletingLastPathComponent().appendingPathComponent("usage.jsonl"),
-            contextWindow: contextWindow ?? adapter.contextWindow
-        )
+        let meteredAdapter = self.meteredAdapter(requestID: request.id, ledgerURL: ledgerURL)
         var stores = liveStores
         if stores.startSubagent == nil {
             let adapter = self.adapter
@@ -159,6 +155,27 @@ public actor NativeStudyAgentRuntime: StudyAgentRuntime {
     }
 
     public func currentSessionLedger() -> NativeAgentLedger? { sessionLedger }
+
+    public func predictNextUserMessage(
+        in messages: [AgentMessage], requestID: UUID, reasoningEffort: String?
+    ) async -> String? {
+        guard let ledgerURL = sessionLedger?.fileURL else { return nil }
+        return await NativeComposerPrediction.generate(
+            from: messages,
+            model: model,
+            adapter: meteredAdapter(requestID: requestID, ledgerURL: ledgerURL),
+            contextWindow: contextWindow ?? adapter.contextWindow,
+            reasoningEffort: reasoningEffort
+        )
+    }
+
+    private func meteredAdapter(requestID: UUID, ledgerURL: URL) -> NativeMeteredLLMAdapter {
+        NativeMeteredLLMAdapter(
+            base: adapter, providerID: providerID, requestID: requestID,
+            usageURL: ledgerURL.deletingLastPathComponent().appendingPathComponent("usage.jsonl"),
+            contextWindow: contextWindow ?? adapter.contextWindow
+        )
+    }
 
     private func scheduleSessionTitleIfNeeded(
         question: String,

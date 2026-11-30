@@ -1,6 +1,11 @@
 import Foundation
 import WeiBeiCore
 
+struct AgentComposerSuggestion: Equatable {
+    let replyID: UUID
+    let text: String
+}
+
 @MainActor
 final class AgentConversationRun {
     let chatID: UUID?
@@ -28,6 +33,9 @@ final class AgentConversationRun {
     var activeAgentReplyChatID: UUID? = nil
     var agentRequestTask: Task<Void, Never>? = nil
     var agentStopTask: Task<Void, Never>? = nil
+    var generateComposerPrediction: (([AgentMessage]) async -> String?)?
+    var composerPredictionTask: Task<Void, Never>?
+    var composerSuggestion: AgentComposerSuggestion?
     lazy var pump = AgentStreamingDisplayPump(hooks: .init(
         append: { [weak self] text in self?.streaming.text.append(text) },
         replace: { [weak self] text in self?.streaming.text = text },

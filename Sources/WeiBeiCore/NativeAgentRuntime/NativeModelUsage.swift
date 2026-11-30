@@ -1,7 +1,7 @@
 import Foundation
 
 public enum NativeModelCallPurpose: String, Codable, Sendable {
-    case answer, title, compaction
+    case answer, title, compaction, composerPrediction
 }
 
 /// Latest snapshot per ID is the accounting record; streamed usage is cumulative.
