@@ -69,8 +69,41 @@ struct ComposerView: View {
         let textHeight = max(editorHeight, suggestion == nil ? 0 : suggestionHeight, fontSize + 3)
         let reservedControlHeight = sendButtonSize * textScale + verticalPadding * 2
         let controlBottomInset = max(verticalPadding, (height - sendButtonSize * textScale) / 2)
-        HStack(alignment: .bottom, spacing: 0) {
-            ZStack(alignment: .topLeading) {
+        let controlWidth = sendButtonSize * textScale + sendTrailing
+        let textTrailingInset = max(trailingPadding, controlWidth) - (suggestion == nil ? 0 : controlWidth)
+        let rowAlignment: VerticalAlignment = suggestion == nil ? .bottom : .lastTextBaseline
+        HStack(alignment: rowAlignment, spacing: 0) {
+            Group {
+                if let suggestion {
+                    Text(suggestion.text)
+                        .weiBeiText(fontSize)
+                        .foregroundStyle(suggestionInk)
+                        .lineLimit(lineLimit?.upperBound)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .alignmentGuide(.lastTextBaseline) { $0[.lastTextBaseline] }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            suggestionHeight = $0
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                } else if visibleDraft.isEmpty && (isFloating || !editorActive) {
+                    Text(prompt)
+                        .weiBeiText(fontSize)
+                        .foregroundStyle(WeiBeiTheme.placeholderInk)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: textHeight)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                } else {
+                    Color.clear
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: textHeight, alignment: .topLeading)
+            .background(alignment: .topLeading) {
                 AgentComposerTextEditor(
                     text: editorDraft,
                     measuredHeight: $editorHeight,
@@ -87,50 +120,30 @@ struct ComposerView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: textHeight)
                 .accessibilityIdentifier("agent-composer-compact")
-
-                if let suggestion {
-                    Text(suggestion.text)
-                        .weiBeiText(fontSize)
-                        .foregroundStyle(suggestionInk)
-                        .lineLimit(lineLimit?.upperBound)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                            suggestionHeight = $0
-                        }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                } else if visibleDraft.isEmpty && (isFloating || !editorActive) {
-                    Text(prompt)
-                        .weiBeiText(fontSize)
-                        .foregroundStyle(WeiBeiTheme.placeholderInk)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(height: textHeight)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
             }
             .padding(.vertical, verticalPadding)
-            .padding(.trailing, hasReasoningControl ? 0 : max(trailingPadding, sendButtonSize * textScale + sendTrailing))
+            .padding(.trailing, hasReasoningControl ? 0 : textTrailingInset)
             .padding(.horizontal, horizontalPadding)
             .frame(maxWidth: .infinity, minHeight: max(height, reservedControlHeight), alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture { focusRequest &+= 1 }
             .overlay(alignment: .bottomTrailing) {
-                if !hasReasoningControl && (showsControl || suggestion != nil) {
-                    composerAction(suggestion)
+                if !hasReasoningControl && suggestion == nil && showsControl {
+                    composerAction(nil)
                         .padding(.trailing, sendTrailing)
                         .padding(.bottom, controlBottomInset)
                 }
             }
             if hasReasoningControl {
-                HStack(spacing: 12) {
+                HStack(alignment: suggestion == nil ? .center : .lastTextBaseline, spacing: 12) {
                     reasoningEffortPicker
                     composerAction(suggestion)
                 }
                 .padding(.trailing, sendTrailing)
-                .padding(.bottom, controlBottomInset)
+                .padding(.bottom, suggestion == nil ? controlBottomInset : 0)
+            } else if let suggestion {
+                composerAction(suggestion)
+                    .padding(.trailing, sendTrailing)
             }
         }
         .frame(maxWidth: .infinity)
@@ -214,6 +227,7 @@ struct ComposerView: View {
                     .weiBeiText(11)
                     .foregroundStyle(suggestionHovered ? WeiBeiTheme.ink : suggestionInk)
                     .frame(width: sendButtonSize * textScale, height: sendButtonSize * textScale)
+                    .alignmentGuide(.lastTextBaseline) { $0[.lastTextBaseline] }
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
