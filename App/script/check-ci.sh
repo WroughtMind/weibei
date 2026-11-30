@@ -43,6 +43,7 @@ save_evidence() {
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/selection-rich-answer-11pt.png" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/floating-rich-diagnostic.json" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/reasoning-composer.png" \
+    "${CHECK_SUPPORT:-$CHECK_DIR}/Results/composer-prediction.png" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/"onboarding-*.png \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/toolbar-navigation.png" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/toolbar-panes.png" \
@@ -169,7 +170,7 @@ required_business_checks = {
     'note_pdf_export_keeps_note_selection', 'note_pdf_export_saves_preview_to_disk',
     'waiting_status_not_clipped', 'return_clears_original_composer',
     'status_disappears_at_first_text', 'original_http_agent_tools_and_uikit_stream',
-    'composer_prediction_fills_draft_without_sending',
+    'composer_prediction_enabled_by_default', 'composer_prediction_fills_draft_without_sending',
     'original_source_navigation', 'original_attachment_loader',
     'image_mounted_in_visible_message', 'original_answer_to_note',
     'selection_chat_composers_and_citation', 'stop_preserves_received_text',

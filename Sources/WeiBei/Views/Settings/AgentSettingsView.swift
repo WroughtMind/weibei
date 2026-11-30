@@ -27,7 +27,7 @@ extension SettingsView {
             }
             settingsRow(
                 title: store.ui("预测下一条消息", "Predict next message"),
-                detail: store.ui("回复后建议一条消息草稿，会额外调用本轮模型。", "Suggest a draft after each response with an extra call to the same model.")
+                detail: store.ui("回复后在空输入框显示建议，按 Tab 填入草稿。", "Show a suggestion after a reply. Press Tab to add it to the draft.")
             ) {
                 settingsSwitch(
                     isOn: $store.composerPredictionsEnabled,

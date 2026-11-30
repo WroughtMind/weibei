@@ -8,6 +8,7 @@ struct ComposerView: View {
     @ObservedObject var agentAccount = AgentAccountService.shared
     @State private var mainDraft = ""
     @State private var editorHeight: CGFloat = 0
+    @State private var suggestionHeight: CGFloat = 0
     @State private var editorActive = false
     @State private var focusRequest = 0
     @State private var showsReasoningPicker = false
@@ -59,10 +60,10 @@ struct ComposerView: View {
 
     var body: some View {
         let corner: CGFloat = isFloating ? WeiBeiMetric.controlRadius : 22
-        let textHeight = max(editorHeight, fontSize + 3)
+        let suggestion = visibleDraft.isEmpty ? store.composerSuggestion(in: targetID) : nil
+        let textHeight = max(editorHeight, suggestion == nil ? 0 : suggestionHeight, fontSize + 3)
         let reservedControlHeight = sendButtonSize * textScale + verticalPadding * 2
         let controlBottomInset = max(verticalPadding, (height - sendButtonSize * textScale) / 2)
-        let suggestion = visibleDraft.isEmpty ? store.composerSuggestion(in: targetID) : nil
         HStack(alignment: .bottom, spacing: 0) {
             ZStack(alignment: .topLeading) {
                 AgentComposerTextEditor(
@@ -82,8 +83,17 @@ struct ComposerView: View {
                 .frame(height: textHeight)
 
                 if let suggestion {
-                    suggestionRow(suggestion)
-                        .frame(height: textHeight)
+                    Text(suggestion.text)
+                        .weiBeiText(fontSize)
+                        .foregroundStyle(WeiBeiTheme.secondaryInk)
+                        .lineLimit(lineLimit?.upperBound)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            suggestionHeight = $0
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 } else if visibleDraft.isEmpty && (isFloating || !editorActive) {
                     Text(prompt)
                         .weiBeiText(fontSize)
@@ -102,8 +112,8 @@ struct ComposerView: View {
             .contentShape(Rectangle())
             .onTapGesture { focusRequest &+= 1 }
             .overlay(alignment: .bottomTrailing) {
-                if showsControl && !hasReasoningControl {
-                    sendButton
+                if !hasReasoningControl && (showsControl || suggestion != nil) {
+                    composerAction(suggestion)
                         .padding(.trailing, sendTrailing)
                         .padding(.bottom, controlBottomInset)
                 }
@@ -111,10 +121,7 @@ struct ComposerView: View {
             if hasReasoningControl {
                 HStack(spacing: 12) {
                     reasoningEffortPicker
-                    sendButton
-                        .opacity(showsControl ? 1 : 0)
-                        .disabled(!showsControl)
-                        .accessibilityHidden(!showsControl)
+                    composerAction(suggestion)
                 }
                 .padding(.trailing, sendTrailing)
                 .padding(.bottom, controlBottomInset)
@@ -140,6 +147,9 @@ struct ComposerView: View {
             if focused { focusRequest &+= 1 }
         }
         .onChange(of: focusTrigger) { _, _ in focusRequest &+= 1 }
+        .onChange(of: suggestion == nil) { _, cleared in
+            if cleared { suggestionHeight = 0 }
+        }
         .onChange(of: targetID) { _, id in
             if !isFloating { mainDraft = store.composerDraft(for: id) }
         }
@@ -186,31 +196,34 @@ struct ComposerView: View {
         .accessibilityIdentifier("agent-composer-compact")
     }
 
-    private func suggestionRow(_ suggestion: AgentComposerSuggestion) -> some View {
-        HStack(spacing: 8) {
-            Text(suggestion.text)
-                .weiBeiText(fontSize)
-                .foregroundStyle(WeiBeiTheme.placeholderInk)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+    @ViewBuilder
+    private func composerAction(_ suggestion: AgentComposerSuggestion?) -> some View {
+        if let suggestion {
             Button {
                 _ = acceptSuggestion(suggestion)
             } label: {
                 Text("Tab")
                     .weiBeiText(11, weight: .medium)
                     .foregroundStyle(WeiBeiTheme.secondaryInk)
-                    .padding(.horizontal, 5)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 2)
                     .background(WeiBeiTheme.paperInset, in: RoundedRectangle(cornerRadius: 4))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 4).strokeBorder(WeiBeiTheme.hairline)
+                    }
+                    .frame(width: sendButtonSize * textScale, height: sendButtonSize * textScale)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .fixedSize()
             .accessibilityLabel(store.ui("采用建议", "Use suggestion"))
             .accessibilityValue(suggestion.text)
             .accessibilityIdentifier("agent-composer-suggestion")
             .help(suggestion.text)
+        } else {
+            sendButton
+                .opacity(showsControl ? 1 : 0)
+                .disabled(!showsControl)
+                .accessibilityHidden(!showsControl)
         }
     }
 

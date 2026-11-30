@@ -314,7 +314,8 @@ final class WorkspaceStore: ObservableObject {
         UserDefaults.standard.dictionary(forKey: "agentReasoningMappings") as? [String: String] ?? [:] {
         didSet { UserDefaults.standard.set(agentReasoningMappings, forKey: "agentReasoningMappings") }
     }
-    @Published var composerPredictionsEnabled = UserDefaults.standard.bool(forKey: "agentComposerPredictionsEnabled") {
+    @Published var composerPredictionsEnabled =
+        UserDefaults.standard.object(forKey: "agentComposerPredictionsEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(composerPredictionsEnabled, forKey: "agentComposerPredictionsEnabled")
             if !composerPredictionsEnabled {

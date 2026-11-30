@@ -76,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
             item = re.search(r"WB452_ITEM=(\S+)", user)
             floating_rich = item is not None and "WB514_FLOATING_RICH" in user
             if "suggestion" in system and not payload.get("tools"):
-                chunk({"content": json.dumps({"suggestion": "能按刚才的资料再举个例子吗"}, ensure_ascii=False)})
+                chunk({"content": json.dumps({"suggestion": "能按刚才那份资料再举个例子吗？我想看一下如果读到一半换去另一份资料，再回来时页面会停在哪儿，还有之前选中的那段文字会不会保留。"}, ensure_ascii=False)})
                 chunk({}, "stop")
             elif item and "read452" not in tools:
                 chunk({"tool_calls": [{"index": 0, "id": "read452", "type": "function",
