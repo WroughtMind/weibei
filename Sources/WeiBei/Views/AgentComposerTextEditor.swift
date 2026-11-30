@@ -82,13 +82,14 @@ struct AgentComposerTextEditor: NSViewRepresentable {
 
     func updateNSView(_ scrollView: AgentComposerNativeScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
+        let hadSuggestion = context.coordinator.parent.acceptSuggestion != nil
         context.coordinator.parent = self
         scrollView.applyFocusRequest(focusRequest)
         applyPresentation(to: textView)
         if !textView.hasMarkedText(), textView.string != text {
-            let wasEmpty = textView.string.isEmpty
+            let acceptedSuggestion = textView.string.isEmpty && hadSuggestion
             textView.string = text
-            if wasEmpty {
+            if acceptedSuggestion {
                 textView.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
             }
         }

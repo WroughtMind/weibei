@@ -1211,7 +1211,8 @@ enum CatalystBusinessCheck {
             }
             let messageIDs = store.messages.map(\.id)
             guard let tab = composer.keyCommands?.first(where: { $0.input == "\t" }),
-                  UIApplication.shared.sendAction(tab.action, to: composer, from: tab, for: nil) else {
+                  let action = tab.action,
+                  UIApplication.shared.sendAction(action, to: composer, from: tab, for: nil) else {
                 throw Failure("native Tab command did not accept the prediction")
             }
             try await until("Tab turns the suggestion into an editable draft") {

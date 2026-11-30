@@ -42,9 +42,9 @@ struct AgentComposerTextEditor: UIViewRepresentable {
         view.accessibilityLabel = accessibilityLabel
         view.submitsAgentDraft = submitsAgentDraft
         if view.markedTextRange == nil, view.text != text {
-            let wasEmpty = !view.hasText
+            let acceptedSuggestion = !view.hasText && view.acceptSuggestion != nil
             view.text = text
-            if wasEmpty { view.selectedRange = NSRange(location: text.utf16.count, length: 0) }
+            if acceptedSuggestion { view.selectedRange = NSRange(location: text.utf16.count, length: 0) }
         }
         view.acceptSuggestion = acceptSuggestion
         context.coordinator.applyFocus(to: view)
@@ -93,11 +93,7 @@ struct AgentComposerTextEditor: UIViewRepresentable {
     }
     final class ComposerTextView: UITextView {
         var submitsAgentDraft = true
-        var acceptSuggestion: (() -> Bool)? {
-            didSet {
-                if (oldValue == nil) != (acceptSuggestion == nil) { setNeedsUpdateOfKeyCommands() }
-            }
-        }
+        var acceptSuggestion: (() -> Bool)?
         var onAttachment: (() -> Void)?
         var onLayout: ((UITextView) -> Void)?
         override func layoutSubviews() {
