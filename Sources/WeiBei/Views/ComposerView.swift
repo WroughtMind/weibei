@@ -8,7 +8,7 @@ struct ComposerView: View {
     @ObservedObject var agentAccount = AgentAccountService.shared
     @State private var mainDraft = ""
     @State private var editorHeight: CGFloat = 0
-    @State private var suggestionHeight: CGFloat = 0
+    @State private var previewHeight: CGFloat = 0
     @State private var suggestionHovered = false
     @State private var editorActive = false
     @State private var focusRequest = 0
@@ -66,74 +66,59 @@ struct ComposerView: View {
     var body: some View {
         let corner: CGFloat = isFloating ? WeiBeiMetric.controlRadius : 22
         let suggestion = visibleDraft.isEmpty ? store.composerSuggestion(in: targetID) : nil
-        let textHeight = max(editorHeight, suggestion == nil ? 0 : suggestionHeight, fontSize + 3)
+        let showsPrompt = visibleDraft.isEmpty && (isFloating || !editorActive)
+        let textHeight = max(editorHeight, suggestion == nil ? 0 : previewHeight, fontSize + 3)
         let reservedControlHeight = sendButtonSize * textScale + verticalPadding * 2
         let controlBottomInset = max(verticalPadding, (height - sendButtonSize * textScale) / 2)
         let controlWidth = sendButtonSize * textScale + sendTrailing
         let textTrailingInset = max(trailingPadding, controlWidth) - (suggestion == nil ? 0 : controlWidth)
         let rowAlignment: VerticalAlignment = suggestion == nil ? .bottom : .lastTextBaseline
         HStack(alignment: rowAlignment, spacing: 0) {
-            Group {
-                if let suggestion {
-                    Text(suggestion.text)
-                        .weiBeiText(fontSize)
-                        .foregroundStyle(suggestionInk)
-                        .lineLimit(lineLimit?.upperBound)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .alignmentGuide(.lastTextBaseline) { $0[.lastTextBaseline] }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                            suggestionHeight = $0
-                        }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                } else if visibleDraft.isEmpty && (isFloating || !editorActive) {
-                    Text(prompt)
-                        .weiBeiText(fontSize)
-                        .foregroundStyle(WeiBeiTheme.placeholderInk)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(height: textHeight)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                } else {
-                    Color.clear
-                        .allowsHitTesting(false)
+            Text(suggestion?.text ?? prompt)
+                .weiBeiText(fontSize)
+                .foregroundStyle(suggestion == nil ? WeiBeiTheme.placeholderInk : suggestionInk)
+                .lineLimit(suggestion == nil ? 1 : lineLimit?.upperBound)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .alignmentGuide(.lastTextBaseline) { $0[.lastTextBaseline] }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                    previewHeight = $0
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: textHeight, alignment: .topLeading)
-            .background(alignment: .topLeading) {
-                AgentComposerTextEditor(
-                    text: editorDraft,
-                    measuredHeight: $editorHeight,
-                    active: $editorActive,
-                    focused: focused,
-                    fontSize: fontSize,
-                    lineLimit: lineLimit,
-                    focusRequest: focusRequest,
-                    appearanceMode: store.appearanceMode,
-                    accessibilityLabel: prompt,
-                    acceptSuggestion: suggestion.map { candidate in { acceptSuggestion(candidate) } },
-                    submit: commitAndSubmit
-                )
-                .frame(maxWidth: .infinity)
-                .frame(height: textHeight)
-                .accessibilityIdentifier("agent-composer-compact")
-            }
-            .padding(.vertical, verticalPadding)
-            .padding(.trailing, hasReasoningControl ? 0 : textTrailingInset)
-            .padding(.horizontal, horizontalPadding)
-            .frame(maxWidth: .infinity, minHeight: max(height, reservedControlHeight), alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture { focusRequest &+= 1 }
-            .overlay(alignment: .bottomTrailing) {
-                if !hasReasoningControl && suggestion == nil && showsControl {
-                    composerAction(nil)
-                        .padding(.trailing, sendTrailing)
-                        .padding(.bottom, controlBottomInset)
+                .opacity(suggestion != nil || showsPrompt ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .frame(height: textHeight, alignment: .topLeading)
+                .background(alignment: .topLeading) {
+                    AgentComposerTextEditor(
+                        text: editorDraft,
+                        measuredHeight: $editorHeight,
+                        active: $editorActive,
+                        focused: focused,
+                        fontSize: fontSize,
+                        lineLimit: lineLimit,
+                        focusRequest: focusRequest,
+                        appearanceMode: store.appearanceMode,
+                        accessibilityLabel: prompt,
+                        acceptSuggestion: suggestion.map { candidate in { acceptSuggestion(candidate) } },
+                        submit: commitAndSubmit
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: textHeight)
+                    .accessibilityIdentifier("agent-composer-compact")
                 }
-            }
+                .padding(.vertical, verticalPadding)
+                .padding(.trailing, hasReasoningControl ? 0 : textTrailingInset)
+                .padding(.horizontal, horizontalPadding)
+                .frame(maxWidth: .infinity, minHeight: max(height, reservedControlHeight), alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { focusRequest &+= 1 }
+                .overlay(alignment: .bottomTrailing) {
+                    if !hasReasoningControl && suggestion == nil && showsControl {
+                        composerAction(nil)
+                            .padding(.trailing, sendTrailing)
+                            .padding(.bottom, controlBottomInset)
+                    }
+                }
             if hasReasoningControl {
                 HStack(alignment: suggestion == nil ? .center : .lastTextBaseline, spacing: 12) {
                     reasoningEffortPicker
@@ -167,10 +152,7 @@ struct ComposerView: View {
         }
         .onChange(of: focusTrigger) { _, _ in focusRequest &+= 1 }
         .onChange(of: suggestion == nil) { _, cleared in
-            if cleared {
-                suggestionHeight = 0
-                suggestionHovered = false
-            }
+            if cleared { suggestionHovered = false }
         }
         .onChange(of: targetID) { _, id in
             if !isFloating { mainDraft = store.composerDraft(for: id) }
