@@ -4955,8 +4955,13 @@ final class WorkspaceStore: ObservableObject {
     }
 
     @discardableResult
-    func openSourceReference(_ rawReference: String) -> Bool {
-        guard let item = sourceReferenceItem(from: rawReference) else { return false }
+    func openSourceReference(_ rawReference: String, itemID: String? = nil) -> Bool {
+        let sourceItem = if let itemID {
+            item(withID: itemID)
+        } else {
+            sourceReferenceItem(from: rawReference)
+        }
+        guard let item = sourceItem else { return false }
         let reference = SourceReferenceTitle.parse(rawReference)
         select(itemID: item.id)
         if item.isNotebookNote {

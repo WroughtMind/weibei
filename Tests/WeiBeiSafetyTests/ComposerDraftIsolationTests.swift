@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import WeiBei
 import WeiBeiCore
@@ -212,5 +214,72 @@ final class ComposerDraftIsolationTests: XCTestCase {
                 for: "key-\(AgentFinalizedMarkdownHeightCache.capacity + 7)"
             )
         )
+    }
+
+    @MainActor
+    func testClearingFloatingReferencesPreservesMainSelectionsAndQuotes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = WorkspaceStore(workspaceDirectory: root, startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        let mainID = try XCTUnwrap(store.createStudySession(courseID: nil)?.id)
+        store.showAgent = true
+        store.selectedItemID = "reading"
+        store.updateSelection("主对话的选区", source: .document, anchor: SelectionPopoverAnchor(x: 200, y: 100))
+        let selection = try XCTUnwrap(store.selectionAttachments.first)
+        store.askSelection()
+        let floatingID = try XCTUnwrap(store.activeSelectionAskThreadID)
+        XCTAssertTrue(store.addConversationQuote("主对话引用", messageID: nil, in: mainID))
+        XCTAssertTrue(store.addConversationQuote("浮窗引用一", messageID: nil, in: floatingID))
+        XCTAssertTrue(store.addConversationQuote("浮窗引用二", messageID: nil, in: floatingID))
+
+        let displayed = store.conversationQuotes(in: floatingID).map(ComposerContextItem.quote)
+        ComposerContextItem.remove(displayed, from: store, in: floatingID)
+
+        XCTAssertTrue(store.conversationQuotes(in: floatingID).isEmpty)
+        XCTAssertEqual(store.selectionAttachments, [selection])
+        XCTAssertEqual(store.conversationQuotes(in: mainID).map(\.text), ["主对话引用"])
+        let mainQuote = try XCTUnwrap(store.conversationQuotes(in: mainID).first)
+        ComposerContextItem.remove([.selection(selection), .quote(mainQuote)], from: store, in: mainID)
+        XCTAssertTrue(store.selectionAttachments.isEmpty)
+        XCTAssertTrue(store.conversationQuotes(in: mainID).isEmpty)
+    }
+
+    @MainActor
+    func testSelectionReferenceOpensCitedPageOfSameNamedPDF() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = WorkspaceStore(workspaceDirectory: root, startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        let original = StudyItem(id: "original", title: "讲义", subtitle: "", kind: .pdf, urlPath: nil, isSample: false)
+        let other = StudyItem(id: "other", title: "讲义", subtitle: "", kind: .pdf, urlPath: nil, isSample: false)
+        store.importedItems = [other, original]
+        store.openContextualItem(original.id, kind: .material)
+        store.updateReaderPageIndex(8)
+        store.openContextualItem(other.id, kind: .material)
+
+        XCTAssertTrue(store.openSourceReference("讲义，第 6 页", itemID: original.id))
+        XCTAssertEqual(store.selectedMaterialItem?.id, original.id)
+        XCTAssertEqual(store.readerTargetPageIndex, 5)
+
+        store.importedItems = [other]
+        XCTAssertFalse(store.openSourceReference("讲义，第 6 页", itemID: original.id))
+    }
+
+    @MainActor
+    func testComposerContextStripFoldsOverflowCleanly() {
+        let previews = [
+            "作者提议的延迟接受…",
+            "如果允许选民有任意…",
+            "指的是投票理论中的…",
+            "reference domain（不受…",
+        ]
+        XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: Array(previews.prefix(2)), availableWidth: 260, textScale: 1), 2)
+        XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 220, textScale: 1), 1)
+        XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 295, textScale: 1), 2)
+        XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 380, textScale: 1), 2)
+        XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 560, textScale: 1), 3)
+        XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 960, textScale: 1), 4)
+        XCTAssertEqual(ComposerContextStrip.visibleIndices(selectionCount: 1, quoteCount: 2, visibleCount: 2), [0, 2])
+        XCTAssertEqual(ComposerContextStrip.visibleIndices(selectionCount: 2, quoteCount: 2, visibleCount: 2), [1, 3])
+        XCTAssertEqual(ComposerContextStrip.visibleIndices(selectionCount: 0, quoteCount: 3, visibleCount: 2), [1, 2])
     }
 }

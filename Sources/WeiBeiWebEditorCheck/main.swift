@@ -162,9 +162,25 @@ final class EditorHarness: NSObject, WKScriptMessageHandler {
         window.weiBeiEditorCheckMode = true;
         window.weiBeiLocalImageScheme = "weibeiimage";
         window.weiBeiMarkdownBaseURL = \(json(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Sources/WeiBei/Resources/Editor/").absoluteString));
-        document.documentElement.setAttribute('writingsuggestions', 'false');
+        const disableWritingSuggestions = () => {
+          document.documentElement?.setAttribute('writingsuggestions', 'false');
+          document.body?.setAttribute('writingsuggestions', 'false');
+        };
+        disableWritingSuggestions();
+        document.addEventListener('readystatechange', disableWritingSuggestions);
+        document.addEventListener('DOMContentLoaded', disableWritingSuggestions, { once: true });
+        if (!document.documentElement && typeof MutationObserver === 'function') {
+          const observer = new MutationObserver(() => {
+            if (document.documentElement) {
+              disableWritingSuggestions();
+              observer.disconnect();
+            }
+          });
+          observer.observe(document, { childList: true });
+        }
         """
         controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: "document.documentElement?.setAttribute('writingsuggestions', 'false'); document.body?.setAttribute('writingsuggestions', 'false');", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         configuration.userContentController = controller
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 720), configuration: configuration)
         // Focus-dependent source/preview states need a real host, kept hidden.
@@ -346,6 +362,10 @@ final class EditorHarness: NSObject, WKScriptMessageHandler {
         let script = """
         (() => ({
           writingSuggestionsDisabled: Boolean(document.querySelector('.ProseMirror')?.closest('[writingsuggestions="false"]')),
+          writingSuggestionsHtmlAttr: document.documentElement?.getAttribute('writingsuggestions') || '',
+          writingSuggestionsBodyAttr: document.body?.getAttribute('writingsuggestions') || '',
+          hasProseMirror: Boolean(document.querySelector('.ProseMirror')),
+          readyState: document.readyState,
           wikilinkText: document.querySelector('.weibei-wikilink')?.textContent || '',
           inlineFootnoteText: document.querySelector('.weibei-inline-footnote')?.textContent || '',
           inlineFootnotes: document.querySelectorAll('.weibei-inline-footnote').length,
@@ -442,7 +462,11 @@ final class EditorHarness: NSObject, WKScriptMessageHandler {
                 return
             }
             if result["writingSuggestionsDisabled"] as? Bool != true {
-                self.fail("editor self-check must disable system writing suggestions")
+                let htmlAttr = result["writingSuggestionsHtmlAttr"] as? String ?? ""
+                let bodyAttr = result["writingSuggestionsBodyAttr"] as? String ?? ""
+                let hasProseMirror = result["hasProseMirror"] as? Bool ?? false
+                let readyState = result["readyState"] as? String ?? ""
+                self.fail("editor self-check must disable system writing suggestions (html=\(htmlAttr), body=\(bodyAttr), hasProseMirror=\(hasProseMirror), readyState=\(readyState))")
                 return
             }
             if result["wikilinkText"] as? String != "理论别名" {
