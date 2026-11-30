@@ -2321,7 +2321,7 @@ enum ComposerReferencePlacement {
     case insideComposer
 }
 
-private enum ComposerContextItem: Identifiable {
+enum ComposerContextItem: Identifiable {
     case selection(SelectionContext)
     case quote(ConversationQuoteAttachment)
 
@@ -2361,6 +2361,22 @@ private enum ComposerContextItem: Identifiable {
             endIndex = collapsedText.index(after: idx)
         }
         return collapsedText
+    }
+
+    @MainActor
+    static func remove(_ items: [Self], from store: WorkspaceStore, in sessionID: UUID?) {
+        var quoteIDs = Set<UUID>()
+        for item in items {
+            switch item {
+            case .selection(let selection):
+                store.removeSelectionAttachment(id: selection.id)
+            case .quote(let quote):
+                quoteIDs.insert(quote.id)
+            }
+        }
+        if let sessionID {
+            store.removeConversationQuotes(quoteIDs, in: sessionID)
+        }
     }
 
     var iconName: String {
@@ -2595,14 +2611,7 @@ private struct ComposerContextChip: View {
 
     private func removeItem() {
         previewing = false
-        switch item {
-        case .selection(let selection):
-            store.removeSelectionAttachment(id: selection.id)
-        case .quote(let quote):
-            if let sessionID {
-                store.removeConversationQuotes([quote.id], in: sessionID)
-            }
-        }
+        ComposerContextItem.remove([item], from: store, in: sessionID)
     }
 
     private var popoverBody: some View {
@@ -2713,13 +2722,7 @@ private struct ComposerContextAllPopover: View {
                     .foregroundStyle(WeiBeiTheme.secondaryInk)
                 Spacer(minLength: 8)
                 Button(store.ui("清空", "Clear")) {
-                    store.clearSelectionAttachments()
-                    if let sessionID {
-                        let quoteIDs = Set(store.conversationQuotes(in: sessionID).map(\.id))
-                        if !quoteIDs.isEmpty {
-                            store.removeConversationQuotes(quoteIDs, in: sessionID)
-                        }
-                    }
+                    ComposerContextItem.remove(items, from: store, in: sessionID)
                     dismiss()
                 }
                 .buttonStyle(WeiBeiTextActionButtonStyle())
@@ -2753,7 +2756,7 @@ private struct ComposerContextAllPopover: View {
                                 Spacer(minLength: 4)
                                 ComposerContextSourceButton(item: item, sessionID: sessionID, onNavigate: dismiss)
                                 Button {
-                                    remove(item)
+                                    ComposerContextItem.remove([item], from: store, in: sessionID)
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 9, weight: .semibold))
@@ -2780,17 +2783,6 @@ private struct ComposerContextAllPopover: View {
         }
         .frame(width: 320, alignment: .leading)
         .background(WeiBeiTheme.paperRaised)
-    }
-
-    private func remove(_ item: ComposerContextItem) {
-        switch item {
-        case .selection(let selection):
-            store.removeSelectionAttachment(id: selection.id)
-        case .quote(let quote):
-            if let sessionID {
-                store.removeConversationQuotes([quote.id], in: sessionID)
-            }
-        }
     }
 }
 
@@ -2821,9 +2813,7 @@ private struct ComposerContextSourceButton: View {
             if selection.itemID != nil || !selection.ownerTitle.isEmpty {
                 Button(store.ui("打开原文", "Open source")) {
                     onNavigate()
-                    if !store.openSourceReference(selection.ownerTitle), let itemID = selection.itemID {
-                        store.openContextualItem(itemID, kind: selection.source == .note ? .note : .material)
-                    }
+                    store.openSourceReference(selection.ownerTitle, itemID: selection.itemID)
                 }
                 .buttonStyle(WeiBeiTextActionButtonStyle())
                 .accessibilityIdentifier("agent-selection-fragment-source-\(selection.id.uuidString)")
