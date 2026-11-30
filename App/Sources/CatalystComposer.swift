@@ -14,6 +14,7 @@ struct AgentComposerTextEditor: UIViewRepresentable {
     var accessibilityLabel: String
     /// 摘抄框与对话输入框共用这个视图。只有对话输入框才响应菜单里的 ⌘↩。
     var submitsAgentDraft = true
+    var acceptSuggestion: (() -> Bool)? = nil
     var submit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -40,7 +41,12 @@ struct AgentComposerTextEditor: UIViewRepresentable {
         view.tintColor = view.textColor
         view.accessibilityLabel = accessibilityLabel
         view.submitsAgentDraft = submitsAgentDraft
-        if view.markedTextRange == nil, view.text != text { view.text = text }
+        if view.markedTextRange == nil, view.text != text {
+            let acceptedSuggestion = !view.hasText && view.acceptSuggestion != nil
+            view.text = text
+            if acceptedSuggestion { view.selectedRange = NSRange(location: text.utf16.count, length: 0) }
+        }
+        view.acceptSuggestion = acceptSuggestion
         context.coordinator.applyFocus(to: view)
         view.setNeedsLayout()
     }
@@ -87,6 +93,7 @@ struct AgentComposerTextEditor: UIViewRepresentable {
     }
     final class ComposerTextView: UITextView {
         var submitsAgentDraft = true
+        var acceptSuggestion: (() -> Bool)?
         var onAttachment: (() -> Void)?
         var onLayout: ((UITextView) -> Void)?
         override func layoutSubviews() {
@@ -95,6 +102,16 @@ struct AgentComposerTextEditor: UIViewRepresentable {
         }
         var shiftPressed = false
         override func didMoveToWindow() { super.didMoveToWindow(); onAttachment?() }
+        override var keyCommands: [UIKeyCommand]? {
+            guard acceptSuggestion != nil, !hasText, markedTextRange == nil else { return super.keyCommands }
+            let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(useSuggestion))
+            tab.wantsPriorityOverSystemBehavior = true
+            return [tab] + (super.keyCommands ?? [])
+        }
+        @objc private func useSuggestion() {
+            guard !hasText, markedTextRange == nil else { return }
+            _ = acceptSuggestion?()
+        }
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             shiftPressed = presses.contains { $0.key?.modifierFlags.contains(.shift) == true }
             super.pressesBegan(presses, with: event)

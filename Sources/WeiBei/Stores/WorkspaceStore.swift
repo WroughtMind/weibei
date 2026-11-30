@@ -314,6 +314,15 @@ final class WorkspaceStore: ObservableObject {
         UserDefaults.standard.dictionary(forKey: "agentReasoningMappings") as? [String: String] ?? [:] {
         didSet { UserDefaults.standard.set(agentReasoningMappings, forKey: "agentReasoningMappings") }
     }
+    @Published var composerPredictionsEnabled =
+        UserDefaults.standard.object(forKey: "agentComposerPredictionsEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(composerPredictionsEnabled, forKey: "agentComposerPredictionsEnabled")
+            if !composerPredictionsEnabled {
+                for id in agentRuns.keys { discardComposerPrediction(in: id) }
+            }
+        }
+    }
     var agentReasoningMode: AgentReasoningMode {
         get { AgentReasoningMode(rawValue: agentReasoningModes[agentReasoningModelKey] ?? "") ?? .flash }
         set { agentReasoningModes[agentReasoningModelKey] = newValue.rawValue }
@@ -365,7 +374,10 @@ final class WorkspaceStore: ObservableObject {
     let sessionMessagePersistence: StudySessionMessagePersistence
     @Published var activeStudySessionID: UUID? {
         didSet {
-            if oldValue != activeStudySessionID { clearAutomaticSelectionAttachment() }
+            if oldValue != activeStudySessionID {
+                discardComposerPrediction(in: oldValue)
+                clearAutomaticSelectionAttachment()
+            }
             if let chatID = agentStreaming.displayingChatID,
                activeStudySessionID != chatID {
                 landAgentStreamingDisplayImmediately()
@@ -397,6 +409,7 @@ final class WorkspaceStore: ObservableObject {
         set {
             if paneState.showAgent != newValue {
                 paneState.showAgent = newValue
+                if !newValue { discardComposerPrediction(in: activeStudySessionID) }
                 landAgentStreamingDisplayIfHidden()
             }
         }
@@ -537,6 +550,9 @@ final class WorkspaceStore: ObservableObject {
         get { interaction.agentSurface }
         set {
             if interaction.agentSurface != newValue {
+                if interaction.agentSurface == .selectionFloat {
+                    discardComposerPrediction(in: activeSelectionAskThreadID)
+                }
                 interaction.agentSurface = newValue
                 landAgentStreamingDisplayIfHidden()
             }
@@ -595,6 +611,7 @@ final class WorkspaceStore: ObservableObject {
         get { interaction.activeSelectionAskThreadID }
         set {
             if interaction.activeSelectionAskThreadID != newValue {
+                discardComposerPrediction(in: interaction.activeSelectionAskThreadID)
                 interaction.activeSelectionAskThreadID = newValue
             }
         }
@@ -1705,6 +1722,7 @@ final class WorkspaceStore: ObservableObject {
             return
         }
         guard let index = studySessions.firstIndex(where: { $0.id == id }) else { return }
+        discardComposerPrediction(in: id)
         agentRuns.removeValue(forKey: id)
         let deletingActiveSession = activeStudySessionID == id
         if freshlyCreatedEmptyStudySessionID == id {
@@ -8917,6 +8935,7 @@ final class WorkspaceStore: ObservableObject {
         ))?.credentialProviderID
         run.baseURL = agentBaseURL
         run.modelName = selectedModel
+        discardComposerPrediction(in: target.sessionID)
         agentRuns[target.sessionID] = run
         objectWillChange.send()
         freshlyCreatedEmptyStudySessionID = nil
@@ -9352,6 +9371,7 @@ final class WorkspaceStore: ObservableObject {
             agentStreaming.reset()
             agentStreaming.activityText = ui("正在准备这门课", "Preparing this course")
             defer {
+                agentRun.generateComposerPrediction = nil
                 if activeAgentRequestID == requestID {
                     activeAgentRequestID = nil
                     activeAgentReplyMessageID = nil
@@ -9613,6 +9633,7 @@ final class WorkspaceStore: ObservableObject {
                 )
                 // Durable reply before request finish; save errors must not hide it.
                 _ = await flushPendingWorkspaceSaveAsync()
+                if let replyMessageID { startComposerPrediction(after: replyMessageID, in: agentRun) }
             } catch is CancellationError {
                 guard activeAgentRequestID == requestID else { return }
                 let userStopped = agentRuns[target.sessionID]?.isStoppingAgent == true
@@ -9885,6 +9906,7 @@ final class WorkspaceStore: ObservableObject {
 
     func cancelAllAgentRequests() {
         for run in Array(agentRuns.values) {
+            discardComposerPrediction(in: run.chatID)
             AgentConversationExecution.$run.withValue(run) { stopAgent(restoreDraft: false) }
         }
     }

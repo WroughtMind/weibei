@@ -1137,9 +1137,11 @@ enum CatalystBusinessCheck {
             store.select(itemID: material.id)
             try await until("original composer mounted") {
                 AgentProviderReadiness.isConfigured(for: store)
-                    && conversation()?.view.window.map { descendants($0).contains { $0 is AgentComposerTextEditor.ComposerTextView } } == true
+                    && conversation()?.view.window.map { window in
+                        descendants(window).contains { $0 is AgentComposerTextEditor.ComposerTextView && $0.bounds.height > 0 }
+                    } == true
             }
-            let composer = descendants(conversation()!.view.window!).compactMap { $0 as? AgentComposerTextEditor.ComposerTextView }.first!
+            var composer = descendants(conversation()!.view.window!).compactMap { $0 as? AgentComposerTextEditor.ComposerTextView }.first!
             composer.text = "读取这份候选资料，解释阅读位置。WB452_ITEM=\(material.id) WB452_IMAGE=\(imageURL.absoluteString)"
             composer.delegate?.textViewDidChange?(composer)
             try await until("local composer draft published") { store.pendingComposerDraft == composer.text }
@@ -1154,6 +1156,7 @@ enum CatalystBusinessCheck {
             answerControl.setValue("Bearer catalyst-test-only", forHTTPHeaderField: "Authorization")
             let (_, held) = try await URLSession.shared.data(for: answerControl)
             guard (held as? HTTPURLResponse)?.statusCode == 204 else { throw Failure("test answer hold failed") }
+            try check("composer_prediction_enabled_by_default", store.composerPredictionsEnabled)
             _ = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
             let originalMotion = store.motionPreference
             do {
@@ -1203,6 +1206,42 @@ enum CatalystBusinessCheck {
             let reply = store.messages.last!
             try check("original_http_agent_tools_and_uikit_stream", reply.completionState == .completed && !reply.sources.isEmpty
                 && controller.messages.last!.blocks.first === originalFirstBlock)
+            let followUp = "能按刚才那份资料再举个例子吗？我想看一下如果读到一半换去另一份资料，再回来时页面会停在哪儿，还有之前选中的那段文字会不会保留。"
+            try await until("predicted follow-up arrives") {
+                store.composerSuggestion(in: store.activeStudySessionID)?.text == followUp
+            }
+            try await waitForOnboardingControl("agent-composer-suggestion")
+            try await until("mounted composer registers the native Tab command") {
+                guard let mounted = descendants(window).compactMap({ $0 as? AgentComposerTextEditor.ComposerTextView })
+                    .first(where: {
+                        $0.window === window && !$0.isHidden && $0.text.isEmpty
+                            && $0.keyCommands?.contains { $0.input == "\t" } == true
+                    }) else {
+                    return false
+                }
+                composer = mounted
+                return true
+            }
+            let predictionSnapshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            guard let predictionImage = predictionSnapshot.pngData() else {
+                throw Failure("prediction screenshot could not be rendered")
+            }
+            try predictionImage.write(to: LabMetrics.directory.appendingPathComponent("composer-prediction.png"))
+            let messageIDs = store.messages.map(\.id)
+            guard composer.isFirstResponder || composer.becomeFirstResponder() else {
+                throw Failure("could not focus the composer to accept the prediction")
+            }
+            _ = try await onboardingUICommand("type-tab", id: "agent-composer-compact")
+            try await until("Tab turns the suggestion into an editable draft") {
+                composer.text == followUp && composer.selectedRange.location == followUp.utf16.count
+                    && store.composerDraft(for: store.activeStudySessionID) == followUp
+            }
+            try check("composer_prediction_fills_draft_without_sending", store.messages.map(\.id) == messageIDs
+                && !store.isAgentRunningInActiveChat && store.composerSuggestion(in: store.activeStudySessionID) == nil)
+            store.composerPredictionsEnabled = false
+            if let id = store.activeStudySessionID { store.replaceComposerDraft("", for: id) }
             result["first_round_message_count"] = store.messages.count
             result["parse_count"] = controller.store.parseCount
             try await verifyCitationPresentation(appearance: store.appearanceMode)
