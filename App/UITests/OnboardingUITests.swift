@@ -196,6 +196,8 @@ final class OnboardingUITests: XCTestCase {
                     throw DriverFailure(errorDescription: "The system PDF save dialog did not select the requested folder")
                 }
                 confirm.click()
+            case "type-tab":
+                app.typeKey(.tab, modifierFlags: [])
             case "press", "fill", "hover":
                 guard element.exists, element.isEnabled, element.isHittable else {
                     let screenshot = XCTAttachment(screenshot: app.screenshot())
