@@ -9,6 +9,7 @@ struct ComposerView: View {
     @State private var mainDraft = ""
     @State private var editorHeight: CGFloat = 0
     @State private var suggestionHeight: CGFloat = 0
+    @State private var suggestionHovered = false
     @State private var editorActive = false
     @State private var focusRequest = 0
     @State private var showsReasoningPicker = false
@@ -58,6 +59,10 @@ struct ComposerView: View {
         isRunning || canSend
     }
 
+    private var suggestionInk: Color {
+        Color(white: store.appearanceMode.isDark ? 0.68 : 0.42)
+    }
+
     var body: some View {
         let corner: CGFloat = isFloating ? WeiBeiMetric.controlRadius : 22
         let suggestion = visibleDraft.isEmpty ? store.composerSuggestion(in: targetID) : nil
@@ -86,7 +91,7 @@ struct ComposerView: View {
                 if let suggestion {
                     Text(suggestion.text)
                         .weiBeiText(fontSize)
-                        .foregroundStyle(Color(white: store.appearanceMode.isDark ? 0.68 : 0.42))
+                        .foregroundStyle(suggestionInk)
                         .lineLimit(lineLimit?.upperBound)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -149,7 +154,10 @@ struct ComposerView: View {
         }
         .onChange(of: focusTrigger) { _, _ in focusRequest &+= 1 }
         .onChange(of: suggestion == nil) { _, cleared in
-            if cleared { suggestionHeight = 0 }
+            if cleared {
+                suggestionHeight = 0
+                suggestionHovered = false
+            }
         }
         .onChange(of: targetID) { _, id in
             if !isFloating { mainDraft = store.composerDraft(for: id) }
@@ -203,18 +211,13 @@ struct ComposerView: View {
                 _ = acceptSuggestion(suggestion)
             } label: {
                 Text("Tab")
-                    .weiBeiText(11, weight: .medium)
-                    .foregroundStyle(WeiBeiTheme.secondaryInk)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .background(WeiBeiTheme.paperInset, in: RoundedRectangle(cornerRadius: 4))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 4).strokeBorder(WeiBeiTheme.hairline)
-                    }
+                    .weiBeiText(11)
+                    .foregroundStyle(suggestionHovered ? WeiBeiTheme.ink : suggestionInk)
                     .frame(width: sendButtonSize * textScale, height: sendButtonSize * textScale)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .onHover { suggestionHovered = $0 }
             .accessibilityLabel(store.ui("采用建议", "Use suggestion"))
             .accessibilityValue(suggestion.text)
             .accessibilityIdentifier("agent-composer-suggestion")
