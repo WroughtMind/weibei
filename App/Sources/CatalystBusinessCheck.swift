@@ -1799,6 +1799,7 @@ enum CatalystBusinessCheck {
         // Crossing an existing selection attachment must not open a hover preview popover.
         guard let fragment = store.selectionAttachments.first else { throw Failure("missing selection fragment") }
         try await waitForOnboardingControl("agent-selection-fragment-\(fragment.id.uuidString)")
+        try await waitForOnboardingControl("agent-selection-fragment-remove-\(fragment.id.uuidString)")
         _ = try await onboardingUICommand("hover", id: "agent-selection-fragment-\(fragment.id.uuidString)")
         guard try await accessibilityElement("agent-selection-fragment-source-\(fragment.id.uuidString)") == nil else {
             throw Failure("hover opened the selection fragment preview")
@@ -1825,7 +1826,6 @@ enum CatalystBusinessCheck {
         }
         try await activate("agent-selection-fragment-\(fragment.id.uuidString)")
         try await waitForOnboardingControl("agent-selection-fragment-source-\(fragment.id.uuidString)")
-        try await waitForOnboardingControl("agent-selection-fragment-remove-\(fragment.id.uuidString)")
         _ = try await onboardingUICommand("screenshot", id: "Selection fragment preview")
         try await activate("agent-selection-fragment-source-\(fragment.id.uuidString)")
         try await until("closing the fragment preview keeps its selections") {

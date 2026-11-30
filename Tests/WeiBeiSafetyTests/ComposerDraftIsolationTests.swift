@@ -225,9 +225,13 @@ final class ComposerDraftIsolationTests: XCTestCase {
             "reference domain（不受…",
         ]
         XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: Array(previews.prefix(2)), availableWidth: 260, textScale: 1), 2)
-        XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 260, textScale: 1), 1)
+        XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 220, textScale: 1), 1)
+        XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 295, textScale: 1), 2)
         XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 380, textScale: 1), 2)
         XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 560, textScale: 1), 3)
         XCTAssertEqual(ComposerContextStrip.visibleChipCount(for: previews, availableWidth: 960, textScale: 1), 4)
+        XCTAssertEqual(ComposerContextStrip.visibleIndices(selectionCount: 1, quoteCount: 2, visibleCount: 2), [0, 2])
+        XCTAssertEqual(ComposerContextStrip.visibleIndices(selectionCount: 2, quoteCount: 2, visibleCount: 2), [1, 3])
+        XCTAssertEqual(ComposerContextStrip.visibleIndices(selectionCount: 0, quoteCount: 3, visibleCount: 2), [1, 2])
     }
 }

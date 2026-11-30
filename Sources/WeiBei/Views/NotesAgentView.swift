@@ -2392,17 +2392,6 @@ struct ComposerContextStrip: View {
     let includesSelections: Bool
     let placement: ComposerReferencePlacement
 
-    private var items: [ComposerContextItem] {
-        var result: [ComposerContextItem] = []
-        if includesSelections {
-            result.append(contentsOf: interaction.selectionAttachments.map { .selection($0) })
-        }
-        if let sessionID {
-            result.append(contentsOf: store.conversationQuotes(in: sessionID).map { .quote($0) })
-        }
-        return result
-    }
-
     static func visibleChipCount(
         for previews: [String],
         availableWidth: CGFloat,
@@ -2426,20 +2415,51 @@ struct ComposerContextStrip: View {
             return previews.count
         }
 
-        for count in stride(from: previews.count - 1, through: 1, by: -1) {
-            let hiddenCount = previews.count - count
-            let overflowLabel = "+\(hiddenCount)"
-            let overflowWidth = ceil((overflowLabel as NSString).size(withAttributes: [.font: overflowFont]).width) + 18 * textScale
-            let prefixWidth = chipWidths.prefix(count).reduce(0, +) + spacing * CGFloat(max(0, count - 1))
-            if prefixWidth + spacing + overflowWidth <= availableWidth {
-                return count
+        if previews.count >= 3 {
+            for count in stride(from: previews.count - 1, through: 2, by: -1) {
+                let hiddenCount = previews.count - count
+                let overflowLabel = "+\(hiddenCount)"
+                let overflowWidth = ceil((overflowLabel as NSString).size(withAttributes: [.font: overflowFont]).width) + 18 * textScale
+                let prefixWidth = chipWidths.prefix(count).reduce(0, +) + spacing * CGFloat(max(0, count - 1))
+                if prefixWidth + spacing + overflowWidth <= availableWidth {
+                    return count
+                }
+            }
+            if availableWidth >= 240 * textScale {
+                return 2
             }
         }
         return 1
     }
 
+    static func visibleIndices(
+        selectionCount: Int,
+        quoteCount: Int,
+        visibleCount: Int
+    ) -> [Int] {
+        let total = selectionCount + quoteCount
+        guard total > 0, visibleCount > 0 else { return [] }
+        guard visibleCount < total else { return Array(0..<total) }
+
+        var chosen = Set<Int>()
+        if visibleCount >= 2, selectionCount > 0, quoteCount > 0 {
+            chosen.insert(selectionCount - 1)
+            chosen.insert(total - 1)
+        }
+        for index in stride(from: total - 1, through: 0, by: -1) {
+            if chosen.count >= visibleCount { break }
+            chosen.insert(index)
+        }
+        return chosen.sorted()
+    }
+
     var body: some View {
-        let currentItems = items
+        let selections: [ComposerContextItem] = includesSelections
+            ? interaction.selectionAttachments.map { .selection($0) }
+            : []
+        let quotes: [ComposerContextItem] = sessionID
+            .map { store.conversationQuotes(in: $0).map { .quote($0) } } ?? []
+        let currentItems = selections + quotes
         if !currentItems.isEmpty {
             let previews = currentItems.map(\.chipPreviewText)
             GeometryReader { proxy in
@@ -2449,8 +2469,13 @@ struct ComposerContextStrip: View {
                     availableWidth: max(0, proxy.size.width - horizontalInset),
                     textScale: textScale
                 )
-                let visibleItems = Array(currentItems.prefix(visibleCount))
-                let hiddenCount = max(0, currentItems.count - visibleCount)
+                let visibleIndexes = Self.visibleIndices(
+                    selectionCount: selections.count,
+                    quoteCount: quotes.count,
+                    visibleCount: visibleCount
+                )
+                let visibleItems = visibleIndexes.map { currentItems[$0] }
+                let hiddenCount = max(0, currentItems.count - visibleItems.count)
 
                 HStack(spacing: 6) {
                     ForEach(visibleItems) { item in
