@@ -1230,12 +1230,10 @@ enum CatalystBusinessCheck {
             }
             try predictionImage.write(to: LabMetrics.directory.appendingPathComponent("composer-prediction.png"))
             let messageIDs = store.messages.map(\.id)
-            guard composer.isFirstResponder || composer.becomeFirstResponder(),
-                  let tab = composer.keyCommands?.first(where: { $0.input == "\t" }),
-                  let action = tab.action,
-                  UIApplication.shared.sendAction(action, to: composer, from: tab, for: nil) else {
-                throw Failure("native Tab command did not accept the prediction")
+            guard composer.isFirstResponder || composer.becomeFirstResponder() else {
+                throw Failure("could not focus the composer to accept the prediction")
             }
+            _ = try await onboardingUICommand("type-tab", id: "agent-composer-compact")
             try await until("Tab turns the suggestion into an editable draft") {
                 composer.text == followUp && composer.selectedRange.location == followUp.utf16.count
                     && store.composerDraft(for: store.activeStudySessionID) == followUp

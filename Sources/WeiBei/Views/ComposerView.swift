@@ -81,11 +81,12 @@ struct ComposerView: View {
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: textHeight)
+                .accessibilityIdentifier("agent-composer-compact")
 
                 if let suggestion {
                     Text(suggestion.text)
                         .weiBeiText(fontSize)
-                        .foregroundStyle(WeiBeiTheme.secondaryInk)
+                        .foregroundStyle(Color(white: store.appearanceMode.isDark ? 0.68 : 0.42))
                         .lineLimit(lineLimit?.upperBound)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -193,7 +194,6 @@ struct ComposerView: View {
                 authMethod: store.agentAuthMethod
             )
         }
-        .accessibilityIdentifier("agent-composer-compact")
     }
 
     @ViewBuilder
