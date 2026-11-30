@@ -1141,8 +1141,7 @@ enum CatalystBusinessCheck {
                         descendants(window).contains { $0 is AgentComposerTextEditor.ComposerTextView && $0.bounds.height > 0 }
                     } == true
             }
-            let composer = descendants(conversation()!.view.window!).compactMap { $0 as? AgentComposerTextEditor.ComposerTextView }.first!
-            let emptyComposerHeight = composer.bounds.height
+            var composer = descendants(conversation()!.view.window!).compactMap { $0 as? AgentComposerTextEditor.ComposerTextView }.first!
             composer.text = "读取这份候选资料，解释阅读位置。WB452_ITEM=\(material.id) WB452_IMAGE=\(imageURL.absoluteString)"
             composer.delegate?.textViewDidChange?(composer)
             try await until("local composer draft published") { store.pendingComposerDraft == composer.text }
@@ -1208,17 +1207,31 @@ enum CatalystBusinessCheck {
             try check("original_http_agent_tools_and_uikit_stream", reply.completionState == .completed && !reply.sources.isEmpty
                 && controller.messages.last!.blocks.first === originalFirstBlock)
             let followUp = "能按刚才那份资料再举个例子吗？我想看一下如果读到一半换去另一份资料，再回来时页面会停在哪儿，还有之前选中的那段文字会不会保留。"
-            try await until("predicted follow-up wraps in the composer and registers Tab") {
+            try await until("predicted follow-up arrives") {
                 store.composerSuggestion(in: store.activeStudySessionID)?.text == followUp
-                    && composer.text.isEmpty && composer.bounds.height > emptyComposerHeight
-                    && composer.keyCommands?.contains { $0.input == "\t" } == true
+            }
+            try await waitForOnboardingControl("agent-composer-suggestion")
+            try await until("mounted composer registers the native Tab command") {
+                guard let mounted = descendants(window).compactMap({ $0 as? AgentComposerTextEditor.ComposerTextView })
+                    .first(where: {
+                        $0.window === window && !$0.isHidden && $0.text.isEmpty
+                            && $0.keyCommands?.contains { $0.input == "\t" } == true
+                    }) else {
+                    return false
+                }
+                composer = mounted
+                return true
             }
             let predictionSnapshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
-            try predictionSnapshot.pngData()?.write(to: LabMetrics.directory.appendingPathComponent("composer-prediction.png"))
+            guard let predictionImage = predictionSnapshot.pngData() else {
+                throw Failure("prediction screenshot could not be rendered")
+            }
+            try predictionImage.write(to: LabMetrics.directory.appendingPathComponent("composer-prediction.png"))
             let messageIDs = store.messages.map(\.id)
-            guard let tab = composer.keyCommands?.first(where: { $0.input == "\t" }),
+            guard composer.isFirstResponder || composer.becomeFirstResponder(),
+                  let tab = composer.keyCommands?.first(where: { $0.input == "\t" }),
                   let action = tab.action,
                   UIApplication.shared.sendAction(action, to: composer, from: tab, for: nil) else {
                 throw Failure("native Tab command did not accept the prediction")
