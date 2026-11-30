@@ -25,6 +25,16 @@ extension SettingsView {
                     }
                 }
             }
+            settingsRow(
+                title: store.ui("预测下一条消息", "Predict next message"),
+                detail: store.ui("回复后在空输入框显示建议，按 Tab 填入草稿。", "Show a suggestion after a reply. Press Tab to add it to the draft.")
+            ) {
+                settingsSwitch(
+                    isOn: $store.composerPredictionsEnabled,
+                    accessibilityLabel: store.ui("预测下一条消息", "Predict next message")
+                )
+                .accessibilityIdentifier("agent-composer-predictions")
+            }
         }
     }
 }

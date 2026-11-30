@@ -110,6 +110,88 @@ final class ComposerDraftIsolationTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testPredictionStaysSeparateUntilAcceptedAsAnEditableDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let key = "agentComposerPredictionsEnabled"
+        let preference = UserDefaults.standard.object(forKey: key)
+        let store = WorkspaceStore(workspaceDirectory: root, startsAtBlankEntries: true)
+        defer {
+            UserDefaults.standard.set(preference, forKey: key)
+            try? FileManager.default.removeItem(at: root)
+        }
+        store.showAgent = true
+        store.composerPredictionsEnabled = true
+        let session = try XCTUnwrap(store.createStudySession(courseID: nil))
+        let reply = AgentMessage(role: .assistant, text: "时间复杂度是 O(n)", source: nil)
+        store.appendAgentMessage(AgentMessage(role: .user, text: "这个循环跑几遍啊", source: nil))
+        store.appendAgentMessage(reply)
+        let history = store.conversationMessages(in: session.id)
+        let run = AgentConversationRun(chatID: session.id)
+        store.agentRuns[session.id] = run
+        run.generateComposerPrediction = { messages in
+            XCTAssertEqual(messages, history)
+            return "那要是套两层循环呢"
+        }
+
+        store.startComposerPrediction(after: reply.id, in: run)
+        let task = try XCTUnwrap(run.composerPredictionTask)
+        await task.value
+        let suggestion = try XCTUnwrap(store.composerSuggestion(in: session.id))
+        XCTAssertEqual(store.composerDraft(for: session.id), "")
+        XCTAssertTrue(store.acceptComposerSuggestion(suggestion, in: session.id))
+        XCTAssertEqual(store.composerDraft(for: session.id), suggestion.text)
+        XCTAssertNil(store.composerSuggestion(in: session.id))
+        XCTAssertEqual(store.conversationMessages(in: session.id), history)
+        XCTAssertFalse(store.acceptComposerSuggestion(suggestion, in: session.id))
+    }
+
+    @MainActor
+    func testLatePredictionCannotReplaceTypedDraftOrAppearInAnotherChat() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let key = "agentComposerPredictionsEnabled"
+        let preference = UserDefaults.standard.object(forKey: key)
+        let store = WorkspaceStore(workspaceDirectory: root, startsAtBlankEntries: true)
+        defer {
+            UserDefaults.standard.set(preference, forKey: key)
+            try? FileManager.default.removeItem(at: root)
+        }
+        store.showAgent = true
+        store.composerPredictionsEnabled = true
+        let first = try XCTUnwrap(store.createStudySession(courseID: nil))
+        let reply = AgentMessage(role: .assistant, text: "第一段的回答", source: nil)
+        store.appendAgentMessage(AgentMessage(role: .user, text: "第一段的问题", source: nil))
+        store.appendAgentMessage(reply)
+        let run = AgentConversationRun(chatID: first.id)
+        store.agentRuns[first.id] = run
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        var finish: CheckedContinuation<String?, Never>?
+        run.generateComposerPrediction = { _ in
+            await withCheckedContinuation {
+                finish = $0
+                signal.yield(())
+                signal.finish()
+            }
+        }
+
+        store.startComposerPrediction(after: reply.id, in: run)
+        let task = try XCTUnwrap(run.composerPredictionTask)
+        var progress = started.makeAsyncIterator()
+        _ = await progress.next()
+        store.saveComposerDraft("我自己写的问题", for: first.id)
+        let second = store.createStudySession(courseID: nil)
+        finish?.resume(returning: "上一段对话的建议")
+        await task.value
+
+        let secondID = try XCTUnwrap(second?.id)
+        XCTAssertNotEqual(first.id, secondID)
+        XCTAssertNil(store.composerSuggestion(in: secondID))
+        XCTAssertEqual(store.composerDraft(for: secondID), "")
+        XCTAssertTrue(store.activateStudySession(first.id, expectedCourseID: nil, expectedScopeNeedsReview: false))
+        XCTAssertNil(store.composerSuggestion(in: first.id))
+        XCTAssertEqual(store.composerDraft(for: first.id), "我自己写的问题")
+    }
+
     func testFinalizedMarkdownHeightCacheEvictsLeastRecentlyUsed() {
         AgentFinalizedMarkdownHeightCache.resetForTesting()
         defer { AgentFinalizedMarkdownHeightCache.resetForTesting() }

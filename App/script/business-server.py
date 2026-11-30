@@ -53,6 +53,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         payload = json.loads(self.rfile.read(size))
         messages = payload.get("messages", [])
+        system = next((str(m.get("content", "")) for m in messages if m.get("role") == "system"), "")
         user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
         tools = [m.get("tool_call_id") for m in messages if m.get("role") == "tool"]
         with (args.output / "requests.jsonl").open("a") as log:
@@ -74,7 +75,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             item = re.search(r"WB452_ITEM=(\S+)", user)
             floating_rich = item is not None and "WB514_FLOATING_RICH" in user
-            if item and "read452" not in tools:
+            if "suggestion" in system and not payload.get("tools"):
+                chunk({"content": json.dumps({"suggestion": "能按刚才那份资料再举个例子吗？我想看一下如果读到一半换去另一份资料，再回来时页面会停在哪儿，还有之前选中的那段文字会不会保留。"}, ensure_ascii=False)})
+                chunk({}, "stop")
+            elif item and "read452" not in tools:
                 chunk({"tool_calls": [{"index": 0, "id": "read452", "type": "function",
                     "function": {"name": "weibei_course_read", "arguments": json.dumps({"itemID": item[1]})}}]})
                 chunk({}, "tool_calls")

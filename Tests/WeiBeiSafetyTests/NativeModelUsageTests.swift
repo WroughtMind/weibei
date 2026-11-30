@@ -44,6 +44,54 @@ final class NativeModelUsageTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: child.deletingLastPathComponent().appendingPathComponent("usage.jsonl").path))
     }
 
+    func testPredictionMetersTheSameModelAndUsesOnlyCompletedConversationText() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("NativeAgent/Ledgers/test")
+        let ledger = try NativeAgentLedger(fileURL: folder.appendingPathComponent("ledger.jsonl"))
+        let runtime = NativeStudyAgentRuntime(
+            model: "test-model",
+            adapter: UsageChunksAdapter(
+                chunks: [
+                    .textDelta(index: 0, text: #"{"suggestion":" 那能用具体数字讲一遍吗 "}"#),
+                    .usage(.init(inputTokens: 100, outputTokens: 12)),
+                    .finish(reason: .stop, replayState: nil),
+                ],
+                error: nil
+            ) { request in
+                XCTAssertEqual(request.model, "test-model")
+                XCTAssertEqual(request.reasoningEffort, "low")
+                XCTAssertEqual(request.purpose, .composerPrediction)
+                XCTAssertEqual(request.messages.map(\.role), [.system, .user])
+                XCTAssertTrue(request.tools.isEmpty)
+                XCTAssertFalse(request.enableNativeWebSearch)
+                let transcript = request.messages.last?.content ?? ""
+                XCTAssertTrue(transcript.contains("为啥是这个数啊"))
+                XCTAssertTrue(transcript.contains("先求和再除以个数"))
+                XCTAssertFalse(transcript.contains("INTERRUPTED"))
+                XCTAssertFalse(transcript.contains("TOOL_TRACE"))
+            },
+            providerID: "test-provider",
+            ledgerRoot: root.appendingPathComponent("NativeAgent/Ledgers"),
+            systemPromptText: "会话主提示",
+            sessionLedger: ledger
+        )
+
+        let requestID = UUID()
+        let suggestion = await runtime.predictNextUserMessage(in: [
+            .init(role: .user, text: "为啥是这个数啊", source: nil),
+            .init(role: .assistant, text: "INTERRUPTED", source: nil, completionState: .interrupted),
+            .init(role: .assistant, text: "先求和再除以个数", source: nil, toolTrace: ["TOOL_TRACE"]),
+        ], requestID: requestID, reasoningEffort: "low")
+        XCTAssertEqual(suggestion, "那能用具体数字讲一遍吗")
+        let call = try XCTUnwrap(latest(snapshots(folder.appendingPathComponent("usage.jsonl"))).first)
+        XCTAssertEqual(call.purpose, .composerPrediction)
+        XCTAssertEqual(call.requestID, requestID)
+        XCTAssertEqual(call.state, .completed)
+        let events = await ledger.allEvents()
+        XCTAssertTrue(events.isEmpty)
+    }
+
     func testFailuresMissingUsageAndCumulativeSnapshotsStayDistinct() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -260,8 +308,10 @@ private struct UsageChunksAdapter: NativeLLMAdapter {
     let family = "mock"
     var chunks: [NativeStreamChunk]
     var error: NativeLLMFailure?
+    var onRequest: (@Sendable (NativeLLMRequest) -> Void)? = nil
     func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        AsyncThrowingStream { continuation in
+        onRequest?(request)
+        return AsyncThrowingStream { continuation in
             for chunk in chunks { continuation.yield(chunk) }
             continuation.finish(throwing: error)
         }
@@ -280,6 +330,7 @@ private final class UsageFlowAdapter: NativeLLMAdapter, @unchecked Sendable {
         switch request.purpose {
         case .title: chunks = [.textDelta(index: 0, text: "测试标题")]
         case .compaction: chunks = [.textDelta(index: 0, text: "保留当前问题和已读资料")]
+        case .composerPrediction: chunks = [.textDelta(index: 0, text: #"{"suggestion": null}"#)]
         case .answer:
             if !answered {
                 answered = true
