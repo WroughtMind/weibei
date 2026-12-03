@@ -146,7 +146,7 @@ public enum PDFOCRTextExtractor {
 #endif
     }
 
-    private static func recognizeLines(in image: CGImage, coveredByNativeText: ((CGRect) -> Bool)?) -> [PDFOCRLine]? {
+    private static func observations(in image: CGImage) -> [VNRecognizedTextObservation]? {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
@@ -162,8 +162,11 @@ public enum PDFOCRTextExtractor {
         } catch {
             return nil
         }
+        return request.results ?? []
+    }
 
-        return (request.results ?? [])
+    private static func recognizeLines(in image: CGImage, coveredByNativeText: ((CGRect) -> Bool)?) -> [PDFOCRLine]? {
+        observations(in: image)?
             .sorted { lhs, rhs in
                 let yDelta = abs(lhs.boundingBox.midY - rhs.boundingBox.midY)
                 return yDelta > 0.02
@@ -175,7 +178,8 @@ public enum PDFOCRTextExtractor {
                 let text = candidate.string
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
                 guard let coveredByNativeText, coveredByNativeText(observation.boundingBox) else {
-                    return [PDFOCRLine(text: text, boundingBox: observation.boundingBox)]
+                    return [recognizedLine(candidate, range: text.startIndex..<text.endIndex,
+                                           box: observation.boundingBox, image: image)]
                 }
                 // Vision can put image text and native text in the same line.
                 // Retain contiguous image words and their measured positions.
@@ -183,7 +187,7 @@ public enum PDFOCRTextExtractor {
                 var run: Range<String.Index>?
                 var bounds = CGRect.null
                 func finishRun() {
-                    if let run { lines.append(PDFOCRLine(text: String(text[run]), boundingBox: bounds)) }
+                    if let run { lines.append(recognizedLine(candidate, range: run, box: bounds, image: image)) }
                     run = nil
                     bounds = .null
                 }
@@ -197,6 +201,52 @@ public enum PDFOCRTextExtractor {
                 finishRun()
                 return lines
             }
+    }
+
+    private static func recognizedLine(_ candidate: VNRecognizedText, range: Range<String.Index>,
+                                       box: CGRect, image: CGImage) -> PDFOCRLine {
+        let text = candidate.string[range]
+        let original = PDFOCRLine(text: String(text), boundingBox: box)
+        guard candidate.confidence < 1 else { return original }
+
+        // A swallowed ideograph can leave its neighbour with two character cells.
+        // Compare advances within this line so the check follows the typeface and zoom.
+        let glyphBoxes: [CGRect] = text.indices.compactMap { index in
+            guard text[index].unicodeScalars.first?.properties.isIdeographic == true,
+                  let glyph = try? candidate.boundingBox(for: index..<text.index(after: index)),
+                  glyph.boundingBox.width > 0 else { return nil }
+            return glyph.boundingBox
+        }
+        guard glyphBoxes.count > 1 else { return original }
+        let widths = glyphBoxes.map(\.width).sorted()
+        let typicalWidth = widths[(widths.count - 1) / 2]
+        let mergedBoxes = glyphBoxes.filter { ($0.width / typicalWidth).rounded() >= 2 }
+        guard !mergedBoxes.isEmpty else { return original }
+
+        let width = image.width, height = image.height
+        let pixels = VNImageRectForNormalizedRect(box, width, height).integral
+            .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        let crop = CGRect(x: pixels.minX, y: CGFloat(height) - pixels.maxY, width: pixels.width, height: pixels.height)
+        guard !pixels.isEmpty, let lineImage = image.cropping(to: crop),
+              let lines = observations(in: lineImage), lines.count == 1,
+              let reread = lines[0].topCandidates(1).first, reread.confidence > candidate.confidence else { return original }
+
+        // Retain every original character. Each insertion must have its own glyph
+        // position in the image area that the first read assigned to a single character.
+        let corrected = reread.string
+        let changes = corrected.difference(from: text)
+        guard changes.removals.isEmpty, !changes.insertions.isEmpty else { return original }
+        for case let .insert(offset, character, _) in changes.insertions {
+            let index = corrected.index(corrected.startIndex, offsetBy: offset)
+            guard character.unicodeScalars.first?.properties.isIdeographic == true,
+                  let glyph = try? reread.boundingBox(for: index..<corrected.index(after: index)) else { return original }
+            let local = glyph.boundingBox
+            let center = CGPoint(x: (pixels.minX + local.midX * pixels.width) / CGFloat(width),
+                                 y: (pixels.minY + local.midY * pixels.height) / CGFloat(height))
+            let glyphWidth = local.width * pixels.width / CGFloat(width)
+            guard mergedBoxes.contains(where: { $0.contains(center) && glyphWidth < $0.width }) else { return original }
+        }
+        return PDFOCRLine(text: corrected, boundingBox: box)
     }
 }
 

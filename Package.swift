@@ -93,7 +93,8 @@ let package = Package(
         ),
         .testTarget(
             name: "WeiBeiSafetyTests",
-            dependencies: ["WeiBei"]
+            dependencies: ["WeiBei"],
+            resources: [.copy("scanned-autumn-title.pdf")]
         )
     ]
 )

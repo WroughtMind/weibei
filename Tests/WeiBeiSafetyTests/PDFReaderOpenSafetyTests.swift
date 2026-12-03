@@ -76,6 +76,17 @@ final class PDFReaderOpenSafetyTests: XCTestCase {
         XCTAssertFalse(PDFReaderOpenSafety.pageHasNativeText(blank))
     }
 
+    func testScannedTitleRetainsIdeographMergedIntoNeighbour() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "scanned-autumn-title", withExtension: "pdf"))
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        let page = try XCTUnwrap(document.page(at: 0))
+        XCTAssertEqual(page.numberOfCharacters, 0)
+        guard case let .text(recognized) = PDFOCRTextExtractor.supplementalText(from: page, pageIndex: 0) else {
+            return XCTFail("Expected selectable text on the scanned page")
+        }
+        XCTAssertEqual(recognized.lines.first?.text, "秋天的颜色")
+    }
+
     func testImageSelectionUsesTheDisplayedCropAndRotation() {
         let page = PDFPage()
         page.setBounds(CGRect(x: 0, y: 0, width: 400, height: 600), for: .mediaBox)

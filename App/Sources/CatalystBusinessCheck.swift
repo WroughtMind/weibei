@@ -1423,10 +1423,12 @@ enum CatalystBusinessCheck {
     private static func verifyPDFImageSelection(in window: UIWindow, directory: URL) async throws {
         let url = directory.appendingPathComponent("mixed-selection.pdf")
         let font: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 24), .foregroundColor: UIColor.black]
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 250, height: 45)).image { context in
+        let chineseTitle = "城市的记忆"
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 250, height: 100)).image { context in
             UIColor.white.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 250, height: 45))
+            context.fill(CGRect(x: 0, y: 0, width: 250, height: 100))
             ("RASTER RATE" as NSString).draw(at: .zero, withAttributes: font)
+            (chineseTitle as NSString).draw(at: CGPoint(x: 0, y: 55), withAttributes: font)
         }
         let paper = CGRect(x: 0, y: 0, width: 550, height: 680)
         try UIGraphicsPDFRenderer(bounds: paper).writePDF(to: url) { context in
@@ -1460,10 +1462,13 @@ enum CatalystBusinessCheck {
         try await until("mixed PDF loaded") { pdfView()?.document?.pageCount == 3 }
         guard let view = pdfView(), let page = view.document?.page(at: 1) else { throw Failure("missing middle PDF page") }
         view.go(to: page)
-        let insideImage = CGPoint(x: 115, y: paper.height - 210)
-        func imageLine() -> UITextView? { view.hitTest(view.convert(insideImage, from: page), with: nil) as? UITextView }
-        try await until("raster text under its printed position", seconds: 180) { imageLine()?.text == "RASTER RATE" }
-        guard let line = imageLine(), let native = page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine()
+        func imageLine(at printedY: CGFloat) -> UITextView? {
+            let point = CGPoint(x: 115, y: paper.height - printedY)
+            return view.hitTest(view.convert(point, from: page), with: nil) as? UITextView
+        }
+        try await until("raster text under its printed position", seconds: 180) { imageLine(at: 210)?.text == "RASTER RATE" }
+        guard let title = imageLine(at: 265), title.text == chineseTitle else { throw Failure("incomplete Chinese image title") }
+        guard let line = imageLine(at: 210), let native = page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine()
             .first(where: { $0.string?.contains("NATIVE BODY") == true }) else { throw Failure("missing PDF text") }
 
         func dragAndCopy(_ rect: CGRect, containing expected: String) async throws {
@@ -1485,6 +1490,8 @@ enum CatalystBusinessCheck {
         let nativeRect = view.convert(native.bounds(for: page), from: page)
         try await dragAndCopy(view.convert(nativeRect, to: window), containing: "ATIVE BOD")
         try await dragAndCopy(line.convert(line.bounds, to: window), containing: "ASTER RAT")
+        try await dragAndCopy(title.convert(title.bounds, to: window), containing: chineseTitle)
+        _ = try await onboardingUICommand("screenshot", id: "Selected Chinese image title")
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {
