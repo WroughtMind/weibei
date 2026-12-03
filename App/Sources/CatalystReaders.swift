@@ -17,14 +17,15 @@ final class ReaderPDFView: PDFView {
     var onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
     private var adaptsDocumentColors = true
     private var documentAppearanceMode: WeiBeiAppearanceMode = .paper
+    private lazy var pointerPan = UIPanGestureRecognizer(target: self, action: #selector(pointer(_:)))
+    private lazy var documentTap = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
     override init(frame: CGRect) {
         super.init(frame: frame)
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(pointer(_:)))
-        pan.cancelsTouchesInView = false; pan.delegate = self
-        addGestureRecognizer(pan)
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
-        tap.cancelsTouchesInView = false; tap.delegate = self
-        addGestureRecognizer(tap)
+        for observer in [pointerPan, documentTap] as [UIGestureRecognizer] {
+            observer.cancelsTouchesInView = false
+            observer.delegate = self
+            addGestureRecognizer(observer)
+        }
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -36,8 +37,7 @@ final class ReaderPDFView: PDFView {
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer.view === self,
-           gestureRecognizer is UIPanGestureRecognizer || gestureRecognizer is UITapGestureRecognizer,
+        if (gestureRecognizer === pointerPan || gestureRecognizer === documentTap),
            ocrTextHit?(gestureRecognizer.location(in: self)) != nil { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }

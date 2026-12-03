@@ -3932,6 +3932,7 @@ final class PDFOCRPageOverlayView: NSView {
 private final class PDFOCRLineTextView: ReaderSelectableTextView, NSTextViewDelegate {
     let normalizedBoundingBox: CGRect
     let textSize: CGSize
+    private let backingStorage = NSTextStorage()
     private let selectionCallback: (String, SelectionPopoverAnchor?, CGRect?) -> Void
 
     init(
@@ -3946,7 +3947,11 @@ private final class PDFOCRLineTextView: ReaderSelectableTextView, NSTextViewDele
         let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
         let size = (text as NSString).size(withAttributes: [.font: font])
         textSize = CGSize(width: ceil(size.width) + 1, height: ceil(size.height))
-        super.init(frame: .zero)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: textSize)
+        backingStorage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        super.init(frame: CGRect(origin: .zero, size: textSize), textContainer: container)
         string = text
         self.font = font
         isEditable = false
