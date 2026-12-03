@@ -2505,6 +2505,7 @@ enum PDFPageRestorationEventResolution: Equatable {
         reportedPageIndex: Int,
         pageCount: Int
     ) -> PDFPageRestorationEventResolution {
+        guard (0..<pageCount).contains(reportedPageIndex) else { return .ignore }
         guard let requestAtEvent else {
             return activeRequest == nil ? .publish : .ignore
         }
@@ -2802,8 +2803,16 @@ struct PDFReaderRepresentable: ReaderRepresentable {
         private var selectionWork: DispatchWorkItem?
         private var nativeTextPageIndexes: Set<Int> = []
         private var ocrPagesByPageIndex: [Int: PDFOCRPage] = [:]
-        private var visibleOCROverlays: [PDFPage: PDFOCRPageOverlayView] = [:]
-        private var pendingOCRPageIndexes: Set<Int> = []
+        private var visibleOCROverlays: [PDFPage: ReaderPDFOCRPageHost] = [:]
+        private let ocrQueue: OperationQueue = {
+            let queue = OperationQueue()
+            queue.maxConcurrentOperationCount = 1
+            queue.qualityOfService = .userInitiated
+            return queue
+        }()
+        // Only ocrQueue reads this copy. PDFKit owns the separate, displayed document.
+        private var ocrDocument: PDFDocument?
+        private var pendingOCR: [Int: BlockOperation] = [:]
         private var ocrHighlightedLinesByPageIndex: [Int: Set<Int>] = [:]
         private var lastSearchQuery = ""
         var onSearchResults: (String, [ReaderSearchResult], Int) -> Void = { _, _, _ in }
@@ -2886,7 +2895,7 @@ struct PDFReaderRepresentable: ReaderRepresentable {
                 view.highlightedSelections = nil
                 applySearchHighlights(in: view)
             }
-            for overlay in visibleOCROverlays.values { overlay.applySelectionTint(selection) }
+            for host in visibleOCROverlays.values { host.content?.applySelectionTint(selection) }
         }
 
         init(
@@ -2906,6 +2915,9 @@ struct PDFReaderRepresentable: ReaderRepresentable {
         }
 
         func suspend() {
+            loadGeneration += 1
+            ocrQueue.cancelAllOperations()
+            pendingOCR.removeAll()
             selectionWork?.cancel()
             restorationConfirmationWork?.cancel()
             restorationConfirmationWork = nil
@@ -3039,9 +3051,15 @@ struct PDFReaderRepresentable: ReaderRepresentable {
             loadedURL = normalizedURL
             loadedRevision = revision
             lastTranslationPage = nil
+            selectionWork?.cancel()
+            ocrQueue.cancelAllOperations()
+            pendingOCR.removeAll()
+            ocrDocument = nil
             view.document = nil
+            visibleOCROverlays.removeAll()
+            ocrPagesByPageIndex.removeAll()
+            ocrHighlightedLinesByPageIndex.removeAll()
             nativeTextPageIndexes = []
-            clearOCROverlays(in: view)
             searchPublication &+= 1
             searchHits = []
             searchResultIndex = -1
@@ -3062,6 +3080,7 @@ struct PDFReaderRepresentable: ReaderRepresentable {
                 // R6: nil = unparsable file; isLocked = needs a password PDFKit
                 // doesn't have. Either way the reader shows a failure page.
                 let isReadable = document.map { !$0.isLocked } ?? false
+                let inspectionDocument = isReadable ? PDFDocument(url: normalizedURL) : nil
                 let firstPageHasText = isReadable
                     ? (document.flatMap { $0.page(at: 0) }
                         .map(PDFReaderOpenSafety.pageHasNativeText) ?? false)
@@ -3072,6 +3091,8 @@ struct PDFReaderRepresentable: ReaderRepresentable {
                     #if !targetEnvironment(macCatalyst)
                     PDFReaderOpenSafety.disableAccessibilityTree(on: view)
 #endif
+                    self.ocrDocument = document?.allowsCopying == true ? inspectionDocument : nil
+                    view.pageOverlayViewProvider = self.ocrDocument == nil ? nil : self
                     view.document = document
                     #if !targetEnvironment(macCatalyst)
                     PDFReaderOpenSafety.disableAccessibilityTree(on: view)
@@ -3088,9 +3109,9 @@ struct PDFReaderRepresentable: ReaderRepresentable {
                     }
                     self.applyRestorationIfNeeded(in: view)
                     self.updateSelectableTextState(in: view)
-                    if let document {
+                    if let inspectionDocument {
                         self.finishLoadOffMain(
-                            document: document,
+                            document: inspectionDocument,
                             generation: generation,
                             in: view
                         )
@@ -3114,73 +3135,57 @@ struct PDFReaderRepresentable: ReaderRepresentable {
             generation: Int,
             in view: PDFView
         ) {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak view] in
+            ocrQueue.addOperation { [weak self, weak view] in
                 let nativeIndexes = PDFReaderOpenSafety.nativeTextPageIndexes(in: document)
-                let ocrIndexes = PDFReaderOpenSafety.ocrCandidatePageIndexes(in: document)
+                let prefetch = PDFReaderOpenSafety.ocrCandidatePageIndexes(in: document)
                 DispatchQueue.main.async {
                     guard let self, let view, self.loadGeneration == generation else { return }
                     self.nativeTextPageIndexes = nativeIndexes
-                    self.updateSelectableTextState(in: view)
-                    self.configureOCROverlays(
-                        for: document,
-                        pageIndexes: ocrIndexes,
-                        generation: generation,
-                        in: view
-                    )
-                    self.ensureOCRForCurrentPage(in: view)
-                }
-            }
-        }
-
-        private func configureOCROverlays(
-            for document: PDFDocument?,
-            pageIndexes: [Int],
-            generation: Int,
-            in view: PDFView
-        ) {
-            guard let document, !pageIndexes.isEmpty else {
-                clearOCROverlays(in: view)
-                updateSelectableTextState(in: view)
-                return
-            }
-
-            pendingOCRPageIndexes = Set(pageIndexes)
-            updateSelectableTextState(in: view)
-
-            DispatchQueue.global(qos: .userInitiated).async {
-                let pages = PDFOCRTextExtractor.pages(from: document, pageIndexes: pageIndexes)
-                let indexed = Dictionary(uniqueKeysWithValues: pages.map { ($0.pageIndex, $0) })
-                DispatchQueue.main.async { [weak self, weak view] in
-                    guard let self, let view, self.loadGeneration == generation else { return }
-                    self.pendingOCRPageIndexes.subtract(pageIndexes)
-                    self.ocrPagesByPageIndex = indexed
-                    self.setOCRPageOverlayProvider(indexed.isEmpty ? nil : self, in: view)
+                    for index in prefetch { self.requestOCR(for: index, in: view, visible: false) }
                     self.updateSelectableTextState(in: view)
                     self.reportTranslationPage(in: view)
-                    if self.lastSearchQuery.isEmpty {
-                        view.layoutDocumentView()
-                    } else {
-                        self.applySearch(
-                            self.lastSearchQuery,
-                            targetPageIndex: self.lastSearchTargetPageIndex,
-                            in: view,
-                            force: true
-                        )
-                    }
                 }
             }
         }
 
-        private func clearOCROverlays(in view: PDFView) {
-            let hadOverlays = !ocrPagesByPageIndex.isEmpty || view.pageOverlayViewProvider != nil
-            ocrPagesByPageIndex = [:]
-            visibleOCROverlays.removeAll()
-            pendingOCRPageIndexes = []
-            ocrHighlightedLinesByPageIndex = [:]
-            setOCRPageOverlayProvider(nil, in: view)
-            if hadOverlays {
-                view.layoutDocumentView()
+        private func requestOCR(for index: Int, in view: PDFView, visible: Bool) {
+            guard let document = ocrDocument, ocrPagesByPageIndex[index] == nil else { return }
+            if let pending = pendingOCR[index] {
+                if visible { pending.queuePriority = .high }
+                return
             }
+            let generation = loadGeneration
+            let operation = BlockOperation()
+            operation.queuePriority = visible ? .high : .low
+            operation.addExecutionBlock { [weak self, weak view, weak operation] in
+                guard let operation, !operation.isCancelled, let page = document.page(at: index) else { return }
+                let result = PDFOCRTextExtractor.supplementalText(from: page, pageIndex: index)
+                DispatchQueue.main.async {
+                    guard let self, let view, self.loadGeneration == generation,
+                          self.pendingOCR[index] === operation else { return }
+                    self.pendingOCR.removeValue(forKey: index)
+                    switch result {
+                    case let .text(text):
+                        self.ocrPagesByPageIndex[index] = text
+                        if let page = view.document?.page(at: index), let host = self.visibleOCROverlays[page] {
+                            self.installOCR(text, for: page, in: host)
+                        }
+                        if self.lastTranslationPage == index { self.lastTranslationPage = nil }
+                        if !self.lastSearchQuery.isEmpty {
+                            self.applySearch(self.lastSearchQuery, targetPageIndex: self.lastSearchTargetPageIndex,
+                                             in: view, force: true)
+                        }
+                    case .empty:
+                        self.ocrPagesByPageIndex[index] = PDFOCRPage(pageIndex: index, lines: [])
+                    case .failed:
+                        break // A later visit can retry.
+                    }
+                    self.updateSelectableTextState(in: view)
+                    self.reportTranslationPage(in: view)
+                }
+            }
+            pendingOCR[index] = operation
+            ocrQueue.addOperation(operation)
         }
 
         private func updateSelectableTextState(in view: PDFView) {
@@ -3194,60 +3199,21 @@ struct PDFReaderRepresentable: ReaderRepresentable {
                 onSelectableTextChange(nil)
                 return
             }
-            if pendingOCRPageIndexes.contains(index) {
+            if pendingOCR[index] != nil && !nativeTextPageIndexes.contains(index) {
                 onSelectableTextChange(nil)
                 return
             }
-            onSelectableTextChange(nativeTextPageIndexes.contains(index) || ocrPagesByPageIndex[index] != nil)
-        }
-
-        private func setOCRPageOverlayProvider(_ provider: PDFPageOverlayViewProvider?, in view: PDFView) {
-            view.pageOverlayViewProvider = provider
-            view.isInMarkupMode = false
-        }
-
-        private func ensureOCRForCurrentPage(in view: PDFView) {
-            guard let document = view.document,
-                  let page = view.currentPage else { return }
-            let index = document.index(for: page)
-            guard index != NSNotFound,
-                  !nativeTextPageIndexes.contains(index),
-                  ocrPagesByPageIndex[index] == nil,
-                  !pendingOCRPageIndexes.contains(index),
-                  page.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false else { return }
-
-            pendingOCRPageIndexes.insert(index)
-            updateSelectableTextState(in: view)
-            let generation = loadGeneration
-
-            DispatchQueue.global(qos: .userInitiated).async {
-                let pages = PDFOCRTextExtractor.pages(from: document, pageIndexes: [index])
-                DispatchQueue.main.async { [weak self, weak view] in
-                    guard let self, let view, self.loadGeneration == generation else { return }
-                    self.pendingOCRPageIndexes.remove(index)
-                    if let page = pages.first {
-                        self.ocrPagesByPageIndex[page.pageIndex] = page
-                    }
-                    self.setOCRPageOverlayProvider(self.ocrPagesByPageIndex.isEmpty ? nil : self, in: view)
-                    self.updateSelectableTextState(in: view)
-                    self.reportTranslationPage(in: view)
-                    if self.lastSearchQuery.isEmpty {
-                        view.layoutDocumentView()
-                    } else {
-                        self.applySearch(
-                            self.lastSearchQuery,
-                            targetPageIndex: self.lastSearchTargetPageIndex,
-                            in: view,
-                            force: true
-                        )
-                    }
-                }
-            }
+            onSelectableTextChange(nativeTextPageIndexes.contains(index) || ocrPagesByPageIndex[index]?.lines.isEmpty == false)
         }
 
         func observe(_ view: PDFView) {
             removeObservers()
             observedView = view
+            (view as? ReaderPDFView)?.ocrTextHit = { [weak self, weak view] point in
+                guard let view, let page = view.page(for: point, nearest: false),
+                      let content = self?.visibleOCROverlays[page]?.content else { return nil }
+                return content.textHit(at: content.convert(point, from: view))
+            }
             observer = NotificationCenter.default.addObserver(
                 forName: Notification.Name.PDFViewSelectionChanged,
                 object: view,
@@ -3300,7 +3266,6 @@ struct PDFReaderRepresentable: ReaderRepresentable {
                         break
                     }
                     self.updateSelectableTextState(in: view)
-                    self.ensureOCRForCurrentPage(in: view)
                     self.reportTranslationPage(in: view)
                 }
             }
@@ -3349,6 +3314,7 @@ struct PDFReaderRepresentable: ReaderRepresentable {
         }
 
         private func removeObservers() {
+            (observedView as? ReaderPDFView)?.ocrTextHit = nil
             if let observer {
                 NotificationCenter.default.removeObserver(observer)
                 self.observer = nil
@@ -3371,6 +3337,9 @@ struct PDFReaderRepresentable: ReaderRepresentable {
         func reportCurrentSelection(in view: PDFView) {
             guard !view.isHidden else { return }
             let text = PDFReaderOpenSafety.selectionText(in: view)
+            if text.isEmpty && visibleOCROverlays.values.contains(where: { $0.content?.hasActiveSelection == true }) {
+                return
+            }
             guard selectionReportGate.shouldPublish(
                 text: text,
                 now: ProcessInfo.processInfo.systemUptime
@@ -3419,7 +3388,7 @@ struct PDFReaderRepresentable: ReaderRepresentable {
                   let page = view.currentPage else { return }
             let index = document.index(for: page)
             guard index != NSNotFound, index != lastTranslationPage,
-                  !pendingOCRPageIndexes.contains(index) else { return }
+                  pendingOCR[index] == nil || nativeTextPageIndexes.contains(index) else { return }
             let result = ReaderPDFTranslationPage(page: page, index: index, ocr: ocrPagesByPageIndex[index])
             // An initial text-layer check can still be running when PDFKit lays out page one.
             if !result.translatableParagraphs.isEmpty || ocrPagesByPageIndex[index] != nil || nativeTextPageIndexes.contains(index) {
@@ -3498,14 +3467,13 @@ struct PDFReaderRepresentable: ReaderRepresentable {
                     for ocrPage in ocrPagesByPageIndex.values {
                         guard targetPageIndex == nil || ocrPage.pageIndex == targetPageIndex,
                               let page = document.page(at: ocrPage.pageIndex) else { continue }
-                        let bounds = page.bounds(for: .mediaBox)
+                        let geometry = PDFOCRPageGeometry(page: page)
                         for (lineIndex, line) in ocrPage.lines.enumerated() {
                             for match in ReaderSearch.matches(in: line.text, query: query) {
                                 let snippet = ReaderSearch.snippet(in: line.text, around: match)
                                 let rect = line.boundingBox
                                 searchHits.append(SearchHit(selection: nil, pageIndex: ocrPage.pageIndex, ocrLineIndex: lineIndex,
-                                    bounds: CGRect(x: bounds.minX + rect.minX * bounds.width, y: bounds.minY + rect.minY * bounds.height,
-                                        width: rect.width * bounds.width, height: rect.height * bounds.height),
+                                    bounds: geometry.pageRect(for: rect),
                                     preview: snippet.text, matchRange: snippet.matchRange))
                             }
                         }
@@ -3699,8 +3667,10 @@ struct PDFReaderRepresentable: ReaderRepresentable {
         private func setOCRHighlightedLines(_ highlightedLines: [Int: Set<Int>], in view: PDFView) {
             guard ocrHighlightedLinesByPageIndex != highlightedLines else { return }
             ocrHighlightedLinesByPageIndex = highlightedLines
-            if !ocrPagesByPageIndex.isEmpty {
-                view.layoutDocumentView()
+            guard let document = view.document else { return }
+            for (page, host) in visibleOCROverlays {
+                host.content?.setHighlights(highlightedLines[document.index(for: page)] ?? [],
+                                            tint: WeiBeiNativePalette.selectionFill(for: appearanceMode))
             }
         }
 
@@ -3712,6 +3682,7 @@ struct PDFReaderRepresentable: ReaderRepresentable {
 
 #if !targetEnvironment(macCatalyst)
 final class ReaderPDFView: PDFView {
+    var ocrTextHit: ((CGPoint) -> NSView?)?
     var reportCurrentSelection: (() -> Void)?
     var onUserScroll: (() -> Void)?
     var handleAskUnderlineHover: ((CGPoint) -> Void)?
@@ -3767,6 +3738,12 @@ final class ReaderPDFView: PDFView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        if !isHidden, bounds.contains(local), let hit = ocrTextHit?(local) { return hit }
+        return super.hitTest(point)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -3827,20 +3804,36 @@ final class ReaderPDFView: PDFView {
 
 extension PDFReaderRepresentable.Coordinator: PDFPageOverlayViewProvider {
     func pdfView(_ view: PDFView, willDisplayOverlayView overlayView: ReaderOverlayView, for page: PDFPage) {
-        guard let overlay = overlayView as? PDFOCRPageOverlayView else { return }
-        visibleOCROverlays[page] = overlay
-        overlay.applySelectionTint(WeiBeiNativePalette.selectionFill(for: appearanceMode))
+        guard let host = overlayView as? ReaderPDFOCRPageHost, let document = view.document else { return }
+        let index = document.index(for: page)
+        guard index != NSNotFound else { return }
+        visibleOCROverlays[page] = host
+        if let text = ocrPagesByPageIndex[index] {
+            installOCR(text, for: page, in: host)
+        } else {
+            requestOCR(for: index, in: view, visible: true)
+        }
     }
 
     func pdfView(_ view: PDFView, willEndDisplayingOverlayView overlayView: ReaderOverlayView, for page: PDFPage) {
-        if visibleOCROverlays[page] === overlayView { visibleOCROverlays.removeValue(forKey: page) }
+        guard visibleOCROverlays[page] === overlayView else { return }
+        visibleOCROverlays.removeValue(forKey: page)
+        if let index = view.document?.index(for: page), let pending = pendingOCR[index],
+           pending.queuePriority == .high, !pending.isExecuting {
+            pending.cancel()
+            pendingOCR.removeValue(forKey: index)
+        }
     }
 
     func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> ReaderOverlayView? {
-        guard let document = view.document else { return nil }
-        let index = document.index(for: page)
-        guard index != NSNotFound, let ocrPage = ocrPagesByPageIndex[index] else { return nil }
-        return PDFOCRPageOverlayView(
+        ReaderPDFOCRPageHost(page: page, pdfView: view)
+    }
+
+    private func installOCR(_ ocrPage: PDFOCRPage, for page: PDFPage, in host: ReaderPDFOCRPageHost) {
+        guard !ocrPage.lines.isEmpty, host.content == nil else { return }
+        let index = ocrPage.pageIndex
+        let geometry = PDFOCRPageGeometry(page: page)
+        host.install(PDFOCRPageOverlayView(
             page: ocrPage,
             highlightedLineIndexes: ocrHighlightedLinesByPageIndex[index] ?? [],
             appearanceMode: appearanceMode
@@ -3853,24 +3846,18 @@ extension PDFReaderRepresentable.Coordinator: PDFPageOverlayViewProvider {
                 self.onSelectionChange("", nil, index, nil)
                 return
             }
-            let pageBounds = page.bounds(for: .cropBox)
-            let documentAnchor = normalizedRect.map { rect in
-                PDFSelectionAnchor(pageIndex: index, lineRects: [SelectionRect(CGRect(
-                    x: pageBounds.minX + rect.minX * pageBounds.width,
-                    y: pageBounds.minY + rect.minY * pageBounds.height,
-                    width: rect.width * pageBounds.width,
-                    height: rect.height * pageBounds.height
-                ))])
+            let documentAnchor = normalizedRect.map {
+                PDFSelectionAnchor(pageIndex: index, lineRects: [SelectionRect(geometry.pageRect(for: $0))])
             }
             self.reportSelectionAfterDragSettles(text: text, anchor: anchor, pageIndex: index, documentAnchor: documentAnchor)
-        }
+        })
     }
 }
 
 #if !targetEnvironment(macCatalyst)
-private final class PDFOCRPageOverlayView: NSView {
+final class PDFOCRPageOverlayView: NSView {
     private let page: PDFOCRPage
-    private let highlightedLineIndexes: Set<Int>
+    private var highlightedLineIndexes: Set<Int>
     private let appearanceMode: WeiBeiAppearanceMode
     private let onSelectionChange: (String, SelectionPopoverAnchor?, CGRect?) -> Void
     private var lineViews: [PDFOCRLineTextView] = []
@@ -3898,15 +3885,14 @@ private final class PDFOCRPageOverlayView: NSView {
         let height = max(bounds.height, 1)
         for lineView in lineViews {
             let box = lineView.normalizedBoundingBox
-            var frame = CGRect(
+            let frame = CGRect(
                 x: box.minX * width,
                 y: box.minY * height,
-                width: max(box.width * width, 24),
-                height: max(box.height * height, 12)
+                width: box.width * width,
+                height: box.height * height
             )
-            frame = frame.insetBy(dx: -1.5, dy: -1)
             lineView.frame = frame
-            lineView.font = NSFont.systemFont(ofSize: max(8, min(22, frame.height * 0.72)))
+            lineView.bounds = CGRect(origin: .zero, size: lineView.textSize)
         }
     }
 
@@ -3927,10 +3913,25 @@ private final class PDFOCRPageOverlayView: NSView {
     func applySelectionTint(_ tint: NSColor) {
         for view in lineViews { view.applySelectionTint(tint) }
     }
+
+    func setHighlights(_ indexes: Set<Int>, tint: NSColor) {
+        highlightedLineIndexes = indexes
+        for (index, view) in lineViews.enumerated() { view.drawsBackground = indexes.contains(index) }
+        applySelectionTint(tint)
+    }
+
+    func textHit(at point: CGPoint) -> NSView? {
+        lineViews.first { $0.frame.contains(point) }
+    }
+
+    var hasActiveSelection: Bool {
+        lineViews.contains { window?.firstResponder === $0 && $0.selectedRange().length > 0 }
+    }
 }
 
 private final class PDFOCRLineTextView: ReaderSelectableTextView, NSTextViewDelegate {
     let normalizedBoundingBox: CGRect
+    let textSize: CGSize
     private let selectionCallback: (String, SelectionPopoverAnchor?, CGRect?) -> Void
 
     init(
@@ -3942,8 +3943,12 @@ private final class PDFOCRLineTextView: ReaderSelectableTextView, NSTextViewDele
     ) {
         self.normalizedBoundingBox = normalizedBoundingBox
         self.selectionCallback = onSelectionChange
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let size = (text as NSString).size(withAttributes: [.font: font])
+        textSize = CGSize(width: ceil(size.width) + 1, height: ceil(size.height))
         super.init(frame: .zero)
         string = text
+        self.font = font
         isEditable = false
         isSelectable = true
         drawsBackground = isSearchHighlighted
@@ -3952,7 +3957,9 @@ private final class PDFOCRLineTextView: ReaderSelectableTextView, NSTextViewDele
         layer?.masksToBounds = true
         textContainerInset = .zero
         textContainer?.lineFragmentPadding = 0
-        textContainer?.widthTracksTextView = true
+        textContainer?.widthTracksTextView = false
+        textContainer?.size = textSize
+        textContainer?.lineBreakMode = .byClipping
         textColor = .clear
         applySelectionTint(WeiBeiNativePalette.selectionFill(for: appearanceMode))
         delegate = self

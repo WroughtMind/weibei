@@ -6,6 +6,7 @@ import WeiBeiCore
 extension PDFView { var isFlipped: Bool { true } }
 
 final class ReaderPDFView: PDFView {
+    var ocrTextHit: ((CGPoint) -> UIView?)?
     var reportCurrentSelection: (() -> Void)?
     var onUserScroll: (() -> Void)?
     var handleAskUnderlineHover: ((CGPoint) -> Void)?
@@ -27,6 +28,20 @@ final class ReaderPDFView: PDFView {
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if !isHidden, isUserInteractionEnabled, bounds.contains(point), let hit = ocrTextHit?(point) {
+            return hit
+        }
+        return super.hitTest(point, with: event)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer.view === self,
+           gestureRecognizer is UIPanGestureRecognizer || gestureRecognizer is UITapGestureRecognizer,
+           ocrTextHit?(gestureRecognizer.location(in: self)) != nil { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         configurePaneTopScrollEdges(in: self)
@@ -80,7 +95,7 @@ final class ReaderPDFView: PDFView {
 
 final class PDFOCRPageOverlayView: UIView {
     private var lines: [OCRLine] = []
-    private let highlightedLineIndexes: Set<Int>
+    private var highlightedLineIndexes: Set<Int>
     init(page: PDFOCRPage, highlightedLineIndexes: Set<Int>, appearanceMode: WeiBeiAppearanceMode,
          onSelectionChange: @escaping (String, SelectionPopoverAnchor?, CGRect?) -> Void) {
         self.highlightedLineIndexes = highlightedLineIndexes
@@ -101,23 +116,47 @@ final class PDFOCRPageOverlayView: UIView {
         }
     }
 
+    func setHighlights(_ indexes: Set<Int>, tint: UIColor) {
+        highlightedLineIndexes = indexes
+        applySelectionTint(tint)
+    }
+
+    func textHit(at point: CGPoint) -> UIView? {
+        lines.first { $0.frame.contains(point) }
+    }
+
+    var hasActiveSelection: Bool {
+        lines.contains { $0.isFirstResponder && !($0.selectedTextRange?.isEmpty ?? true) }
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override func layoutSubviews() {
         super.layoutSubviews()
         for line in lines {
             let box = line.box
-            line.frame = CGRect(x: box.minX * bounds.width, y: (1 - box.maxY) * bounds.height,
-                width: max(24, box.width * bounds.width), height: max(12, box.height * bounds.height)).insetBy(dx: -1.5, dy: -1)
-            line.font = .systemFont(ofSize: max(8, min(22, line.bounds.height * 0.72)))
+            let rect = CGRect(x: box.minX * bounds.width, y: (1 - box.maxY) * bounds.height,
+                              width: box.width * bounds.width, height: box.height * bounds.height)
+            line.bounds = CGRect(origin: .zero, size: line.textSize)
+            line.center = CGPoint(x: rect.midX, y: rect.midY)
+            line.transform = CGAffineTransform(scaleX: rect.width / line.textSize.width,
+                                               y: rect.height / line.textSize.height)
         }
     }
     private final class OCRLine: UITextView, UITextViewDelegate {
         let box: CGRect
+        let textSize: CGSize
         let onSelection: (String, SelectionPopoverAnchor?, CGRect?) -> Void
         init(text: String, box: CGRect, onSelection: @escaping (String, SelectionPopoverAnchor?, CGRect?) -> Void) {
             self.box = box; self.onSelection = onSelection
+            let font = UIFont.systemFont(ofSize: UIFont.systemFontSize)
+            let width = (text as NSString).size(withAttributes: [.font: font]).width
+            textSize = CGSize(width: ceil(width) + 1, height: ceil(font.lineHeight))
             super.init(frame: .zero, textContainer: nil)
             self.text = text; isEditable = false; isSelectable = true; isScrollEnabled = false
+            self.font = font
+            textContainer.maximumNumberOfLines = 1
+            textContainer.lineBreakMode = .byClipping
+            contentInsetAdjustmentBehavior = .never
             textColor = .clear; textContainerInset = .zero; textContainer.lineFragmentPadding = 0
             delegate = self
         }

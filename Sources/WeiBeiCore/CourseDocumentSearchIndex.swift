@@ -829,7 +829,7 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             return cached
         }
         guard !Task.isCancelled, Self.fileSignature(for: item) == signature else { return nil }
-        let hasImages = Self.pdfPageContainsImages(document.page(at: pageIndex))
+        let hasImages = PDFOCRTextExtractor.containsImages(on: document.page(at: pageIndex))
         let native = (!nativeAlreadyAttempted || hasImages)
             ? nativePDFTextLoader(url, [pageIndex], Self.maximumPDFPageCharacters, Self.foregroundPDFTextBudget)?[pageIndex]
             : nil
@@ -1300,7 +1300,7 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
                       Self.fileSignature(for: item) == signature else { return false }
                 if let extraction = extractions[pageIndex],
                    Self.hasMeaningfulText(extraction.text),
-                   !Self.pdfPageContainsImages(document.page(at: pageIndex)) {
+                   !PDFOCRTextExtractor.containsImages(on: document.page(at: pageIndex)) {
                     let extractionKind = extraction.isPartial ? "text-partial" : "text"
                     guard replacePDFPage(
                         itemID: storageID,
@@ -2186,67 +2186,6 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             hash = hash &* 16_777_619
         }
         return String(format: "html-section-%08x", hash)
-    }
-
-    private struct PDFImageScan {
-        var found = false
-        var activeForms: Set<CGPDFStreamRef> = []
-        var resources: CGPDFContentStreamRef?
-    }
-
-    private static func pdfPageContainsImages(_ page: PDFPage?) -> Bool {
-        guard let page = page?.pageRef else { return true }
-        var scan = PDFImageScan()
-        scanPDFImages(CGPDFContentStreamCreateWithPage(page), state: &scan)
-        return scan.found
-    }
-
-    private static func scanPDFImages(
-        _ content: CGPDFContentStreamRef, inheritedResources: CGPDFContentStreamRef? = nil, state: inout PDFImageScan
-    ) {
-        let previousResources = state.resources
-        state.resources = inheritedResources ?? content
-        defer { state.resources = previousResources; CGPDFContentStreamRelease(content) }
-        guard let operators = CGPDFOperatorTableCreate() else { state.found = true; return }
-        defer { CGPDFOperatorTableRelease(operators) }
-        CGPDFOperatorTableSetCallback(operators, "BI") { scanner, info in
-            guard let info else { return }
-            info.assumingMemoryBound(to: PDFImageScan.self).pointee.found = true
-            CGPDFScannerStop(scanner)
-        }
-        CGPDFOperatorTableSetCallback(operators, "Do") { scanner, info in
-            guard let info else { return }
-            let state = info.assumingMemoryBound(to: PDFImageScan.self)
-            var name: UnsafePointer<CChar>?
-            guard CGPDFScannerPopName(scanner, &name), let name else { return }
-            let parent = CGPDFScannerGetContentStream(scanner)
-            guard let resources = state.pointee.resources,
-                  let object = CGPDFContentStreamGetResource(resources, "XObject", name) else { return }
-            var stream: CGPDFStreamRef?
-            guard CGPDFObjectGetValue(object, .stream, &stream), let stream else { return }
-            guard let dictionary = CGPDFStreamGetDictionary(stream) else { return }
-            var subtype: UnsafePointer<CChar>?
-            guard CGPDFDictionaryGetName(dictionary, "Subtype", &subtype), let subtype else { return }
-            switch String(cString: subtype) {
-            case "Image": state.pointee.found = true
-            case "Form":
-                if state.pointee.activeForms.insert(stream).inserted {
-                    defer { state.pointee.activeForms.remove(stream) }
-                    var resources: CGPDFDictionaryRef?
-                    _ = CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources)
-                    CourseDocumentSearchIndex.scanPDFImages(
-                        CGPDFContentStreamCreateWithStream(stream, resources ?? dictionary, parent),
-                        inheritedResources: resources == nil ? state.pointee.resources : nil, state: &state.pointee)
-                }
-            default: break
-            }
-            if state.pointee.found { CGPDFScannerStop(scanner) }
-        }
-        withUnsafeMutablePointer(to: &state) { pointer in
-            let scanner = CGPDFScannerCreate(content, operators, pointer)
-            defer { CGPDFScannerRelease(scanner) }
-            if !CGPDFScannerScan(scanner) { pointer.pointee.found = true }
-        }
     }
 
     private static func hasMeaningfulText(_ text: String) -> Bool {

@@ -152,6 +152,8 @@ final class OnboardingUITests: XCTestCase {
                 let start = element.coordinate(withNormalizedOffset: CGVector(dx: positions[0], dy: 0.5))
                 let end = element.coordinate(withNormalizedOffset: CGVector(dx: positions[1], dy: 0.5))
                 start.press(forDuration: 0.1, thenDragTo: end)
+            case "copy-selection":
+                app.typeKey("c", modifierFlags: .command)
             case "drag-window-point":
                 let values = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
                 guard element.exists, element.elementType == .window,

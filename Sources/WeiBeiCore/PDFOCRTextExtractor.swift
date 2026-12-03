@@ -43,6 +43,25 @@ public enum PDFOCRFailureReason: String, Equatable, Sendable {
     case recognition
 }
 
+/// Vision uses the displayed crop box, with its origin at the lower left.
+/// PDF selections and annotations use the page's unrotated coordinates.
+public struct PDFOCRPageGeometry {
+    private let pageToDisplay: CGAffineTransform
+    private let displayBounds: CGRect
+
+    public init(page: PDFPage) {
+        pageToDisplay = page.transform(for: .cropBox)
+        displayBounds = page.bounds(for: .cropBox).applying(pageToDisplay)
+    }
+
+    public func pageRect(for box: CGRect) -> CGRect {
+        CGRect(x: displayBounds.minX + box.minX * displayBounds.width,
+               y: displayBounds.minY + box.minY * displayBounds.height,
+               width: box.width * displayBounds.width, height: box.height * displayBounds.height)
+            .applying(pageToDisplay.inverted())
+    }
+}
+
 public enum PDFOCRTextExtractor {
     public static func text(from document: PDFDocument, maxPages: Int = 12) -> String? {
         let text = pages(from: document, maxPages: maxPages)
@@ -81,27 +100,53 @@ public enum PDFOCRTextExtractor {
         guard let image = cgImage(for: page) else {
             return .failed(pageIndex: pageIndex, reason: .rendering)
         }
-        guard let lines = recognizeLines(in: image) else {
+        return recognizePage(image, pageIndex: pageIndex)
+    }
+
+    /// Recognize only text for which the reader needs an additional selection surface.
+    public static func supplementalText(from page: PDFPage, pageIndex: Int) -> PDFOCRPageOutcome {
+        let hasText = page.numberOfCharacters > 0
+        if hasText && !containsImages(on: page) { return .empty(pageIndex: pageIndex) }
+        let geometry = PDFOCRPageGeometry(page: page)
+        guard let image = cgImage(for: page, box: .cropBox) else {
+            return .failed(pageIndex: pageIndex, reason: .rendering)
+        }
+        // Keep the original image context for recognition. Only the resulting
+        // hit regions should exclude text PDFKit already knows how to select.
+        let nativeGlyphs = (0..<page.numberOfCharacters).map { page.characterBounds(at: $0) }
+            .filter { !$0.isEmpty && !$0.isInfinite }
+        return recognizePage(image, pageIndex: pageIndex) { box in
+            let rect = geometry.pageRect(for: box)
+            return nativeGlyphs.contains { glyph in
+                rect.contains(CGPoint(x: glyph.midX, y: glyph.midY)) ||
+                    glyph.contains(CGPoint(x: rect.midX, y: rect.midY))
+            }
+        }
+    }
+
+    private static func recognizePage(_ image: CGImage, pageIndex: Int,
+                                      coveredByNativeText: ((CGRect) -> Bool)? = nil) -> PDFOCRPageOutcome {
+        guard let lines = recognizeLines(in: image, coveredByNativeText: coveredByNativeText) else {
             return .failed(pageIndex: pageIndex, reason: .recognition)
         }
         guard !lines.isEmpty else { return .empty(pageIndex: pageIndex) }
         return .text(PDFOCRPage(pageIndex: pageIndex, lines: lines))
     }
 
-    private static func cgImage(for page: PDFPage) -> CGImage? {
-        let bounds = page.bounds(for: .mediaBox)
+    private static func cgImage(for page: PDFPage, box: PDFDisplayBox = .mediaBox) -> CGImage? {
+        let bounds = page.bounds(for: box).applying(page.transform(for: box))
         guard bounds.width > 0, bounds.height > 0 else { return nil }
         let scale = min(2.0, 1600.0 / max(bounds.width, bounds.height))
         let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
 #if targetEnvironment(macCatalyst)
-        return page.thumbnail(of: size, for: .mediaBox).cgImage
+        return page.thumbnail(of: size, for: box).cgImage
 #else
         var rect = CGRect(origin: .zero, size: size)
-        return page.thumbnail(of: size, for: .mediaBox).cgImage(forProposedRect: &rect, context: nil, hints: nil)
+        return page.thumbnail(of: size, for: box).cgImage(forProposedRect: &rect, context: nil, hints: nil)
 #endif
     }
 
-    private static func recognizeLines(in image: CGImage) -> [PDFOCRLine]? {
+    private static func recognizeLines(in image: CGImage, coveredByNativeText: ((CGRect) -> Bool)?) -> [PDFOCRLine]? {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
@@ -125,10 +170,95 @@ public enum PDFOCRTextExtractor {
                     ? lhs.boundingBox.midY > rhs.boundingBox.midY
                     : lhs.boundingBox.minX < rhs.boundingBox.minX
             }
-            .compactMap { observation -> PDFOCRLine? in
-                let text = observation.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !text.isEmpty, !observation.boundingBox.isEmpty else { return nil }
-                return PDFOCRLine(text: text, boundingBox: observation.boundingBox)
+            .flatMap { observation -> [PDFOCRLine] in
+                guard let candidate = observation.topCandidates(1).first, !observation.boundingBox.isEmpty else { return [] }
+                let text = candidate.string
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+                guard let coveredByNativeText, coveredByNativeText(observation.boundingBox) else {
+                    return [PDFOCRLine(text: text, boundingBox: observation.boundingBox)]
+                }
+                // Vision can put image text and native text in the same line.
+                // Retain contiguous image words and their measured positions.
+                var lines: [PDFOCRLine] = []
+                var run: Range<String.Index>?
+                var bounds = CGRect.null
+                func finishRun() {
+                    if let run { lines.append(PDFOCRLine(text: String(text[run]), boundingBox: bounds)) }
+                    run = nil
+                    bounds = .null
+                }
+                for word in text.split(whereSeparator: \.isWhitespace) {
+                    let range = word.startIndex..<word.endIndex
+                    guard let box = try? candidate.boundingBox(for: range)?.boundingBox,
+                          !coveredByNativeText(box) else { finishRun(); continue }
+                    run = (run?.lowerBound ?? word.startIndex)..<word.endIndex
+                    bounds = bounds.union(box)
+                }
+                finishRun()
+                return lines
             }
+    }
+}
+
+extension PDFOCRTextExtractor {
+    private struct PDFImageScan {
+        var found = false
+        var activeForms: Set<CGPDFStreamRef> = []
+        var resources: CGPDFContentStreamRef?
+    }
+
+    public static func containsImages(on page: PDFPage?) -> Bool {
+        guard let page = page?.pageRef else { return true }
+        var scan = PDFImageScan()
+        scanPDFImages(CGPDFContentStreamCreateWithPage(page), state: &scan)
+        return scan.found
+    }
+
+    private static func scanPDFImages(
+        _ content: CGPDFContentStreamRef, inheritedResources: CGPDFContentStreamRef? = nil, state: inout PDFImageScan
+    ) {
+        let previousResources = state.resources
+        state.resources = inheritedResources ?? content
+        defer { state.resources = previousResources; CGPDFContentStreamRelease(content) }
+        guard let operators = CGPDFOperatorTableCreate() else { state.found = true; return }
+        defer { CGPDFOperatorTableRelease(operators) }
+        CGPDFOperatorTableSetCallback(operators, "BI") { scanner, info in
+            guard let info else { return }
+            info.assumingMemoryBound(to: PDFImageScan.self).pointee.found = true
+            CGPDFScannerStop(scanner)
+        }
+        CGPDFOperatorTableSetCallback(operators, "Do") { scanner, info in
+            guard let info else { return }
+            let state = info.assumingMemoryBound(to: PDFImageScan.self)
+            var name: UnsafePointer<CChar>?
+            guard CGPDFScannerPopName(scanner, &name), let name else { return }
+            let parent = CGPDFScannerGetContentStream(scanner)
+            guard let resources = state.pointee.resources,
+                  let object = CGPDFContentStreamGetResource(resources, "XObject", name) else { return }
+            var stream: CGPDFStreamRef?
+            guard CGPDFObjectGetValue(object, .stream, &stream), let stream else { return }
+            guard let dictionary = CGPDFStreamGetDictionary(stream) else { return }
+            var subtype: UnsafePointer<CChar>?
+            guard CGPDFDictionaryGetName(dictionary, "Subtype", &subtype), let subtype else { return }
+            switch String(cString: subtype) {
+            case "Image": state.pointee.found = true
+            case "Form":
+                if state.pointee.activeForms.insert(stream).inserted {
+                    defer { state.pointee.activeForms.remove(stream) }
+                    var resources: CGPDFDictionaryRef?
+                    _ = CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources)
+                    PDFOCRTextExtractor.scanPDFImages(
+                        CGPDFContentStreamCreateWithStream(stream, resources ?? dictionary, parent),
+                        inheritedResources: resources == nil ? state.pointee.resources : nil, state: &state.pointee)
+                }
+            default: break
+            }
+            if state.pointee.found { CGPDFScannerStop(scanner) }
+        }
+        withUnsafeMutablePointer(to: &state) { pointer in
+            let scanner = CGPDFScannerCreate(content, operators, pointer)
+            defer { CGPDFScannerRelease(scanner) }
+            if !CGPDFScannerScan(scanner) { pointer.pointee.found = true }
+        }
     }
 }

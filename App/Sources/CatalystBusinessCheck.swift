@@ -1044,6 +1044,8 @@ enum CatalystBusinessCheck {
             }
             let extracted = await Task.detached { BoundedPDFTextExtractor.page(from: pdfURL, pageIndex: 0, maximumCharacters: 1000)?.text }.value
             try check("signed_bounded_pdf_worker", extracted?.contains("WB452 PDF text worker") == true)
+            try await verifyPDFImageSelection(in: noteEditor.window!, directory: inputs)
+            try check("pdf_image_and_native_drag_copy_keep_visible_page", true)
 
             let attachmentDirectory = store.currentAttachmentDirectory!
             try FileManager.default.createDirectory(at: attachmentDirectory, withIntermediateDirectories: true)
@@ -1416,6 +1418,66 @@ enum CatalystBusinessCheck {
             store.showImportantOperationError("候选业务检查失败：\(error.localizedDescription)")
             if CommandLine.arguments.contains("--exit-after-check") { exit(1) }
         }
+    }
+
+    private static func verifyPDFImageSelection(in window: UIWindow, directory: URL) async throws {
+        let url = directory.appendingPathComponent("mixed-selection.pdf")
+        let font: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 24), .foregroundColor: UIColor.black]
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 250, height: 45)).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 250, height: 45))
+            ("RASTER RATE" as NSString).draw(at: .zero, withAttributes: font)
+        }
+        let paper = CGRect(x: 0, y: 0, width: 550, height: 680)
+        try UIGraphicsPDFRenderer(bounds: paper).writePDF(to: url) { context in
+            for index in 0..<3 {
+                context.beginPage()
+                ("NATIVE BODY" as NSString).draw(at: CGPoint(x: 50, y: 110), withAttributes: font)
+                if index == 1 { image.draw(at: CGPoint(x: 50, y: 195)) }
+            }
+        }
+        var selected = "", selectedPage = -1
+        let reader = PDFReaderRepresentable(url: url, browseMode: .scroll, onRestorationFinished: { _, _, _ in },
+            searchQuery: "", searchNavigationRequest: 0, searchRequestedIndex: 0, searchSessionID: 0,
+            searchReturnRequest: 0, onSearchResults: { _, _, _ in }, appearanceMode: .paper,
+            adaptsDocumentColors: true, pageIndex: .constant(0), pageCount: .constant(3),
+            railTargetPageIndex: .constant(nil), onSelectionChange: { text, _, index, _ in
+                selected = text
+                selectedPage = index
+            })
+        guard let parent = window.rootViewController else { throw Failure("missing PDF test window") }
+        let host = UIHostingController(rootView: reader)
+        parent.addChild(host)
+        host.view.frame = parent.view.bounds.insetBy(dx: 30, dy: 45)
+        parent.view.addSubview(host.view)
+        host.didMove(toParent: parent)
+        defer {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+        func pdfView() -> ReaderPDFView? { descendants(host.view).compactMap { $0 as? ReaderPDFView }.first }
+        try await until("mixed PDF loaded") { pdfView()?.document?.pageCount == 3 }
+        guard let view = pdfView(), let page = view.document?.page(at: 1) else { throw Failure("missing middle PDF page") }
+        view.go(to: page)
+        let insideImage = CGPoint(x: 115, y: paper.height - 210)
+        func imageLine() -> UITextView? { view.hitTest(view.convert(insideImage, from: page), with: nil) as? UITextView }
+        try await until("raster text under its printed position", seconds: 180) { imageLine()?.text == "RASTER RATE" }
+        guard let line = imageLine(), let native = page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine()
+            .first(where: { $0.string?.contains("NATIVE BODY") == true }) else { throw Failure("missing PDF text") }
+
+        func dragAndCopy(_ rect: CGRect, containing expected: String) async throws {
+            let coordinates = [rect.minX + 1, rect.midY, rect.width - 2, 0].map { String(Double($0)) }.joined(separator: ",")
+            _ = try await onboardingUICommand("drag-window-point", id: "SceneWindow", value: coordinates)
+            try await until("PDF drag selected \(expected)") { selected.contains(expected) && selectedPage == 1 }
+            _ = try await onboardingUICommand("copy-selection", id: "SceneWindow")
+            guard UIPasteboard.general.string == selected, view.currentPage === page else {
+                throw Failure("PDF drag copied different text or changed the visible page")
+            }
+        }
+        try await dragAndCopy(line.convert(line.bounds, to: window), containing: "ASTER RAT")
+        let nativeRect = view.convert(native.bounds(for: page), from: page)
+        try await dragAndCopy(view.convert(nativeRect, to: window), containing: "ATIVE BOD")
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {

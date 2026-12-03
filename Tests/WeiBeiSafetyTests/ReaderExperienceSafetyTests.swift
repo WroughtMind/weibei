@@ -137,6 +137,11 @@ final class ReaderExperienceSafetyTests: XCTestCase {
         )
     }
 
+    func testMissingPDFPageCannotBecomeTheLastReadingPosition() {
+        XCTAssertEqual(PDFPageRestorationEventResolution.resolve(activeRequest: nil, requestAtEvent: nil,
+            reportedPageIndex: NSNotFound, pageCount: 65), .ignore)
+    }
+
     func testPDFRestorationAbandonsAfterTwoFailedJumpsAndResetsForNewLoad() {
         let requestID = UUID()
         let document = NSObject()
