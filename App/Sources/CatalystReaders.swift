@@ -29,6 +29,8 @@ final class ReaderPDFView: PDFView {
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override var canBecomeFirstResponder: Bool { true }
+
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         if !isHidden, isUserInteractionEnabled, bounds.contains(point), let hit = ocrTextHit?(point) {
             return hit
@@ -48,6 +50,10 @@ final class ReaderPDFView: PDFView {
     }
     override func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
     @objc private func pointer(_ gesture: UIGestureRecognizer) {
+        if gesture.state == .ended, currentSelection?.string?.isEmpty == false {
+            // PDFKit can create a selection while the previous OCR text field still owns Copy.
+            becomeFirstResponder()
+        }
         if (gesture.state == .began || gesture.state == .changed),
            let pan = gesture as? UIPanGestureRecognizer {
             let translation = pan.translation(in: self)

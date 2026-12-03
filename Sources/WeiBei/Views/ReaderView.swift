@@ -3846,6 +3846,9 @@ extension PDFReaderRepresentable.Coordinator: PDFPageOverlayViewProvider {
                 self.onSelectionChange("", nil, index, nil)
                 return
             }
+            if self.observedView?.currentSelection != nil {
+                self.observedView?.clearSelection()
+            }
             let documentAnchor = normalizedRect.map {
                 PDFSelectionAnchor(pageIndex: index, lineRects: [SelectionRect(geometry.pageRect(for: $0))])
             }

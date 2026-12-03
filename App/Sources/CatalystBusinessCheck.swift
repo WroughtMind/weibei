@@ -1470,14 +1470,21 @@ enum CatalystBusinessCheck {
             let coordinates = [rect.minX + 1, rect.midY, rect.width - 2, 0].map { String(Double($0)) }.joined(separator: ",")
             _ = try await onboardingUICommand("drag-window-point", id: "SceneWindow", value: coordinates)
             try await until("PDF drag selected \(expected)") { selected.contains(expected) && selectedPage == 1 }
+            let draggedText = selected
             _ = try await onboardingUICommand("copy-selection", id: "SceneWindow")
-            guard UIPasteboard.general.string == selected, view.currentPage === page else {
-                throw Failure("PDF drag copied different text or changed the visible page")
+            guard let visible = view.currentPage, view.document?.index(for: visible) == 1 else {
+                throw Failure("PDF drag on \(expected) left the middle page")
+            }
+            let copied = UIPasteboard.general.string
+            guard copied == draggedText else {
+                let responder = descendants(window).first(where: \.isFirstResponder)
+                throw Failure("PDF copy expected \(draggedText.debugDescription), got \(String(describing: copied)); responder \(String(describing: responder.map { type(of: $0) }))")
             }
         }
         try await dragAndCopy(line.convert(line.bounds, to: window), containing: "ASTER RAT")
         let nativeRect = view.convert(native.bounds(for: page), from: page)
         try await dragAndCopy(view.convert(nativeRect, to: window), containing: "ATIVE BOD")
+        try await dragAndCopy(line.convert(line.bounds, to: window), containing: "ASTER RAT")
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {
