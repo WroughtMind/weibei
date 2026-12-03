@@ -1474,7 +1474,14 @@ enum CatalystBusinessCheck {
         func dragAndCopy(_ rect: CGRect, containing expected: String) async throws {
             let coordinates = [rect.minX + 1, rect.midY, rect.width - 2, 0].map { String(Double($0)) }.joined(separator: ",")
             _ = try await onboardingUICommand("drag-window-point", id: "SceneWindow", value: coordinates)
-            try await until("PDF drag selected \(expected)") { selected.contains(expected) && selectedPage == 1 }
+            do {
+                try await until("PDF drag selected \(expected)") { selected.contains(expected) && selectedPage == 1 }
+            } catch {
+                _ = try? await onboardingUICommand("screenshot", id: "PDF selection after drag")
+                let fields = descendants(host.view).compactMap { $0 as? UITextView }.filter { $0 === line || $0 === title }
+                let ranges = fields.map { "\($0.text ?? "") \($0.selectedRange), focus \($0.isFirstResponder), offset \($0.contentOffset)" }
+                throw Failure("PDF drag expected \(expected), reported \(selected.debugDescription) on page \(selectedPage); \(ranges); window drag \(coordinates)")
+            }
             let draggedText = selected
             _ = try await onboardingUICommand("copy-selection", id: "SceneWindow")
             guard let visible = view.currentPage, view.document?.index(for: visible) == 1 else {
