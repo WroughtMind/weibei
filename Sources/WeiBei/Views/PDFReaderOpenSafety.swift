@@ -1,4 +1,6 @@
-#if !targetEnvironment(macCatalyst)
+#if targetEnvironment(macCatalyst)
+import UIKit
+#else
 import AppKit
 #endif
 import Foundation
@@ -78,5 +80,63 @@ enum PDFReaderOpenSafety {
         let above = distanceToStart < distanceToEnd
         return SelectionPopoverAnchor(x: pointer.x, y: above ? start.y : end.y,
                                       prefersAbove: above, selectionHeight: end.selectionHeight)
+    }
+}
+
+/// PDFKit mounts this before OCR completes. Installing text or search highlights
+/// in the existing page leaves the scroll position and native selection intact.
+final class ReaderPDFOCRPageHost: ReaderOverlayView {
+    private let page: PDFPage
+    private weak var pdfView: PDFView?
+    private(set) var content: PDFOCRPageOverlayView?
+
+    init(page: PDFPage, pdfView: PDFView) {
+        self.page = page
+        self.pdfView = pdfView
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func install(_ overlay: PDFOCRPageOverlayView) {
+        content = overlay
+        addSubview(overlay)
+        positionContent()
+    }
+
+#if targetEnvironment(macCatalyst)
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        positionContent()
+    }
+#else
+    override func layout() {
+        super.layout()
+        positionContent()
+    }
+#endif
+
+    private func positionContent() {
+        guard let content, let pdfView, superview != nil, !bounds.isEmpty else { return }
+        // The page host can be rotated by PDFKit. Lay the recognized lines out
+        // upright, exactly as Vision saw them, including on cropped/rotated PDFs.
+        let rect = pdfView.convert(page.bounds(for: .cropBox), from: page)
+        let origin = convert(rect.origin, from: pdfView)
+        let right = convert(CGPoint(x: rect.maxX, y: rect.minY), from: pdfView)
+        let top = convert(CGPoint(x: rect.minX, y: rect.maxY), from: pdfView)
+        let width = hypot(right.x - origin.x, right.y - origin.y)
+        let height = hypot(top.x - origin.x, top.y - origin.y)
+        guard width > 0, height > 0 else { return }
+#if targetEnvironment(macCatalyst)
+        content.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        content.center = convert(CGPoint(x: rect.midX, y: rect.midY), from: pdfView)
+        content.transform = CGAffineTransform(a: (right.x - origin.x) / width, b: (right.y - origin.y) / width,
+                                              c: (top.x - origin.x) / height, d: (top.y - origin.y) / height,
+                                              tx: 0, ty: 0)
+#else
+        content.setFrameSize(CGSize(width: width, height: height))
+        content.frameRotation = atan2(right.y - origin.y, right.x - origin.x) * 180 / .pi
+        content.setFrameOrigin(pdfView.isFlipped ? top : origin)
+#endif
     }
 }

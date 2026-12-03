@@ -23,23 +23,14 @@ struct ReaderPDFTranslationPage: Equatable {
 
     init(page: PDFPage, index: Int, ocr: PDFOCRPage?) {
         self.index = index
-        let bounds = page.bounds(for: .mediaBox)
-        let lines: [(text: String, rect: CGRect)]
+        let native = page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine() ?? []
+        var lines = native.compactMap { line -> (text: String, rect: CGRect)? in
+            guard let text = line.string else { return nil }
+            return (text, line.bounds(for: page))
+        }
         if let ocr {
-            lines = ocr.lines.map { line in
-                let box = line.boundingBox
-                return (line.text, CGRect(
-                    x: bounds.minX + box.minX * bounds.width,
-                    y: bounds.minY + box.minY * bounds.height,
-                    width: box.width * bounds.width,
-                    height: box.height * bounds.height
-                ))
-            }
-        } else {
-            lines = (page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine() ?? []).compactMap { line in
-                guard let text = line.string else { return nil }
-                return (text, line.bounds(for: page))
-            }
+            let geometry = PDFOCRPageGeometry(page: page)
+            lines += ocr.lines.map { ($0.text, geometry.pageRect(for: $0.boundingBox)) }
         }
 
         // PDFKit supplies reading order. Combine wrapped lines without joining
