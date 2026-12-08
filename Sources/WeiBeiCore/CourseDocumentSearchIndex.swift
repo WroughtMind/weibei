@@ -213,7 +213,7 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
     private let nativePDFTextLoader: CourseNativePDFTextLoader
     private let pdfOCRPageLoader: CoursePDFOCRPageLoader
     private let verifiedFileDidOpen: (@Sendable () -> Void)?
-    private let indexingQueue = DispatchQueue(label: "com.changfenhuang.weibei.course-index", qos: .utility), metadataQueue = DispatchQueue(label: "com.changfenhuang.weibei.course-index.metadata", qos: .utility), ocrQueue = DispatchQueue(label: "com.changfenhuang.weibei.course-index.ocr", qos: .background)
+    private let indexingQueue = DispatchQueue(label: "com.changfenhuang.weibei.course-index", qos: .utility), metadataQueue = DispatchQueue(label: "com.changfenhuang.weibei.course-index.metadata", qos: .utility), ocrQueue = DispatchQueue(label: "com.changfenhuang.weibei.course-index.ocr", qos: .utility)
     private let schedulingLock = NSLock(), itemIndexLockRegistryLock = NSLock(), databaseCondition = NSCondition()
     private var persistentDatabase: SQLiteDB?
     private var databaseLeaseCount = 0, isDatabaseInvalidated = false

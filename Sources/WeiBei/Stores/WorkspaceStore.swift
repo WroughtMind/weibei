@@ -224,14 +224,14 @@ final class WorkspaceStore: ObservableObject {
     var searchesNotes: Bool { focusedPane == .notes }
     var canSearchCurrentDocument: Bool { searchesNotes ? (isPaneVisible(.notes) && !activeNoteEditorDocumentID.isEmpty && !notePickerPresented) : (hasSelectedMaterial && isPaneVisible(.reader) && !materialPickerPresented) }
     private var suppressReaderViewportPublish = false, readerLocationIDValue: String?, readerLocationTitleValue: String?, readerPageIndexValue = 0, readerPageIndexNeedsCommit = false
-    private func setReaderViewport<Value: Equatable>(_ storage: inout Value, to value: Value) {
-        guard storage != value else { return }
+    private func setReaderViewport<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<WorkspaceStore, Value>, to value: Value) {
+        guard self[keyPath: keyPath] != value else { return }
         if !suppressReaderViewportPublish { objectWillChange.send() }
-        storage = value
+        self[keyPath: keyPath] = value
     }
-    var readerLocationID: String? { get { readerLocationIDValue } set { setReaderViewport(&readerLocationIDValue, to: newValue) } }
-    var readerLocationTitle: String? { get { readerLocationTitleValue } set { setReaderViewport(&readerLocationTitleValue, to: newValue) } }
-    var readerPageIndex: Int { get { readerPageIndexValue } set { setReaderViewport(&readerPageIndexValue, to: max(newValue, 0)) } }
+    var readerLocationID: String? { get { readerLocationIDValue } set { setReaderViewport(\.readerLocationIDValue, to: newValue) } }
+    var readerLocationTitle: String? { get { readerLocationTitleValue } set { setReaderViewport(\.readerLocationTitleValue, to: newValue) } }
+    var readerPageIndex: Int { get { readerPageIndexValue } set { setReaderViewport(\.readerPageIndexValue, to: max(newValue, 0)) } }
     @Published var readerTargetPageIndex: Int?
     @Published private(set) var readerTargetPageRequestID = UUID()
     @Published private(set) var readerTargetPageMaterialID: String?
@@ -603,12 +603,12 @@ final class WorkspaceStore: ObservableObject {
 
     var unassignedCourseMaterials: [StudyItem] { courseMaterials.filter { courseMembershipIndex.courseIDs(for: $0.id).isEmpty } }
     var unassignedCourseNotes: [StudyItem] { courseNotebookItems.filter { courseMembershipIndex.courseIDs(for: $0.id).isEmpty } }
-    private func setAndSave<Value: Equatable>(_ storage: inout Value, to value: Value) {
-        guard storage != value else { return }
-        storage = value
+    private func setAndSave<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<WorkspaceStore, Value>, to value: Value) {
+        guard self[keyPath: keyPath] != value else { return }
+        self[keyPath: keyPath] = value
         save()
     }
-    func activateCourse(_ id: UUID?) { setAndSave(&activeCourseID, to: id.flatMap { course(withID: $0) != nil ? $0 : nil }) }
+    func activateCourse(_ id: UUID?) { setAndSave(\.activeCourseID, to: id.flatMap { course(withID: $0) != nil ? $0 : nil }) }
     func selectCourseWorkspaceCourse(_ id: UUID?) { courseWorkspaceCourseID = id.flatMap { course(withID: $0) != nil ? $0 : nil } }
     func courseRootURL(for courseID: UUID) -> URL? { resolvedCourseRootURLs[courseID] }
     func courseRootUnavailableReason(for courseID: UUID) -> String? { courseRootUnavailableReasons[courseID] }
@@ -2302,14 +2302,14 @@ final class WorkspaceStore: ObservableObject {
         save()
     }
     func toggleImportedDocumentColorAdaptation() { setImportedDocumentColorAdaptation(!adaptImportedDocumentColors) }
-    func setImportedDocumentColorAdaptation(_ enabled: Bool) { setAndSave(&adaptImportedDocumentColors, to: enabled) }
+    func setImportedDocumentColorAdaptation(_ enabled: Bool) { setAndSave(\.adaptImportedDocumentColors, to: enabled) }
     func setInterfaceLanguage(_ language: WeiBeiInterfaceLanguage) {
         guard interfaceLanguage != language else { return }
         (interfaceLanguage, floatingSelectionPrompt) = (language, language.text("当前选区", "Current selection"))
         _ = refreshStudyLocationReferenceTitles()
         save()
     }
-    func setInterfaceTextScale(_ scale: WeiBeiTypography.TextScale) { setAndSave(&interfaceTextScale, to: scale) }
+    func setInterfaceTextScale(_ scale: WeiBeiTypography.TextScale) { setAndSave(\.interfaceTextScale, to: scale) }
     func setAgentAuthMethod(_ method: AgentAuthMethod) {
         guard agentAuthMethod != method else { return }
         agentAuthMethod = method

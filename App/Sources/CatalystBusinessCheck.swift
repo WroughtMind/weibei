@@ -659,7 +659,7 @@ enum CatalystBusinessCheck {
             try check("connection_profile_switch_back", store.activeAgentProfileID == activeConn
                       && store.agentProviderID == .custom && store.agentAuthMethod == .apiKey && store.agentBaseURL == endpoint && store.modelName == "catalyst-local-check")
 
-            try await verifyFullScreenSettings(store: store, result: &result, check: check, verifyAutoHide: verifyAutoHide)
+            result["settings_full_screen"] = try await verifyFullScreenSettings(store: store, check: check, verifyAutoHide: verifyAutoHide)
 
             store.select(itemID: material.id)
             try await until("original composer mounted") {
@@ -948,9 +948,9 @@ enum CatalystBusinessCheck {
     }
 
     private static func verifyFullScreenSettings(
-        store: WorkspaceStore, result: inout [String: Any], check: (String, Bool) throws -> Void,
+        store: WorkspaceStore, check: (String, Bool) throws -> Void,
         verifyAutoHide: (UIWindow, String) async throws -> Void
-    ) async throws {
+    ) async throws -> [String: Bool] {
         let scene = try unwrap(conversation()?.view.window?.windowScene, "workspace full-screen check unavailable")
         try require(bridge.setWorkspaceFullScreenForCheck(true), "workspace full-screen check unavailable")
         try await until("workspace finishes entering full screen") {
@@ -974,7 +974,6 @@ enum CatalystBusinessCheck {
         let panel = try unwrap(byID("settings-panel-viewport", in: window), "settings panel is not mounted in the workspace")
         try check("native_toolbar_full_screen_settings_pointer_open", true)
         let panelFrame = rect(panel, in: window), state = bridge.fullScreenWindowStateForCheck()
-        result["settings_full_screen"] = state
         try check("settings_panel_stays_in_original_full_screen_window",
                   panel.window === window && panel.window?.windowScene === scene
                   && Set(UIApplication.shared.connectedScenes.map(\.session.persistentIdentifier)) == scenesBefore
@@ -988,6 +987,7 @@ enum CatalystBusinessCheck {
         try await until("workspace finishes returning to window mode") {
             !scene.isFullScreen && bridge.fullScreenWindowStateForCheck()["workspace_exited_full_screen"] == true
         }
+        return state
     }
 
     private static func recordFailureDiagnostics(error: Error, store: WorkspaceStore, root: URL, result: inout [String: Any]) {
