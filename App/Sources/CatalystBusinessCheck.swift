@@ -632,6 +632,11 @@ enum CatalystBusinessCheck {
             result[name + "_pane_frames"] = initialFrames.map { String(describing: $0) }
             result[name + "_scroll_offsets"] = initialOffsets.map { String(describing: $0) }
             result[name + "_gradient_preserved"] = true
+            let toolbarBottom = fullScreenFrame?.maxY ?? window.safeAreaInsets.top
+            result[name + "_reader_hover"] = try await verifyReaderToolbarHover(in: window, toolbarBottom: toolbarBottom)
+            guard geometry() == initialFrames, scrollViews.map(\.contentOffset) == initialOffsets else {
+                throw Failure("reading viewport moved during the toolbar handoff")
+            }
             try check(name, Set(states.compactMap { $0["content_layout_rect"] }).count == 1)
         }
         do {
@@ -1416,6 +1421,32 @@ enum CatalystBusinessCheck {
             store.showImportantOperationError("候选业务检查失败：\(error.localizedDescription)")
             if CommandLine.arguments.contains("--exit-after-check") { exit(1) }
         }
+    }
+
+    private static func verifyReaderToolbarHover(in window: UIWindow, toolbarBottom: CGFloat) async throws -> [String: Any] {
+        guard let probe = descendants(window).compactMap({ $0 as? HoverPassThroughRegion.Probe })
+            .first(where: { $0.accessibilityIdentifier == "READ-title-hover" && !$0.bounds.isEmpty }) else {
+            throw Failure("READ hover target is missing")
+        }
+        let frame = probe.convert(probe.bounds, to: window)
+        let gap = frame.minY - toolbarBottom
+        guard gap > 0 else { throw Failure("READ target intersects the workspace toolbar: \(frame), bottom \(toolbarBottom)") }
+
+        func hover(at point: CGPoint) async throws {
+            let coordinates = [point.x, point.y].map { String(Double($0)) }.joined(separator: ",")
+            _ = try await onboardingUICommand("hover-window-point", id: "SceneWindow", value: coordinates)
+        }
+        let action = "contextual-material-list-button"
+        try await hover(at: CGPoint(x: frame.midX, y: frame.midY))
+        try await waitForOnboardingControl(action)
+        guard probe.inside else { throw Failure("READ controls appeared outside their hover target") }
+
+        try await hover(at: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
+        try await until("READ closes in the gap between toolbars") {
+            guard !probe.inside else { return false }
+            return try await accessibilityElement(action) == nil
+        }
+        return ["read_frame": String(describing: frame), "gap_pt": Double(gap)]
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {

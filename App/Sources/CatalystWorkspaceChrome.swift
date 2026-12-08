@@ -235,8 +235,6 @@ struct CatalystFullScreenToolbar: View {
     let trailing: AnyView
     let height: CGFloat
 
-    @Environment(\.weibeiReduceMotion) private var reduceMotion
-    @State private var hovering = false
     @State private var visible = false
 
     var body: some View {
@@ -251,16 +249,61 @@ struct CatalystFullScreenToolbar: View {
         .opacity(visible ? 1 : 0)
         .weiBeiFadeWhenReducingMotion(visible)
         .allowsHitTesting(visible)
-        .background {
-            HoverPassThroughRegion(topEdgeInset: 4, identifier: "fullscreen-toolbar-hover") { hovering = $0 }
+        .accessibilityHidden(!visible)
+        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", topEdgeInset: 4, visible: $visible))
+    }
+}
+
+private extension UIView {
+    func workspaceToolbarOverlap(fullScreenHeight: CGFloat) -> CGFloat {
+        guard let window, let scene = window.windowScene, scene.titlebar?.toolbar != nil else { return 0 }
+        let nativeInset = window.safeAreaInsets.top
+        let bottom = scene.isFullScreen ? max(nativeInset, fullScreenHeight) : nativeInset
+        return max(0, bottom - convert(bounds, to: window).minY)
+    }
+}
+
+/// Pane hosts have their own coordinate spaces. Measure at the overlay's
+/// unpadded origin so a native safe-area inset is never reserved twice.
+struct CatalystReaderToolbarPlacement: ViewModifier {
+    @Environment(\.weiBeiTextScale) private var textScale
+    @State private var toolbarOverlap: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.top, toolbarOverlap + 12)
+            .background {
+                Anchor(fullScreenHeight: WeiBeiMetric.topBarHeight * textScale, overlap: $toolbarOverlap)
+            }
+    }
+
+    private struct Anchor: UIViewRepresentable {
+        let fullScreenHeight: CGFloat
+        @Binding var overlap: CGFloat
+
+        func makeUIView(context: Context) -> Probe {
+            let view = Probe()
+            view.isUserInteractionEnabled = false
+            return view
         }
-        .task(id: hovering) {
-            if !hovering { try? await Task.sleep(for: .milliseconds(180)) }
-            guard !Task.isCancelled else { return }
-            let duration = hovering ? WeiBeiMotionTokens.durationSmExit : WeiBeiMotionTokens.durationControl
-            let curve = hovering ? WeiBeiMotionTokens.easeOut : WeiBeiMotionTokens.easeIn
-            withAnimation(reduceMotion ? nil : curve.animation(duration)) {
-                visible = hovering
+
+        func updateUIView(_ view: Probe, context: Context) {
+            view.fullScreenHeight = fullScreenHeight
+            view.measured = { if overlap != $0 { overlap = $0 } }
+            view.setNeedsLayout()
+        }
+
+        final class Probe: UIView {
+            var fullScreenHeight: CGFloat = 0
+            var measured: ((CGFloat) -> Void)?
+            override func didMoveToWindow() { super.didMoveToWindow(); setNeedsLayout() }
+            override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); setNeedsLayout() }
+            override func layoutSubviews() {
+                super.layoutSubviews()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, window != nil else { return }
+                    measured?(workspaceToolbarOverlap(fullScreenHeight: fullScreenHeight))
+                }
             }
         }
     }
@@ -387,10 +430,7 @@ struct PersistentPaneHost: UIViewRepresentable {
             }
             // Preserve the reading surface's gradient independently of toolbar
             // control visibility. Neither hover state changes content geometry.
-            let nativeInset = window.safeAreaInsets.top
-            let toolbarInset = window.windowScene?.isFullScreen == true
-                ? max(nativeInset, fullScreenToolbarHeight) : nativeInset
-            let top = max(0, toolbarInset - convert(bounds, to: window).minY)
+            let top = workspaceToolbarOverlap(fullScreenHeight: fullScreenToolbarHeight)
             guard top > 0 else { layer.mask = nil; return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)

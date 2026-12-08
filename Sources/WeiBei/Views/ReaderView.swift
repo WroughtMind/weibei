@@ -58,9 +58,6 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     @State private var visible = false
-    @State private var hoveringProbe = false
-    @State private var hoveringTitle = false
-    @State private var hideTask: DispatchWorkItem?
     @FocusState private var titleFieldFocused: Bool
     /// 重命名文本框是否仍在视图树里（@State 在逃逸闭包里读到的是实时值，
     /// 而 titleRename 是值类型捕获，不能用它判断编辑是否已结束）。
@@ -91,37 +88,27 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
     var body: some View {
         let material = ImmersiveTitleMaterial(isDark: appearanceMode.isDark)
         let showsTitle = visible || isPinned || titleRename?.isEditing == true
-        // CRITICAL: do NOT use maxHeight: .infinity. That expands the overlay's hit-test
-        // region over the whole reader/chat pane and kills PDF/text selection + the
-        // selection float capsule. Stay top-aligned and only as tall as the strip/chip;
-        // parent uses .overlay(alignment: .top). The probe itself must not claim clicks:
-        // imported HTML often puts theme / chrome buttons in this same 36pt band.
-        ZStack(alignment: .top) {
-            HoverPassThroughRegion(onHoverChange: updateProbeHover)
-                .frame(maxWidth: .infinity)
-                .frame(height: 36)
-
+        Group {
             if let readerTabHover {
                 readerTitleControls
                     .contentShape(Rectangle())
                     .modifier(PaneHeaderReorderModifier(role: showsTitle ? reorderRole : nil, liftsContent: false))
-                    .modifier(ReaderMaterialTabs(
-                        hover: readerTabHover,
-                        showsTitle: showsTitle,
-                        onTitleHover: updateTitleHover
-                    ))
-            } else if showsTitle {
+                    .modifier(ReaderMaterialTabs(hover: readerTabHover, showsTitle: showsTitle))
+            } else {
                 titleControls
                     .frame(height: 34)
                     .modifier(material)
-                    .padding(.top, 7)
                     .contentShape(Rectangle())
-                    .onHover(perform: updateTitleHover)
                     // 编辑期间禁用整条拖拽重排，避免高优先级 DragGesture 劫持文本框内的点选。
-                    .modifier(PaneHeaderReorderModifier(role: titleRename?.isEditing == true ? nil : reorderRole))
-                    .transition(.opacity)
+                    .modifier(PaneHeaderReorderModifier(role: showsTitle && titleRename?.isEditing != true ? reorderRole : nil))
+                    .opacity(showsTitle ? 1 : 0)
+                    .allowsHitTesting(showsTitle)
+                    .accessibilityHidden(!showsTitle)
             }
         }
+        // Install before centering: only the paper and its controls wake the title.
+        .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", visible: $visible))
+        .padding(.top, readerTabHover == nil ? 7 : 0)
         .frame(maxWidth: .infinity, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .weiBeiFadeWhenReducingMotion(visible)
@@ -129,9 +116,6 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
             // 失焦视为提交；Esc 取消路径已先把 isEditing 置 false，不会误入这里。
             // 重新申请焦点的程序化 false→true 切换（isReassertingTitleFocus）也不算失焦。
             if !focused, !isReassertingTitleFocus, titleRename?.isEditing == true { titleRename?.commit() }
-        }
-        .onDisappear {
-            hideTask?.cancel()
         }
     }
 
@@ -187,38 +171,6 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
             actions()
         }
         .padding(.horizontal, ImmersiveTitleMaterial.contentInset)
-    }
-
-    private func updateProbeHover(_ hovering: Bool) {
-        hoveringProbe = hovering
-        updateVisibility(hovering || hoveringTitle)
-    }
-
-    private func updateTitleHover(_ hovering: Bool) {
-        hoveringTitle = hovering
-        updateVisibility(hovering || hoveringProbe)
-    }
-
-    private func updateVisibility(_ hovering: Bool) {
-        hideTask?.cancel()
-        if hovering {
-            withAnimation(WeiBeiMotionTokens.easeOut.animation(WeiBeiMotionTokens.durationSmExit)) {
-                visible = true
-            }
-            return
-        }
-
-        let task = DispatchWorkItem {
-            // Editing the title keeps the bar up regardless of pointer state.
-            guard !renameFieldAlive else { return }
-            withAnimation(WeiBeiMotionTokens.easeIn.animation(WeiBeiMotionTokens.durationControl)) {
-                visible = false
-            }
-        }
-        hideTask = task
-        // ~80ms handover grace between the probe region and the real toolbar; with the
-        // fade the bar is fully gone ~200ms after the pointer leaves.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: task)
     }
 
     private var hoverMark: some View {
@@ -394,7 +346,6 @@ struct ReaderMaterialTabs: ViewModifier {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     let hover: ReaderMaterialTabHover
     let showsTitle: Bool
-    let onTitleHover: (Bool) -> Void
 
     private var material: ImmersiveTitleMaterial {
         ImmersiveTitleMaterial(isDark: store.appearanceMode.isDark)
@@ -413,36 +364,17 @@ struct ReaderMaterialTabs: ViewModifier {
             minimumWidth: minimumAnchorWidth
         ) {
             content
-                .opacity(showsGroup ? 1 : 0)
-                .allowsHitTesting(showsGroup)
-                .accessibilityHidden(!showsGroup)
         }
         .clipped()
         .modifier(material)
         .padding(.top, Self.stripHeight - 1)
         .background(alignment: .topLeading) {
-            tabStrip(materials, showsGroup: showsGroup)
+            tabStrip(materials)
                 .padding(.horizontal, ImmersiveTitleMaterial.cornerRadius + 4)
         }
         .opacity(showsGroup ? 1 : 0)
-        .offset(y: (!reduceMotion && !showsGroup) ? -5 : 0)
-        .scaleEffect((!reduceMotion && !showsGroup) ? 0.985 : 1, anchor: .top)
         .allowsHitTesting(showsGroup)
         .accessibilityHidden(!showsGroup)
-        .onHover { hovering in
-            onTitleHover(hovering)
-            if !hovering {
-                hover.updateStackPresence(false)
-            }
-        }
-        .animation(
-            reduceMotion
-                ? nil
-                : (showsGroup
-                    ? .spring(response: 0.24, dampingFraction: 0.86)
-                    : WeiBeiMotionTokens.easeIn.animation(WeiBeiMotionTokens.durationControl)),
-            value: showsGroup
-        )
         .onChange(of: showsGroup) { _, visible in
             if !visible { hover.dismiss() }
         }
@@ -452,7 +384,7 @@ struct ReaderMaterialTabs: ViewModifier {
         .onDisappear { hover.dismiss() }
     }
 
-    private func tabStrip(_ materials: [StudyItem], showsGroup: Bool) -> some View {
+    private func tabStrip(_ materials: [StudyItem]) -> some View {
         let stackSpacing: CGFloat = hover.expandedID != nil ? 2 : (hover.isStackHovered ? -5 : -13)
         return GeometryReader { viewport in
             ScrollViewReader { scroll in
@@ -462,8 +394,7 @@ struct ReaderMaterialTabs: ViewModifier {
                             paperSlip(
                                 item,
                                 index: index,
-                                availableWidth: viewport.size.width,
-                                showsGroup: showsGroup
+                                availableWidth: viewport.size.width
                             )
                             .id(item.id)
                         }
@@ -514,8 +445,7 @@ struct ReaderMaterialTabs: ViewModifier {
     private func paperSlip(
         _ item: StudyItem,
         index: Int,
-        availableWidth: CGFloat,
-        showsGroup: Bool
+        availableWidth: CGFloat
     ) -> some View {
         let title = store.displayTitle(for: item)
         let selected = item.id == store.selectedItemID
@@ -581,14 +511,6 @@ struct ReaderMaterialTabs: ViewModifier {
             .allowsHitTesting(false)
         }
         .opacity(isDimmedNeighbor ? 0.78 : 1)
-        .offset(y: (!reduceMotion && !showsGroup) ? 12 : 0)
-        .animation(
-            reduceMotion
-                ? nil
-                : .spring(response: 0.28, dampingFraction: 0.82)
-                    .delay(showsGroup ? Double(min(index, 6)) * 0.022 : 0),
-            value: showsGroup
-        )
         .zIndex(isBloomed ? 12 : (selected ? 4 : Double(index) * 0.01))
         .contextMenu {
             Button(label) { close(item.id) }
@@ -1114,6 +1036,9 @@ struct ReaderView: View {
                     value: panelContent
                 )
                 .padding(.horizontal, ImmersiveTitleMaterial.cornerRadius)
+#if targetEnvironment(macCatalyst)
+                .modifier(CatalystReaderToolbarPlacement())
+#endif
             }
         }
     }

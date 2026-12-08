@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A7D6F30A6FC646C6A7A6072D /* MotionTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E1085103BA34DAD780AFC64 /* MotionTokens.swift */; };
 		179D524C9DBCA474B3F2476E /* WorkspaceToolbarAutoHide.swift in Sources */ = {isa = PBXBuildFile; fileRef = E09F8C7C72A220EBDBCAA64A /* WorkspaceToolbarAutoHide.swift */; };
+		9E842D1D94A74A01BF4FB18D /* WorkspaceToolbarAutoHide.swift in Sources */ = {isa = PBXBuildFile; fileRef = E09F8C7C72A220EBDBCAA64A /* WorkspaceToolbarAutoHide.swift */; };
 		62B14F3FE41E983161CA0715 /* AgentConnectionProbeState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80F04499AB2903533AA0A920 /* AgentConnectionProbeState.swift */; };
 		0F01CE000000000000000001 /* OfficeDocumentText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F01CE000000000000000002 /* OfficeDocumentText.swift */; };
 		014CAA0987ACF6294F39D1A2 /* AgentAccountService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D92418B7C7756A863085B9D /* AgentAccountService.swift */; };
@@ -1354,6 +1355,7 @@
 				E945D92F4BD2FB20D5A5B3FC /* EmptyWorkspaceLauncherView.swift in Sources */,
 				5AA87D67B46DDC4F9665102A /* ExcerptBookView.swift in Sources */,
 				163214E9F062CB8D4A70FC11 /* HoverPassThroughRegion.swift in Sources */,
+				9E842D1D94A74A01BF4FB18D /* WorkspaceToolbarAutoHide.swift in Sources */,
 				034100326A738DEAC681BF7F /* ImageMarkdownView.swift in Sources */,
 				B2723949CD1B0A40E777FB04 /* LabMetrics.swift in Sources */,
 				3D7921B6977B886D600C828C /* LatestFirstSerialQueue.swift in Sources */,

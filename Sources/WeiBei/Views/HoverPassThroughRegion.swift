@@ -1,10 +1,41 @@
+import SwiftUI
+
+/// The probe follows the resting layout of the controls, even while they are
+/// transparent. It never owns clicks on the reading surface.
+struct ToolbarHoverRegion: ViewModifier {
+    let identifier: String
+    var topEdgeInset: CGFloat = 0
+    @Binding var visible: Bool
+    @Environment(\.weibeiReduceMotion) private var reduceMotion
+    @State private var inside = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+#if targetEnvironment(macCatalyst)
+                HoverPassThroughRegion(topEdgeInset: topEdgeInset, identifier: identifier) { inside = $0 }
+#else
+                HoverPassThroughRegion(identifier: identifier) { inside = $0 }
+#endif
+            }
+            .task(id: inside) {
+                guard inside != visible else { return }
+                try? await Task.sleep(for: ToolbarHoverTiming.delay(showing: inside))
+                guard !Task.isCancelled else { return }
+                let animation = ToolbarHoverTiming.curve(showing: inside)
+                    .animation(ToolbarHoverTiming.duration(showing: inside))
+                withAnimation(reduceMotion ? nil : animation) { visible = inside }
+            }
+    }
+}
+
 #if !targetEnvironment(macCatalyst)
 import AppKit
-import SwiftUI
 
 /// Hover probe that never wins hit-testing. Clicks fall through to the
 /// document underneath (HTML controls, PDF selection, note editor).
 struct HoverPassThroughRegion: NSViewRepresentable {
+    var identifier: String? = nil
     var onHoverChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> HoverPassThroughTrackingView {
@@ -13,6 +44,7 @@ struct HoverPassThroughRegion: NSViewRepresentable {
 
     func updateNSView(_ view: HoverPassThroughTrackingView, context: Context) {
         view.onHoverChange = onHoverChange
+        view.identifier = identifier.map { NSUserInterfaceItemIdentifier($0) }
     }
 }
 

@@ -58,6 +58,15 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
     }
 
     @MainActor
+    private func waitForReveal(_ controller: WorkspaceToolbarAutoHide) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !controller.controlsVisible && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(controller.controlsVisible)
+    }
+
+    @MainActor
     func testAllControlsHideTogetherWithoutMovingReadingArea() async throws {
         let items = ToolbarItems()
         let (window, toolbar, controller) = makeWindow(items)
@@ -78,6 +87,13 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(frames.first).minX, windowButtonsRight)
 
         controller.setPointerInside(true)
+        XCTAssertFalse(controller.controlsVisible)
+        controller.setPointerInside(false)
+        try await Task.sleep(for: ToolbarHoverTiming.delay(showing: true) + .milliseconds(50))
+        XCTAssertFalse(controller.controlsVisible, "A crossing must cancel the pending reveal")
+
+        controller.setPointerInside(true)
+        try await waitForReveal(controller)
         let navigation = try XCTUnwrap(views.first)
         XCTAssertTrue(animations(in: navigation).contains { $0.keyPath == "transform.translation.x" })
         XCTAssertTrue(windowButtons.allSatisfy { opacity($0, drawsWindowButton: true) < 0.01 },
@@ -101,7 +117,7 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
     }
 
     @MainActor
-    func testReducingMotionDuringRevealFadesNativeButtonsInPlace() throws {
+    func testReducingMotionDuringRevealFadesNativeButtonsInPlace() async throws {
         let items = ToolbarItems()
         let (window, toolbar, controller) = makeWindow(items)
         defer { controller.detach(); window.close() }
@@ -109,6 +125,7 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
         let close = try XCTUnwrap(window.standardWindowButton(.closeButton))
 
         controller.setPointerInside(true)
+        try await waitForReveal(controller)
         controller.reduceMotion = true
 
         XCTAssertFalse(animations(in: navigation).contains { $0.keyPath == "transform.translation.x" })
@@ -124,6 +141,7 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
         let (window, toolbar, controller) = makeWindow(items)
         defer { controller.detach(); window.close() }
         controller.setPointerInside(true)
+        try await waitForReveal(controller)
         controller.setPointerInside(false)
         controller.setPointerInside(true)
         try await Task.sleep(for: .milliseconds(400))

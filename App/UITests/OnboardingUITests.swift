@@ -152,22 +152,30 @@ final class OnboardingUITests: XCTestCase {
                 let start = element.coordinate(withNormalizedOffset: CGVector(dx: positions[0], dy: 0.5))
                 let end = element.coordinate(withNormalizedOffset: CGVector(dx: positions[1], dy: 0.5))
                 start.press(forDuration: 0.1, thenDragTo: end)
-            case "drag-window-point":
+            case "hover-window-point", "drag-window-point":
                 let values = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
+                let isHover = action == "hover-window-point"
                 guard element.exists, element.elementType == .window,
-                      values.count == 4, values.allSatisfy(\.isFinite) else {
-                    throw DriverFailure(errorDescription: "Window drag has no valid target or coordinates")
+                      values.count == (isHover ? 2 : 4), values.allSatisfy(\.isFinite) else {
+                    throw DriverFailure(errorDescription: "Window pointer has no valid target or coordinates")
                 }
                 let bounds = CGRect(origin: .zero, size: element.frame.size)
                 let startPoint = CGPoint(x: values[0], y: values[1])
-                let endPoint = CGPoint(x: values[0] + values[2], y: values[1] + values[3])
-                guard bounds.contains(startPoint), bounds.contains(endPoint) else {
-                    throw DriverFailure(errorDescription: "Window drag left the test window")
+                guard bounds.contains(startPoint) else {
+                    throw DriverFailure(errorDescription: "Pointer target is outside the test window")
                 }
                 let origin = element.coordinate(withNormalizedOffset: .zero)
                 let start = origin.withOffset(CGVector(dx: startPoint.x, dy: startPoint.y))
-                let end = origin.withOffset(CGVector(dx: endPoint.x, dy: endPoint.y))
-                start.press(forDuration: 0.1, thenDragTo: end)
+                if isHover {
+                    start.hover()
+                } else {
+                    let endPoint = CGPoint(x: values[0] + values[2], y: values[1] + values[3])
+                    guard bounds.contains(endPoint) else {
+                        throw DriverFailure(errorDescription: "Window drag left the test window")
+                    }
+                    let end = origin.withOffset(CGVector(dx: endPoint.x, dy: endPoint.y))
+                    start.press(forDuration: 0.1, thenDragTo: end)
+                }
             case "save-pdf":
                 let folder = try XCTUnwrap(request["value"])
                 _ = dismissPythonLocalNetworkPromptIfPresent()
