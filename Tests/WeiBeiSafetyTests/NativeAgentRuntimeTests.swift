@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import WeiBeiCore
 
@@ -6,101 +7,97 @@ final class NativeAgentRuntimeTests: XCTestCase {
         let capture = StateUpdateCapture()
         let stores = NativeLiveStores(persistLearningUpdate: { update in
             await capture.record(update)
-            return NativeStorePersistReceipt(status: .saved, message: "ok",
-                memoryUpdate: AgentReplyMemoryUpdate(memoryIDs: [], summary: "已保存"))
+            return NativeStorePersistReceipt(
+                status: .saved,
+                message: "ok",
+                memoryUpdate: AgentReplyMemoryUpdate(memoryIDs: [], summary: "已保存")
+            )
         })
         var context = NativeToolExecutionContext(request: testRequest(), liveStores: stores)
         context.lastReadMemoryRevision = context.request.learningContext.memoryRevision
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
         let entries = (1...13).map { index in
-            ["kind": "goal", "text": "目标 \(index)", "origin": "userStatement",
-             "evidence": "[用户：本轮] 测试工具恢复"]
+            ["kind": "goal", "text": "目标 \(index)", "origin": "userStatement", "evidence": "[用户：本轮] 测试工具恢复"]
         }
         let data = try JSONSerialization.data(withJSONObject: ["entries": entries])
-        let result = try await registry.execute(NativeToolCallRequest(name: "weibei_update_learning_memory",
-            argumentsJSON: String(decoding: data, as: UTF8.self), callID: "memory"), context: context, scope: .global)
+        let result = try await executeTool(
+            "weibei_update_learning_memory",
+            arguments: String(decoding: data, as: UTF8.self),
+            callID: "memory",
+            context: context
+        )
         XCTAssertFalse(result.isError, result.text)
         let update = await capture.learningUpdate
         XCTAssertEqual(update?.entries.count, entries.count)
     }
 
     func testDamagedLedgerRetainsCompletedTurnsForTheNextQuestion() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("WeiBeiContinuingChat-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let ledgerRoot = root.appendingPathComponent("NativeAgent/Ledgers")
-        let file = ledgerRoot.appendingPathComponent("same-chat/ledger.jsonl")
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let damaged = Data("unreadable history".utf8)
-        try damaged.write(to: file)
-        let capture = RequestCapture()
-        let runtime = NativeStudyAgentRuntime(model: "mock", adapter: MockLLMAdapter(
-            chunks: [.textDelta(index: 0, text: "第一轮回答"), .finish(reason: .stop, replayState: nil)],
-            inspect: { capture.request = $0 }), ledgerRoot: ledgerRoot, systemPromptText: "Answer.")
-        var request = testRequest()
-        request.projectScope.chatID = "same-chat"
-        request.question = "请记住这次的问题"
-        _ = try await runtime.respond(to: request, progress: nil)
-        request.id = UUID()
-        request.question = "接着刚才的问题"
-        _ = try await runtime.respond(to: request, progress: nil)
-        let messages = try XCTUnwrap(capture.request).messages
-        XCTAssertTrue(messages.contains { $0.role == .user && $0.content == "请记住这次的问题" })
-        XCTAssertTrue(messages.contains { $0.role == .assistant && $0.content == "第一轮回答" })
-        XCTAssertEqual(try Data(contentsOf: file), damaged)
+        try await withTempDir("WeiBeiContinuingChat") { root in
+            let ledgerRoot = root.appendingPathComponent("NativeAgent/Ledgers")
+            let (file, damaged) = try writeDamagedLedger(under: ledgerRoot, chatID: "same-chat")
+            let adapter = ScriptedLLMAdapter(chunks: stopChunks("第一轮回答"))
+            let runtime = NativeStudyAgentRuntime(model: "mock", adapter: adapter, ledgerRoot: ledgerRoot, systemPromptText: "Answer.")
+            var request = testRequest(question: "请记住这次的问题")
+            request.projectScope.chatID = "same-chat"
+            _ = try await runtime.respond(to: request, progress: nil)
+            request.id = UUID()
+            request.question = "接着刚才的问题"
+            _ = try await runtime.respond(to: request, progress: nil)
+            let messages = try XCTUnwrap(adapter.lastRequest).messages
+            XCTAssertTrue(messages.contains { $0.role == .user && $0.content == "请记住这次的问题" })
+            XCTAssertTrue(messages.contains { $0.role == .assistant && $0.content == "第一轮回答" })
+            XCTAssertEqual(try Data(contentsOf: file), damaged)
+        }
     }
 
     func testRuntimeAnswersWithDamagedHistoryWithoutOverwritingIt() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("WeiBeiDamagedLedger-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let request = testRequest()
-        let ledgerRoot = root.appendingPathComponent("NativeAgent/Ledgers")
-        let file = ledgerRoot.appendingPathComponent(request.id.uuidString.lowercased()).appendingPathComponent("ledger.jsonl")
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let damaged = Data("unreadable history".utf8)
-        try damaged.write(to: file)
-        let runtime = NativeStudyAgentRuntime(model: "mock", adapter: MockLLMAdapter(
-            chunks: [.textDelta(index: 0, text: "当前问题的回答"), .finish(reason: .stop, replayState: nil)]),
-            ledgerRoot: ledgerRoot, systemPromptText: "Answer the current question.")
-        let reply = try await runtime.respond(to: request, progress: nil)
-        XCTAssertEqual(reply.text, "当前问题的回答")
-        XCTAssertEqual(try Data(contentsOf: file), damaged)
+        try await withTempDir("WeiBeiDamagedLedger") { root in
+            let request = testRequest()
+            let ledgerRoot = root.appendingPathComponent("NativeAgent/Ledgers")
+            let (file, damaged) = try writeDamagedLedger(under: ledgerRoot, chatID: request.id.uuidString.lowercased())
+            let runtime = NativeStudyAgentRuntime(
+                model: "mock",
+                adapter: ScriptedLLMAdapter(chunks: stopChunks("当前问题的回答")),
+                ledgerRoot: ledgerRoot,
+                systemPromptText: "Answer the current question."
+            )
+            let reply = try await runtime.respond(to: request, progress: nil)
+            XCTAssertEqual(reply.text, "当前问题的回答")
+            XCTAssertEqual(try Data(contentsOf: file), damaged)
+        }
     }
 
     func testLedgerWriteFailureKeepsProtocolHistoryInMemory() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("WeiBeiMemoryLedger-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("NativeAgent/Ledgers/chat/ledger.jsonl")
-        let ledger = try NativeAgentLedger(fileURL: file, allowsPersistenceFailure: true)
-        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .userMessage, seq: seq, timeMS: time, turn: 1, text: "问题")
+        try await withTempDir("WeiBeiMemoryLedger") { root in
+            let file = root.appendingPathComponent("NativeAgent/Ledgers/chat/ledger.jsonl")
+            let ledger = try NativeAgentLedger(fileURL: file, allowsPersistenceFailure: true)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+            try await appendEvent(to: ledger, type: .userMessage, turn: 1, text: "问题")
+            try await appendEvent(to: ledger, type: .assistantMessage, turn: 1, text: "回答")
+            let events = await ledger.allEvents()
+            let messages = await ledger.deriveMessages()
+            XCTAssertEqual(events.map(\.seq), [1, 2])
+            XCTAssertEqual(messages.map(\.content), ["问题", "回答"])
+            var isDirectory: ObjCBool = false
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory))
+            XCTAssertTrue(isDirectory.boolValue)
         }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .assistantMessage, seq: seq, timeMS: time, turn: 1, text: "回答")
-        }
-        let events = await ledger.allEvents()
-        let messages = await ledger.deriveMessages()
-        XCTAssertEqual(events.map(\.seq), [1, 2])
-        XCTAssertEqual(messages.map(\.content), ["问题", "回答"])
-        var isDirectory: ObjCBool = false
-        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory))
-        XCTAssertTrue(isDirectory.boolValue)
     }
 
     func testAssistantAdvertisesDocumentCreationAndDelegationWhenAvailable() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("WeiBeiAssistantTools-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let capture = RequestCapture()
-        let runtime = NativeStudyAgentRuntime(model: "mock", adapter: MockLLMAdapter(
-            chunks: [.textDelta(index: 0, text: "完成"), .finish(reason: .stop, replayState: nil)],
-            inspect: { capture.request = $0 }), ledgerRoot: root.appendingPathComponent("Ledgers"),
-            systemPromptText: "Complete the user's task.",
-            liveStores: NativeLiveStores(documentsRoot: root.appendingPathComponent("NativeAgent/Documents")))
-        _ = try await runtime.respond(to: testRequest(), progress: nil)
-        let tools = try XCTUnwrap(capture.request).tools.map(\.name)
-        XCTAssertTrue(tools.contains("create_document"))
-        XCTAssertTrue(tools.contains("delegate"))
+        try await withTempDir("WeiBeiAssistantTools") { root in
+            let adapter = ScriptedLLMAdapter(chunks: stopChunks())
+            let runtime = NativeStudyAgentRuntime(
+                model: "mock",
+                adapter: adapter,
+                ledgerRoot: root.appendingPathComponent("Ledgers"),
+                systemPromptText: "Complete the user's task.",
+                liveStores: NativeLiveStores(documentsRoot: root.appendingPathComponent("NativeAgent/Documents"))
+            )
+            _ = try await runtime.respond(to: testRequest(), progress: nil)
+            let tools = try XCTUnwrap(adapter.lastRequest).tools.map(\.name)
+            XCTAssertTrue(tools.contains("create_document"))
+            XCTAssertTrue(tools.contains("delegate"))
+        }
     }
 
     func testHeadinglessMarkdownUsesReadableBlocksForExactCourseRead() {
@@ -172,19 +169,19 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testCourseReadUsesExplicitPageWithRedundantLocation() async throws {
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let recorder = WorkspaceSearchRecorder()
+        let recorder = ValueRecorder<StudyAgentHostToolRequest>()
         let context = NativeToolExecutionContext(request: testRequest(), hostToolHandler: { request in
-            await recorder.record(request)
+            await recorder.set(request)
             return StudyAgentHostToolResult(query: "", items: [])
         })
-        let result = try await registry.execute(NativeToolCallRequest(name: "weibei_course_read",
-            argumentsJSON: #"{"itemID":"voting","page":4,"location":"page:4","maximumCharacters":10000}"#,
-            callID: "read"), context: context, scope: .global)
+        let result = try await executeTool(
+            "weibei_course_read",
+            arguments: #"{"itemID":"voting","page":4,"location":"page:4","maximumCharacters":10000}"#,
+            callID: "read",
+            context: context
+        )
         XCTAssertFalse(result.isError, result.text)
-        let captured = await recorder.request
-        guard case let .courseRead(itemID, page, location, _, allowance) = captured else {
+        guard case let .courseRead(itemID, page, location, _, allowance) = await recorder.latest else {
             return XCTFail("没有把已知页码传给材料读取工具")
         }
         XCTAssertEqual(itemID, "voting")
@@ -194,39 +191,13 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testSelectionHistoryIncludesCompletedTurnsAndDiscussionCitationsReachTheModel() async throws {
-        struct DiscussionAdapter: NativeLLMAdapter {
-            let family = "mock"
-            let capture: RequestCapture
-            let discussionID: UUID
-            func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-                capture.requests.append(request)
-                let chunks: [NativeStreamChunk]
-                switch capture.requests.count {
-                case 1:
-                    chunks = [.toolCallDelta(index: 0, id: "find", name: "weibei_find_discussions", argumentsDelta: "{}"),
-                        .finish(reason: .toolCalls, replayState: nil)]
-                case 2:
-                    chunks = [.toolCallDelta(index: 0, id: "read", name: "weibei_read_discussion",
-                        argumentsDelta: "{\"chatID\":\"\(discussionID.uuidString)\"}"), .finish(reason: .toolCalls, replayState: nil)]
-                default:
-                    let source = request.messages.filter { $0.role == .tool }
-                        .flatMap { NativeAgentSources.fromToolText($0.content) }.first
-                    chunks = [.textDelta(index: 0, text: "结合刚才的解释继续：" + (source?.label ?? "")),
-                        .finish(reason: .stop, replayState: nil)]
-                }
-                return MockLLMAdapter(chunks: chunks).stream(request)
-            }
-        }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = tempURL("discussion-citations")
         defer { try? FileManager.default.removeItem(at: root) }
         let ledgerRoot = root.appendingPathComponent("NativeAgent/Ledgers")
         let parentURL = ledgerRoot.appendingPathComponent("parent/ledger.jsonl")
         let parent = try NativeAgentLedger(fileURL: parentURL)
         for turn in 1...2 {
-            _ = try await parent.append { NativeSessionEvent(type: .turnStart, seq: $0, timeMS: $1, turn: turn) }
-            _ = try await parent.append { NativeSessionEvent(type: .userMessage, seq: $0, timeMS: $1, turn: turn, text: "主问题\(turn)") }
-            _ = try await parent.append { NativeSessionEvent(type: .assistantMessage, seq: $0, timeMS: $1, turn: turn, text: "主回答\(turn)") }
-            try await parent.closeTurn(turn: turn, reason: .completed)
+            try await appendCompletedTurn(to: parent, turn: turn, user: "主问题\(turn)", assistant: "主回答\(turn)")
             let prefixURL = ledgerRoot.appendingPathComponent("prefix-\(turn)/ledger.jsonl")
             try NativeAgentLedger.forkCompletedHistory(from: parentURL, to: prefixURL)
             let prefix = try NativeAgentLedger(fileURL: prefixURL)
@@ -235,34 +206,62 @@ final class NativeAgentRuntimeTests: XCTestCase {
         }
         _ = try await parent.append { NativeSessionEvent(type: .turnStart, seq: $0, timeMS: $1, turn: 3) }
         _ = try await parent.append { NativeSessionEvent(type: .userMessage, seq: $0, timeMS: $1, turn: 3, text: "尚未完成的问题") }
-        let childID = UUID(), discussionID = UUID(), messageID = UUID()
-        try NativeAgentLedger.forkCompletedHistory(from: parentURL,
-            to: ledgerRoot.appendingPathComponent("\(childID.uuidString.lowercased())/ledger.jsonl"))
+        let childID = UUID()
+        let discussionID = UUID()
+        let messageID = UUID()
+        try NativeAgentLedger.forkCompletedHistory(
+            from: parentURL,
+            to: ledgerRoot.appendingPathComponent("\(childID.uuidString.lowercased())/ledger.jsonl")
+        )
         var source = AgentReplySource(itemID: nil, kind: .discussion, title: "公式的讨论", label: "", excerpt: "此前公式的实际解释")
         source.discussionID = discussionID
         source.messageID = messageID
         let discussionSource = source
-        let capture = RequestCapture()
-        let runtime = NativeStudyAgentRuntime(model: "mock",
-            adapter: DiscussionAdapter(capture: capture, discussionID: discussionID), ledgerRoot: ledgerRoot,
-            systemPromptText: "学习助手", hostToolHandler: { request in
+        let adapter = ScriptedLLMAdapter { request, call in
+            switch call {
+            case 1:
+                return .success(toolChunks(id: "find", name: "weibei_find_discussions"))
+            case 2:
+                return .success(toolChunks(
+                    id: "read",
+                    name: "weibei_read_discussion",
+                    arguments: "{\"chatID\":\"\(discussionID.uuidString)\"}"
+                ))
+            default:
+                let cited = request.messages.filter { $0.role == .tool }
+                    .flatMap { NativeAgentSources.fromToolText($0.content) }.first
+                return .success(stopChunks("结合刚才的解释继续：" + (cited?.label ?? "")))
+            }
+        }
+        let runtime = NativeStudyAgentRuntime(
+            model: "mock",
+            adapter: adapter,
+            ledgerRoot: ledgerRoot,
+            systemPromptText: "学习助手",
+            hostToolHandler: { request in
                 switch request {
                 case .discussionSearch:
                     return StudyAgentHostToolResult(query: "", items: [], discussions: [StudyAgentDiscussion(id: discussionID, title: "公式的讨论")])
                 case let .discussionRead(id):
                     XCTAssertEqual(id, discussionID)
-                    return StudyAgentHostToolResult(query: "", items: [], discussions: [StudyAgentDiscussion(id: id, title: "公式的讨论",
-                        messages: [StudyAgentDiscussionMessage(role: .assistant, completionState: .completed, source: discussionSource)])])
-                default: return StudyAgentHostToolResult(query: "", items: [])
+                    return StudyAgentHostToolResult(query: "", items: [], discussions: [
+                        StudyAgentDiscussion(
+                            id: id,
+                            title: "公式的讨论",
+                            messages: [StudyAgentDiscussionMessage(role: .assistant, completionState: .completed, source: discussionSource)]
+                        ),
+                    ])
+                default:
+                    return StudyAgentHostToolResult(query: "", items: [])
                 }
-            })
-        var request = testRequest()
-        request.projectScope = StudyAgentProjectScope(kind: .global, chatID: childID.uuidString.lowercased())
+            }
+        )
+        let request = testRequest(projectScope: StudyAgentProjectScope(kind: .global, chatID: childID.uuidString.lowercased()))
         let reply = try await runtime.respond(to: request)
-        let firstMessages = try XCTUnwrap(capture.requests.first).messages
+        let firstMessages = try XCTUnwrap(adapter.firstRequest).messages
         XCTAssertEqual(Array(firstMessages.dropFirst(2).prefix(4)).map(\.content), ["主问题1", "主回答1", "主问题2", "主回答2"])
-        XCTAssertFalse(firstMessages.contains(where: { $0.content.contains("尚未完成的问题") }))
-        XCTAssertTrue(capture.requests.last?.messages.contains(where: { $0.content.contains("此前公式的实际解释") }) == true)
+        XCTAssertFalse(firstMessages.contains { $0.content.contains("尚未完成的问题") })
+        XCTAssertTrue(adapter.lastRequest?.messages.contains { $0.content.contains("此前公式的实际解释") } == true)
         XCTAssertEqual(reply.sources.first?.discussionID, discussionID)
         XCTAssertEqual(reply.sources.first?.messageID, messageID)
         let stillParent = await parent.deriveMessages()
@@ -270,47 +269,62 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testReadAllowanceAndOnlyCitedLocationsSurvivePersistence() async throws {
-        let headings = CourseDocumentSearchIndex.markdownPassages("---\n# 文件头\n---\n\n```\n# 代码\n```\n\n$$\n# 公式\n$$\n\n#\n\n章节\n====\n\n## **末节**\n正文").filter { !$0.location.isEmpty }
+        let headings = CourseDocumentSearchIndex.markdownPassages(
+            "---\n# 文件头\n---\n\n```\n# 代码\n```\n\n$$\n# 公式\n$$\n\n#\n\n章节\n====\n\n## **末节**\n正文"
+        ).filter { !$0.location.isEmpty }
         XCTAssertTrue(headings[0].text.contains("# 代码"))
         XCTAssertTrue(headings[0].text.contains("# 公式"))
         XCTAssertEqual(Array(headings.dropFirst()).map { $0.title ?? "" }, ["", "章节", "末节"])
         XCTAssertEqual(headings.map(\.location), ["markdown-preamble", "markdown-heading-0", "markdown-heading-1", "markdown-heading-2"])
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let recorder = WorkspaceSearchRecorder()
+        let registry = await makeBuiltinRegistry()
+        let recorder = ValueRecorder<StudyAgentHostToolRequest>()
         let context = NativeToolExecutionContext(
-            request: StudyAgentRequest(question: "读取", materialTitle: "", materialText: "", noteTitle: "", noteText: "", contextRevision: "read"),
+            request: testRequest(question: "读取", contextRevision: "read"),
             hostToolHandler: { request in
-                await recorder.record(request)
+                await recorder.set(request)
                 return StudyAgentHostToolResult(query: "", items: [])
             }
         )
-        _ = try await registry.execute(
-            NativeToolCallRequest(name: "weibei_course_read", argumentsJSON: #"{"itemID":"note","location":"markdown-heading-91","maximumCharacters":37}"#, callID: "read"),
-            context: context, scope: .global
+        _ = try await executeTool(
+            "weibei_course_read",
+            arguments: #"{"itemID":"note","location":"markdown-heading-91","maximumCharacters":37}"#,
+            callID: "read",
+            context: context,
+            registry: registry
         )
-        let captured = await recorder.request
-        guard case let .courseRead(itemID, _, location, _, allowance) = captured else { return XCTFail("没有读取原文") }
+        guard case let .courseRead(itemID, _, location, _, allowance) = await recorder.latest else {
+            return XCTFail("没有读取原文")
+        }
         XCTAssertEqual(itemID, "note")
         XCTAssertEqual(location, "markdown-heading-91")
         XCTAssertEqual(allowance, 37)
 
         var selectionContext = context
-        selectionContext.request.focus = StudyAgentFocus(chatID: "chat", courseID: nil, materialItemID: "reader-material", materialTitle: "旁边材料", pageIndex: 16, sectionTitle: nil, sectionLocationID: nil, sectionOrdinal: nil, selectionText: nil, actionSource: "note")
-        selectionContext.request.selectionSources = [AgentReplySource(itemID: "selected-note", kind: .selection, title: "笔记选区", label: "", excerpt: "选区")]
-        _ = try await registry.execute(
-            NativeToolCallRequest(name: "weibei_course_map", argumentsJSON: #"{"scope":"material"}"#, callID: "map"),
-            context: selectionContext, scope: .global
+        selectionContext.request.focus = StudyAgentFocus(
+            chatID: "chat", courseID: nil, materialItemID: "reader-material", materialTitle: "旁边材料",
+            pageIndex: 16, sectionTitle: nil, sectionLocationID: nil, sectionOrdinal: nil,
+            selectionText: nil, actionSource: "note"
         )
-        let selectedRequest = await recorder.request
-        guard case let .courseMap(_, selectedID, _, _, _) = selectedRequest else { return XCTFail("没有查看选区目录") }
+        selectionContext.request.selectionSources = [
+            AgentReplySource(itemID: "selected-note", kind: .selection, title: "笔记选区", label: "", excerpt: "选区"),
+        ]
+        _ = try await executeTool("weibei_course_map", arguments: #"{"scope":"material"}"#, callID: "map", context: selectionContext, registry: registry)
+        guard case let .courseMap(_, selectedID, _, _, _) = await recorder.latest else {
+            return XCTFail("没有查看选区目录")
+        }
         XCTAssertEqual(selectedID, "selected-note")
 
-        let source = AgentReplySource(itemID: itemID, kind: .note, title: "长笔记", label: "", excerpt: "末节原文", sectionLocationID: location, sectionOrdinal: 92)
+        let source = AgentReplySource(
+            itemID: itemID, kind: .note, title: "长笔记", label: "", excerpt: "末节原文",
+            sectionLocationID: location, sectionOrdinal: 92
+        )
         let item = StudyAgentCourseItem(id: itemID, title: source.title, subtitle: "", kind: "markdown", role: "note", searchText: source.excerpt)
         let payload = StudyAgentHostToolResult(query: "", items: [
             StudyAgentHostToolItem(item: item, source: source),
-            StudyAgentHostToolItem(item: item, source: AgentReplySource(itemID: "unrelated", kind: .material, title: "无关材料", label: "", excerpt: "无关片段", pageIndex: 16)),
+            StudyAgentHostToolItem(
+                item: item,
+                source: AgentReplySource(itemID: "unrelated", kind: .material, title: "无关材料", label: "", excerpt: "无关片段", pageIndex: 16)
+            ),
         ])
         XCTAssertEqual(payload.items.last?.page, 17)
         var result = NativeToolExecutionResult(text: String(decoding: try JSONEncoder().encode(payload), as: UTF8.self))
@@ -341,244 +355,198 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testLedgerRoundTripAndCloser() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-test-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .userMessage, seq: seq, timeMS: time, turn: 1, text: "hi")
+        try await withTempLedger("native-test") { url, ledger in
+            try await appendEvent(to: ledger, type: .userMessage, turn: 1, text: "hi")
+            try await ledger.synthesizeCloserIfNeeded()
+            let reloaded = try NativeAgentLedger(fileURL: url)
+            let events = await reloaded.allEvents()
+            let messages = await reloaded.deriveMessages()
+            XCTAssertEqual(events.last?.type, .closer)
+            XCTAssertEqual(messages.first?.content, "hi")
         }
-        try await ledger.synthesizeCloserIfNeeded()
-        let reloaded = try NativeAgentLedger(fileURL: url)
-        let events = await reloaded.allEvents()
-        let messages = await reloaded.deriveMessages()
-        XCTAssertEqual(events.last?.type, .closer)
-        XCTAssertEqual(messages.first?.content, "hi")
     }
 
     func testLoopContinuesLedgerWithNextTurn() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-multi-turn-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .turnStart, seq: seq, timeMS: time, turn: 1)
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .userMessage, seq: seq, timeMS: time, turn: 1, text: "第一问")
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .assistantMessage, seq: seq, timeMS: time, turn: 1, text: "第一答")
-        }
-        try await ledger.closeTurn(turn: 1, reason: .completed)
-        let previousSeq = (await ledger.allEvents()).last!.seq
+        try await withTempLedger("native-multi-turn") { url, ledger in
+            try await appendCompletedTurn(to: ledger, turn: 1, user: "第一问", assistant: "第一答")
+            let lastSeq = (await ledger.allEvents()).last?.seq
+            let previousSeq = try XCTUnwrap(lastSeq)
 
-        let result = try await NativeAgentLoop().run(
-            request: StudyAgentRequest(
-                question: "第二问",
-                materialTitle: "",
-                materialText: "",
-                noteTitle: "",
-                noteText: "",
-                contextRevision: "r2"
-            ),
-            ledger: ledger,
-            registry: NativeToolRegistry(),
-            adapter: MockLLMAdapter(chunks: [
-                .textDelta(index: 0, text: "第二答"),
-                .finish(reason: .stop, replayState: nil),
-            ]),
-            model: "mock",
-            hostToolHandler: nil,
-            systemPrompt: "test",
-            progress: nil
-        )
+            let result = try await runLoop(
+                request: testRequest(question: "第二问", contextRevision: "r2"),
+                ledger: ledger,
+                adapter: ScriptedLLMAdapter(chunks: stopChunks("第二答"))
+            )
 
-        let reloaded = try NativeAgentLedger(fileURL: url)
-        let events = await reloaded.allEvents()
-        let messages = await reloaded.deriveMessages()
-        XCTAssertTrue(events.filter { $0.seq > previousSeq }.allSatisfy {
-            $0.type == .environmentContext || $0.turn == 2
-        })
-        XCTAssertEqual(messages, [
-            NativeModelMessage(role: .user, content: "第一问"),
-            NativeModelMessage(role: .assistant, content: "第一答"),
-            NativeModelMessage(role: .user, content: "第二问"),
-            NativeModelMessage(role: .assistant, content: "第二答"),
-        ])
-        XCTAssertTrue(result.contentBlocks.isEmpty)
+            let reloaded = try NativeAgentLedger(fileURL: url)
+            let events = await reloaded.allEvents()
+            let messages = await reloaded.deriveMessages()
+            XCTAssertTrue(events.filter { $0.seq > previousSeq }.allSatisfy {
+                $0.type == .environmentContext || $0.turn == 2
+            })
+            XCTAssertEqual(messages, [
+                NativeModelMessage(role: .user, content: "第一问"),
+                NativeModelMessage(role: .assistant, content: "第一答"),
+                NativeModelMessage(role: .user, content: "第二问"),
+                NativeModelMessage(role: .assistant, content: "第二答"),
+            ])
+            XCTAssertTrue(result.contentBlocks.isEmpty)
+        }
     }
 
     func testSessionEnvironmentUpdatesOnlyWhenDateOrTimeZoneChangesAndSurvivesReload() async throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("native-environment-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let capture = RequestCapture()
-        let adapter = MockLLMAdapter(
-            chunks: [.textDelta(index: 0, text: "完成"), .finish(reason: .stop, replayState: nil)],
-            inspect: { capture.requests.append($0) }
-        )
-        let shanghai = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
-        let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
-        var utcCalendar = Calendar(identifier: .gregorian)
-        utcCalendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
-        let firstDate = try XCTUnwrap(utcCalendar.date(from: DateComponents(
-            year: 2026, month: 9, day: 29, hour: 12
-        )))
-        let nextDate = try XCTUnwrap(utcCalendar.date(from: DateComponents(
-            year: 2026, month: 9, day: 30, hour: 12
-        )))
-        let first = NativeSessionEnvironment(now: firstDate, timeZone: shanghai)
-        let nextDay = NativeSessionEnvironment(now: nextDate, timeZone: shanghai)
-        let changedTimeZone = NativeSessionEnvironment(now: nextDate, timeZone: losAngeles)
-        XCTAssertEqual(first.text, "当前日期：2026-09-29；本地时区：Asia/Shanghai（UTC+08:00）。")
+        try await withTempLedger("native-environment") { url, ledger in
+            let adapter = ScriptedLLMAdapter(chunks: stopChunks())
+            let shanghai = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+            let losAngeles = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+            var utcCalendar = Calendar(identifier: .gregorian)
+            utcCalendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+            let firstDate = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 9, day: 29, hour: 12)))
+            let nextDate = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 9, day: 30, hour: 12)))
+            let first = NativeSessionEnvironment(now: firstDate, timeZone: shanghai)
+            let nextDay = NativeSessionEnvironment(now: nextDate, timeZone: shanghai)
+            let changedTimeZone = NativeSessionEnvironment(now: nextDate, timeZone: losAngeles)
+            XCTAssertEqual(first.text, "当前日期：2026-09-29；本地时区：Asia/Shanghai（UTC+08:00）。")
 
-        func run(_ question: String, environment: NativeSessionEnvironment, ledger: NativeAgentLedger) async throws {
-            var request = testRequest()
-            request.id = UUID()
-            request.question = question
-            _ = try await NativeAgentLoop().run(
-                request: request,
-                ledger: ledger,
-                registry: NativeToolRegistry(),
-                adapter: adapter,
-                model: "mock",
-                hostToolHandler: nil,
-                systemPrompt: "固定系统提示",
-                environment: environment,
-                progress: nil
-            )
-        }
+            func run(_ question: String, environment: NativeSessionEnvironment, ledger: NativeAgentLedger) async throws {
+                _ = try await runLoop(
+                    request: testRequest(question: question),
+                    ledger: ledger,
+                    adapter: adapter,
+                    systemPrompt: "固定系统提示",
+                    environment: environment
+                )
+            }
 
-        let ledger = try NativeAgentLedger(fileURL: url)
-        try await run("新会话", environment: first, ledger: ledger)
-        try await run("同日继续", environment: first, ledger: ledger)
-        let sameDayEvents = await ledger.allEvents()
-        XCTAssertEqual(sameDayEvents.filter { $0.type == .environmentContext }.count, 1)
+            try await run("新会话", environment: first, ledger: ledger)
+            try await run("同日继续", environment: first, ledger: ledger)
+            let sameDayEvents = await ledger.allEvents()
+            XCTAssertEqual(sameDayEvents.filter { $0.type == .environmentContext }.count, 1)
 
-        try await run("跨天继续", environment: nextDay, ledger: ledger)
-        try await run("切换时区", environment: changedTimeZone, ledger: ledger)
-        let changedEvents = await ledger.allEvents()
-        XCTAssertEqual(changedEvents.filter { $0.type == .environmentContext }.count, 3)
+            try await run("跨天继续", environment: nextDay, ledger: ledger)
+            try await run("切换时区", environment: changedTimeZone, ledger: ledger)
+            let changedEvents = await ledger.allEvents()
+            XCTAssertEqual(changedEvents.filter { $0.type == .environmentContext }.count, 3)
 
-        let reopened = try NativeAgentLedger(fileURL: url)
-        try await run("恢复会话", environment: changedTimeZone, ledger: reopened)
-        let reopenedEvents = await reopened.allEvents()
-        XCTAssertEqual(reopenedEvents.filter { $0.type == .environmentContext }.count, 3)
-        XCTAssertEqual(capture.requests.count, 5)
-        XCTAssertTrue(capture.requests.allSatisfy { $0.messages.first?.content == "固定系统提示" })
-        let expected = [first, first, nextDay, changedTimeZone, changedTimeZone].map {
-            $0.modelMessage.content
-        }
-        XCTAssertEqual(capture.requests.map { $0.messages[1].content }, expected)
-        for (request, environmentText) in zip(capture.requests, expected) {
-            XCTAssertEqual(request.messages.filter { $0.content == environmentText }.count, 1)
+            let reopened = try NativeAgentLedger(fileURL: url)
+            try await run("恢复会话", environment: changedTimeZone, ledger: reopened)
+            let reopenedEvents = await reopened.allEvents()
+            XCTAssertEqual(reopenedEvents.filter { $0.type == .environmentContext }.count, 3)
+            let requests = adapter.requests
+            XCTAssertEqual(requests.count, 5)
+            XCTAssertTrue(requests.allSatisfy { $0.messages.first?.content == "固定系统提示" })
+            let expected = [first, first, nextDay, changedTimeZone, changedTimeZone].map(\.modelMessage.content)
+            XCTAssertEqual(requests.map { $0.messages[1].content }, expected)
+            for (request, environmentText) in zip(requests, expected) {
+                XCTAssertEqual(request.messages.filter { $0.content == environmentText }.count, 1)
+            }
         }
     }
 
     // 连续追问、笔记确认和工具续跑只追加上下文，保留已经发给模型的完整前缀。
     func testRegenerationKeepsRealWritesAndReplacesHistoryAfterReload() async throws {
-        struct RegenerationAdapter: NativeLLMAdapter {
-            let family = "mock"
-            func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
+        try await withTempDir("native-regenerate") { root in
+            let url = root.appendingPathComponent("NativeAgent/Ledgers/chat/ledger.jsonl")
+            let ledger = try NativeAgentLedger(fileURL: url)
+            try await appendEvent(to: ledger, type: .userMessage, turn: 1, text: "写入后解释")
+            try await appendEvent(to: ledger, type: .assistantMessage, turn: 1, text: "被替换的旧回答")
+            try await appendEvent(to: ledger, type: .toolCall, turn: 1, toolCallID: "saved", toolName: "weibei_note_proposal", argumentsJSON: "{}")
+            try await appendEvent(
+                to: ledger, type: .toolResult, turn: 1,
+                text: #"{"status":"saved","action":{"targetItemID":"real-note"}}"#,
+                toolCallID: "saved", toolName: "weibei_note_proposal"
+            )
+            try await appendEvent(to: ledger, type: .contextCompaction, summary: "被替换的旧回答", firstKeptSeq: 4)
+            try await ledger.closeTurn(turn: 1, reason: .completed)
+
+            let adapter = ScriptedLLMAdapter { request, _ in
                 XCTAssertFalse(request.messages.contains { $0.content.contains("被替换的旧回答") })
                 XCTAssertEqual(request.messages.filter { $0.content == "写入后解释" }.count, 1)
                 XCTAssertTrue(request.messages.contains { $0.role == .tool && $0.content.contains("real-note") })
-                let chunks: [NativeStreamChunk] = request.messages.contains { $0.toolCallID == "repeat" }
-                    ? [.textDelta(index: 0, text: "新的解释[选区：r1.1]"), .finish(reason: .stop, replayState: nil)]
-                    : [.toolCallDelta(index: 0, id: "repeat", name: "weibei_note_proposal", argumentsDelta: "{}"),
-                       .finish(reason: .toolCalls, replayState: nil)]
-                return MockLLMAdapter(chunks: chunks).stream(request)
+                let chunks = request.messages.contains { $0.toolCallID == "repeat" }
+                    ? stopChunks("新的解释[选区：r1.1]")
+                    : toolChunks(id: "repeat", name: "weibei_note_proposal")
+                return .success(chunks)
             }
+            var request = testRequest(
+                question: "写入后解释",
+                selectionSources: [AgentReplySource(itemID: "source", kind: .selection, title: "原始选区", label: "", excerpt: "选区原文")]
+            )
+            request.reusingLastUserMessage = true
+            let reply = try await runLoop(request: request, ledger: ledger, adapter: adapter)
+            XCTAssertEqual(reply.sources.first?.label, "[选区：r1.1]")
+            let reopened = try NativeAgentLedger(fileURL: url)
+            let messages = await reopened.deriveMessages()
+            XCTAssertTrue(messages.contains { $0.content == "新的解释[选区：r1.1]" })
+            XCTAssertFalse(messages.contains { $0.content.contains("被替换的旧回答") })
+            let audit = await reopened.allEvents()
+            XCTAssertEqual(audit.filter { $0.type == .userMessage }.count, 1)
+            XCTAssertEqual(audit.filter { $0.type == .toolResult }.count, 2)
+            let repeated = try XCTUnwrap(audit.first { $0.type == .toolResult && $0.toolCallID == "repeat" })
+            XCTAssertFalse(repeated.isError)
+            XCTAssertTrue(repeated.text?.contains("此前的操作已经完成") == true)
+            XCTAssertTrue(audit.contains { $0.text == "被替换的旧回答" })
+            request.reusingLastUserMessage = false
+            request.question = "继续解释"
+            _ = try await runLoop(
+                request: request,
+                ledger: reopened,
+                adapter: ScriptedLLMAdapter(chunks: [.finish(reason: .stop, replayState: nil)], inspect: { request in
+                    XCTAssertTrue(request.messages.contains { $0.content == "新的解释[选区：r1.1]" })
+                    XCTAssertFalse(request.messages.contains { $0.content.contains("被替换的旧回答") })
+                })
+            )
         }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-regenerate-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("NativeAgent/Ledgers/chat/ledger.jsonl")
-        let ledger = try NativeAgentLedger(fileURL: url)
-        _ = try await ledger.append { NativeSessionEvent(type: .userMessage, seq: $0, timeMS: $1, turn: 1, text: "写入后解释") }
-        _ = try await ledger.append { NativeSessionEvent(type: .assistantMessage, seq: $0, timeMS: $1, turn: 1, text: "被替换的旧回答") }
-        _ = try await ledger.append { NativeSessionEvent(type: .toolCall, seq: $0, timeMS: $1, turn: 1,
-            toolCallID: "saved", toolName: "weibei_note_proposal", argumentsJSON: "{}") }
-        _ = try await ledger.append { NativeSessionEvent(type: .toolResult, seq: $0, timeMS: $1, turn: 1,
-            text: #"{"status":"saved","action":{"targetItemID":"real-note"}}"#,
-            toolCallID: "saved", toolName: "weibei_note_proposal") }
-        _ = try await ledger.append { NativeSessionEvent(type: .contextCompaction, seq: $0, timeMS: $1,
-            summary: "被替换的旧回答", firstKeptSeq: 4) }
-        try await ledger.closeTurn(turn: 1, reason: .completed)
-        var request = testRequest()
-        request.question = "写入后解释"
-        request.reusingLastUserMessage = true
-        request.selectionSources = [AgentReplySource(itemID: "source", kind: .selection, title: "原始选区", label: "", excerpt: "选区原文")]
-        let reply = try await NativeAgentLoop().run(request: request, ledger: ledger, registry: NativeToolRegistry(),
-            adapter: RegenerationAdapter(), model: "mock", hostToolHandler: nil, systemPrompt: "test", progress: nil)
-        XCTAssertEqual(reply.sources.first?.label, "[选区：r1.1]")
-        let reopened = try NativeAgentLedger(fileURL: url)
-        let messages = await reopened.deriveMessages()
-        XCTAssertTrue(messages.contains { $0.content == "新的解释[选区：r1.1]" })
-        XCTAssertFalse(messages.contains { $0.content.contains("被替换的旧回答") })
-        let audit = await reopened.allEvents()
-        XCTAssertEqual(audit.filter { $0.type == .userMessage }.count, 1)
-        XCTAssertEqual(audit.filter { $0.type == .toolResult }.count, 2)
-        let repeated = try XCTUnwrap(audit.first { $0.type == .toolResult && $0.toolCallID == "repeat" })
-        XCTAssertFalse(repeated.isError)
-        XCTAssertTrue(repeated.text?.contains("此前的操作已经完成") == true)
-        XCTAssertTrue(audit.contains { $0.text == "被替换的旧回答" })
-        request.reusingLastUserMessage = false
-        request.question = "继续解释"
-        _ = try await NativeAgentLoop().run(request: request, ledger: reopened, registry: NativeToolRegistry(),
-            adapter: MockLLMAdapter(chunks: [.finish(reason: .stop, replayState: nil)], inspect: { request in
-                XCTAssertTrue(request.messages.contains { $0.content == "新的解释[选区：r1.1]" })
-                XCTAssertFalse(request.messages.contains { $0.content.contains("被替换的旧回答") })
-            }), model: "mock", hostToolHandler: nil, systemPrompt: "test", progress: nil)
     }
 
     func testProvidersKeepTruncationPauseRefusalAndFinalText() throws {
-        for (raw, expected) in [("end_turn", NativeFinishReason.stop), ("tool_use", .toolCalls),
-                                ("max_tokens", .length), ("pause_turn", .paused), ("refusal", .refused)] {
+        for (raw, expected) in [
+            ("end_turn", NativeFinishReason.stop), ("tool_use", .toolCalls),
+            ("max_tokens", .length), ("pause_turn", .paused), ("refusal", .refused),
+        ] {
             let chunks = try AnthropicMessagesProvider.translate("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"\(raw)\"}}")
                 + AnthropicMessagesProvider.translate(#"{"type":"message_stop"}"#)
             XCTAssertEqual(chunks.last, .finish(reason: expected, replayState: nil))
         }
-        for (raw, expected) in [("STOP", NativeFinishReason.stop), ("MAX_TOKENS", .length), ("SAFETY", .refused), ("MALFORMED_FUNCTION_CALL", .error)] {
+        for (raw, expected) in [
+            ("STOP", NativeFinishReason.stop), ("MAX_TOKENS", .length),
+            ("SAFETY", .refused), ("MALFORMED_FUNCTION_CALL", .error),
+        ] {
             let chunks = try GoogleGenerativeAIProvider.translate("{\"candidates\":[{\"finishReason\":\"\(raw)\"}]}")
             XCTAssertEqual(chunks.last, .finish(reason: expected, replayState: nil))
         }
         var textIndex = 0
-        let chat = try OpenAIChatCompletionsProvider.translate(payload: #"{"choices":[{"delta":{"content":"最后一句"},"finish_reason":"length"}]}"#, textIndex: &textIndex)
+        let chat = try OpenAIChatCompletionsProvider.translate(
+            payload: #"{"choices":[{"delta":{"content":"最后一句"},"finish_reason":"length"}]}"#,
+            textIndex: &textIndex
+        )
         XCTAssertTrue(chat.contains(.textDelta(index: 0, text: "最后一句")))
         XCTAssertEqual(chat.last, .finish(reason: .length, replayState: nil))
-        let responses = try OpenAIResponsesProvider.translate(#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}"#)
+        let responses = try OpenAIResponsesProvider.translate(
+            #"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}"#
+        )
         XCTAssertEqual(responses.last, .finish(reason: .length, replayState: nil))
         XCTAssertEqual(NativeLLMFailure(code: "length", message: "").asAgentFailureKind, .truncated)
         XCTAssertEqual(NativeLLMFailure(code: "paused", message: "").asAgentFailureKind, .paused)
     }
 
     func testPromptCachePrefixSurvivesToolStepsAndNewTurns() async throws {
-        struct CacheSequenceAdapter: NativeLLMAdapter {
-            let family = "openai-responses"
-            let capture: RequestCapture
-
-            func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-                capture.requests.append(request)
-                let chunks: [NativeStreamChunk] = capture.requests.count == 1
-                    ? [.toolCallDelta(index: 0, id: "memory-read", name: "weibei_read_learning_memory", argumentsDelta: "{}"),
-                       .finish(reason: .toolCalls, replayState: nil)]
-                    : [.textDelta(index: 0, text: "已读取"), .finish(reason: .stop, replayState: nil)]
-                return MockLLMAdapter(chunks: chunks).stream(request)
-            }
-        }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-cache-\(UUID().uuidString)")
+        let root = tempURL("native-cache")
         defer { try? FileManager.default.removeItem(at: root) }
-        let capture = RequestCapture()
-        let runtime = NativeStudyAgentRuntime(
-            model: "mock", adapter: CacheSequenceAdapter(capture: capture), ledgerRoot: root,
-            systemPromptText: "固定系统提示"
+        let adapter = ScriptedLLMAdapter(family: "openai-responses") { _, call in
+            .success(call == 1
+                ? toolChunks(id: "memory-read", name: "weibei_read_learning_memory")
+                : stopChunks("已读取"))
+        }
+        let runtime = NativeStudyAgentRuntime(model: "mock", adapter: adapter, ledgerRoot: root, systemPromptText: "固定系统提示")
+        var request = testRequest(
+            projectScope: StudyAgentProjectScope(kind: .global, chatID: "cache-chat"),
+            contextRevision: "first-turn-revision"
         )
-        var request = testRequest()
         XCTAssertNil(request.reasoningEffort)
         request.reasoningEffort = "high"
-        request.projectScope = StudyAgentProjectScope(kind: .global, chatID: "cache-chat")
-        request.contextRevision = "first-turn-revision"
         _ = try await runtime.respond(to: request)
-        XCTAssertTrue(capture.requests.allSatisfy { $0.reasoningEffort == "high" })
+        XCTAssertTrue(adapter.requests.allSatisfy { $0.reasoningEffort == "high" })
         request.reasoningEffort = "medium"
         request.id = UUID()
         request.question = "关联刚刚确认的笔记"
@@ -586,22 +554,24 @@ final class NativeAgentRuntimeTests: XCTestCase {
         request.confirmedNotes = [StudyAgentPersistedNoteRef(itemID: "confirmed-note", title: "确认的笔记")]
         _ = try await runtime.respond(to: request)
 
-        XCTAssertEqual(capture.requests.count, 3)
-        XCTAssertEqual(capture.requests.last?.reasoningEffort, "medium")
-        let reasoning = OpenAIResponsesProvider.payload(for: capture.requests[0])["reasoning"] as? [String: String]
+        let requests = adapter.requests
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests.last?.reasoningEffort, "medium")
+        let reasoning = OpenAIResponsesProvider.payload(for: requests[0])["reasoning"] as? [String: String]
         XCTAssertEqual(reasoning?["effort"], "high")
-        for (previous, next) in zip(capture.requests, capture.requests.dropFirst()) {
+        for (previous, next) in zip(requests, requests.dropFirst()) {
             XCTAssertEqual(Array(next.messages.prefix(previous.messages.count)), previous.messages)
             XCTAssertEqual(next.tools.map(\.name), previous.tools.map(\.name))
             XCTAssertEqual(next.promptCacheKey, previous.promptCacheKey)
         }
-        let first = try XCTUnwrap(capture.requests.first)
-        let last = try XCTUnwrap(capture.requests.last)
+        let first = try XCTUnwrap(requests.first)
+        let last = try XCTUnwrap(requests.last)
         XCTAssertEqual(first.promptCacheKey, "cache-chat")
         XCTAssertEqual(OpenAIResponsesProvider.payload(for: last)["prompt_cache_key"] as? String, "cache-chat")
         let codex = OpenAIResponsesProvider(
             baseURL: URL(string: "https://chatgpt.com/backend-api/codex")!,
-            accessToken: "test", chatgptBackend: true
+            accessToken: "test",
+            chatgptBackend: true
         )
         XCTAssertEqual(codex.makeURLRequest(last).value(forHTTPHeaderField: "session-id"), "cache-chat")
         XCTAssertFalse(first.messages[0].content.contains("first-turn-revision"))
@@ -617,56 +587,46 @@ final class NativeAgentRuntimeTests: XCTestCase {
         request.reasoningEffort = "low"
         request.projectScope = StudyAgentProjectScope(kind: .global, chatID: "another-chat")
         _ = try await runtime.respond(to: request)
-        XCTAssertEqual(capture.requests.last?.promptCacheKey, "another-chat")
-        XCTAssertEqual(capture.requests.last?.reasoningEffort, "low")
+        XCTAssertEqual(adapter.lastRequest?.promptCacheKey, "another-chat")
+        XCTAssertEqual(adapter.lastRequest?.reasoningEffort, "low")
     }
 
     // 长工具链压缩到本轮内部后，仍能使用已确认笔记的短别名，且不向模型泄露修订号和真实编号。
     func testStepCompactionPreservesCurrentTurnContext() async throws {
-        struct StepCompactionAdapter: NativeLLMAdapter {
-            let family = "mock"
-            let capture: RequestCapture
-            let recoverOverflow: Bool
-
-            func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-                capture.requests.append(request)
+        for recoverOverflow in [false, true] {
+            let root = tempURL("native-step-context")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let adapter = ScriptedLLMAdapter { request, call in
                 if request.messages.first?.content == NativeContextCompaction.summarySystemPrompt {
-                    return MockLLMAdapter(chunks: [
-                        .textDelta(index: 0, text: "已读取资料，继续处理。"),
-                        .finish(reason: .stop, replayState: nil),
-                    ]).stream(request)
+                    return .success(stopChunks("已读取资料，继续处理。"))
                 }
-                if capture.requests.count == 1 {
-                    return MockLLMAdapter(chunks: [
+                if call == 1 {
+                    return .success([
                         .toolCallDelta(index: 0, id: "read-memory", name: "weibei_read_learning_memory", argumentsDelta: "{}"),
                         .usage(NativeTokenUsage(inputTokens: 1_000)),
                         .finish(reason: .toolCalls, replayState: nil),
-                    ]).stream(request)
+                    ])
                 }
-                if recoverOverflow && capture.requests.count == 2 {
-                    return AsyncThrowingStream { continuation in
-                        continuation.finish(throwing: NativeLLMFailure(code: "context_length_exceeded", status: 400, message: "overflow"))
-                    }
+                if recoverOverflow && call == 2 {
+                    return .failure(NativeLLMFailure(code: "context_length_exceeded", status: 400, message: "overflow"))
                 }
-                return MockLLMAdapter(chunks: [.textDelta(index: 0, text: "完成"), .finish(reason: .stop, replayState: nil)]).stream(request)
+                return .success(stopChunks())
             }
-        }
-        for recoverOverflow in [false, true] {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-step-context-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let capture = RequestCapture()
             let runtime = NativeStudyAgentRuntime(
-                model: "mock", adapter: StepCompactionAdapter(capture: capture, recoverOverflow: recoverOverflow),
-                contextWindow: recoverOverflow ? nil : 1_024, ledgerRoot: root,
+                model: "mock",
+                adapter: adapter,
+                contextWindow: recoverOverflow ? nil : 1_024,
+                ledgerRoot: root,
                 systemPromptText: "固定提示"
             )
-            var request = testRequest()
-            request.projectScope = StudyAgentProjectScope(kind: .global, chatID: "step-context")
-            request.contextRevision = UUID().uuidString
+            var request = testRequest(
+                projectScope: StudyAgentProjectScope(kind: .global, chatID: "step-context"),
+                contextRevision: UUID().uuidString
+            )
             request.confirmedNotes = [StudyAgentPersistedNoteRef(itemID: "confirmed-step-note", title: "已确认的笔记")]
             _ = try await runtime.respond(to: request)
 
-            let last = try XCTUnwrap(capture.requests.last)
+            let last = try XCTUnwrap(adapter.lastRequest)
             let ledger = try NativeAgentLedger(fileURL: root.appendingPathComponent("step-context/ledger.jsonl"))
             let events = await ledger.allEvents()
             let checkpoint = try XCTUnwrap(events.first { $0.type == .contextCompaction })
@@ -686,16 +646,7 @@ final class NativeAgentRuntimeTests: XCTestCase {
         let memoryID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
         let profileID = "22222222-2222-4222-8222-222222222222"
         let noteID = "33333333-3333-4333-8333-333333333333"
-        let memory = LearningMemoryEntry(
-            id: memoryID,
-            kind: .progress,
-            text: "已读完第一节",
-            evidence: "用户自述",
-            origin: .userStatement,
-            createdAt: Date(timeIntervalSince1970: 1),
-            updatedAt: Date(timeIntervalSince1970: 1)
-        )
-        let liveLearning = StudyAgentLearningContext(memoryRevision: 19, memories: [memory])
+        let liveLearning = StudyAgentLearningContext(memoryRevision: 19, memories: [makeMemory(memoryID, kind: .progress, text: "已读完第一节")])
         let liveProfile = StudyAgentCourseProfileContext(
             revision: 23,
             entries: [StudyAgentCourseProfileEntry(id: profileID, kind: "concept", text: "用户自述：已掌握边际分析")]
@@ -707,16 +658,14 @@ final class NativeAgentRuntimeTests: XCTestCase {
             persistLearningUpdate: { update in
                 await capture.record(update)
                 return NativeStorePersistReceipt(
-                    status: .saved,
-                    message: "ok",
+                    status: .saved, message: "ok",
                     memoryUpdate: AgentReplyMemoryUpdate(memoryIDs: [memoryID], summary: "已更新")
                 )
             },
             persistCourseProfileUpdate: { update in
                 await capture.record(update)
                 return NativeStorePersistReceipt(
-                    status: .saved,
-                    message: "ok",
+                    status: .saved, message: "ok",
                     profileUpdate: AgentReplyProfileUpdate(entryIDs: [UUID(uuidString: profileID)!], summary: "已更新", texts: [])
                 )
             },
@@ -725,29 +674,21 @@ final class NativeAgentRuntimeTests: XCTestCase {
                 return NativeStorePersistReceipt(status: .pending, message: "待采用")
             }
         )
-        var request = testRequest()
-        request.contextRevision = "live-context-revision"
+        var request = testRequest(
+            projectScope: StudyAgentProjectScope(
+                kind: .course, chatID: "alias-chat", courseID: "course",
+                items: [StudyAgentProjectItem(
+                    itemID: noteID, title: "课堂笔记", kind: "markdown", role: "note",
+                    relativePath: "课堂笔记.md", resolvedPath: "/tmp/课堂笔记.md",
+                    entryIdentity: nil, targetIdentity: nil, isShared: false
+                )]
+            ),
+            contextRevision: "live-context-revision"
+        )
         request.learningContext = StudyAgentLearningContext(memoryRevision: 1)
         request.courseProfile = StudyAgentCourseProfileContext(revision: 2)
-        request.projectScope = StudyAgentProjectScope(
-            kind: .course,
-            chatID: "alias-chat",
-            courseID: "course",
-            items: [StudyAgentProjectItem(
-                itemID: noteID,
-                title: "课堂笔记",
-                kind: "markdown",
-                role: "note",
-                relativePath: "课堂笔记.md",
-                resolvedPath: "/tmp/课堂笔记.md",
-                entryIdentity: nil,
-                targetIdentity: nil,
-                isShared: false
-            )]
-        )
         let context = NativeToolExecutionContext(request: request, liveStores: stores)
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
+        let registry = await makeBuiltinRegistry()
 
         let definitions = await registry.resolved(scope: .global)
         for name in ["weibei_update_learning_memory", "weibei_course_profile_update", "weibei_note_proposal", "weibei_relation_proposal"] {
@@ -758,11 +699,7 @@ final class NativeAgentRuntimeTests: XCTestCase {
             XCTAssertNil(properties["profileRevision"])
         }
 
-        let read = try await registry.execute(
-            NativeToolCallRequest(name: "weibei_read_learning_memory", argumentsJSON: "{}", callID: "read"),
-            context: context,
-            scope: .global
-        )
+        let read = try await executeTool("weibei_read_learning_memory", callID: "read", context: context, registry: registry)
         XCTAssertTrue(read.text.contains(#""memoryID":"m1""#))
         XCTAssertTrue(read.text.contains(#""entryID":"e1""#))
         XCTAssertFalse(read.text.contains(memoryID.uuidString.lowercased()))
@@ -771,43 +708,37 @@ final class NativeAgentRuntimeTests: XCTestCase {
 
         var writable = context
         writable.lastReadMemoryRevision = (read.details["memoryRevision"] as? NSNumber)?.uint64Value
-        _ = try await registry.execute(
-            NativeToolCallRequest(
-                name: "weibei_update_learning_memory",
-                argumentsJSON: #"{"entries":[{"memoryID":"m1","kind":"progress","text":"进入第二节","origin":"agentInference","evidence":"[用户：本轮] 测试工具恢复"}]}"#,
-                callID: "memory"
-            ),
+        _ = try await executeTool(
+            "weibei_update_learning_memory",
+            arguments: #"{"entries":[{"memoryID":"m1","kind":"progress","text":"进入第二节","origin":"agentInference","evidence":"[用户：本轮] 测试工具恢复"}]}"#,
+            callID: "memory",
             context: writable,
-            scope: .global
+            registry: registry
         )
-        _ = try await registry.execute(
-            NativeToolCallRequest(
-                name: "weibei_course_profile_update",
-                argumentsJSON: #"{"checkpoint":"userRequested","entries":[{"entryID":"e1","kind":"concept","text":"用户自述：已经掌握"}]}"#,
-                callID: "profile"
-            ),
+        _ = try await executeTool(
+            "weibei_course_profile_update",
+            arguments: #"{"checkpoint":"userRequested","entries":[{"entryID":"e1","kind":"concept","text":"用户自述：已经掌握"}]}"#,
+            callID: "profile",
             context: context,
-            scope: .global
+            registry: registry
         )
-        let capturedLearningUpdate = await capture.learningUpdate
-        let learningUpdate = try XCTUnwrap(capturedLearningUpdate)
+        let capturedLearning = await capture.learningUpdate
+        let learningUpdate = try XCTUnwrap(capturedLearning)
         XCTAssertEqual(learningUpdate.contextRevision, "live-context-revision")
         XCTAssertEqual(learningUpdate.memoryRevision, 19)
         XCTAssertEqual(learningUpdate.entries.first?.memoryID, memoryID.uuidString.lowercased())
-        let capturedProfileUpdate = await capture.profileUpdate
-        let profileUpdate = try XCTUnwrap(capturedProfileUpdate)
+        let capturedProfile = await capture.profileUpdate
+        let profileUpdate = try XCTUnwrap(capturedProfile)
         XCTAssertEqual(profileUpdate.contextRevision, "live-context-revision")
         XCTAssertEqual(profileUpdate.profileRevision, 23)
         XCTAssertEqual(profileUpdate.entries.first?.entryID, profileID)
 
-        let relation = try await registry.execute(
-            NativeToolCallRequest(
-                name: "weibei_relation_proposal",
-                argumentsJSON: #"{"noteItemID":"n1","sourceItemID":"source","userRequested":false}"#,
-                callID: "relation"
-            ),
+        let relation = try await executeTool(
+            "weibei_relation_proposal",
+            arguments: #"{"noteItemID":"n1","sourceItemID":"source","userRequested":false}"#,
+            callID: "relation",
             context: context,
-            scope: .global
+            registry: registry
         )
         let capturedRelation = await capture.relationProposal
         XCTAssertEqual(capturedRelation?.noteItemID, noteID)
@@ -816,42 +747,44 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testNewNoteReceiptAliasCanBeUsedForRelationInSameTurn() async throws {
-        struct NoteAdapter: NativeLLMAdapter {
-            let family = "mock"
-            func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-                let chunks: [NativeStreamChunk]
-                if request.messages.contains(where: { $0.toolCallID == "relation" }) {
-                    XCTAssertFalse(request.messages.contains { $0.content.contains("44444444-4444-4444-8444-444444444444") })
-                    XCTAssertTrue(request.messages.contains { $0.content.contains("n1") })
-                    chunks = [.textDelta(index: 0, text: "已写入并关联"), .finish(reason: .stop, replayState: nil)]
-                } else {
-                    let wroteNote = request.messages.contains { $0.toolCallID == "note" }
-                    chunks = [
-                        .toolCallDelta(index: 0, id: wroteNote ? "relation" : "note",
-                            name: wroteNote ? "weibei_relation_proposal" : "weibei_note_proposal",
-                            argumentsDelta: wroteNote
-                                ? #"{"noteItemID":"n1","sourceItemID":"material","userRequested":true}"#
-                                : #"{"markdown":"正文","evidence":["用户要求"],"userRequested":true}"#),
-                        .finish(reason: .toolCalls, replayState: nil),
-                    ]
-                }
-                return MockLLMAdapter(chunks: chunks).stream(request)
-            }
-        }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("new-note-alias-\(UUID().uuidString)")
+        let root = tempURL("new-note-alias")
         defer { try? FileManager.default.removeItem(at: root) }
         let capture = StateUpdateCapture()
         let noteID = "44444444-4444-4444-8444-444444444444"
-        let runtime = NativeStudyAgentRuntime(model: "mock", adapter: NoteAdapter(), ledgerRoot: root,
-            systemPromptText: "test", liveStores: NativeLiveStores(
+        let adapter = ScriptedLLMAdapter { request, _ in
+            if request.messages.contains(where: { $0.toolCallID == "relation" }) {
+                XCTAssertFalse(request.messages.contains { $0.content.contains(noteID) })
+                XCTAssertTrue(request.messages.contains { $0.content.contains("n1") })
+                return .success(stopChunks("已写入并关联"))
+            }
+            let wroteNote = request.messages.contains { $0.toolCallID == "note" }
+            return .success(toolChunks(
+                id: wroteNote ? "relation" : "note",
+                name: wroteNote ? "weibei_relation_proposal" : "weibei_note_proposal",
+                arguments: wroteNote
+                    ? #"{"noteItemID":"n1","sourceItemID":"material","userRequested":true}"#
+                    : #"{"markdown":"正文","evidence":["用户要求"],"userRequested":true}"#
+            ))
+        }
+        let runtime = NativeStudyAgentRuntime(
+            model: "mock",
+            adapter: adapter,
+            ledgerRoot: root,
+            systemPromptText: "test",
+            liveStores: NativeLiveStores(
                 performNoteProposal: { _ in
-                    NativeStorePersistReceipt(status: .saved, message: "已写入笔记",
-                        action: AgentReplyAction(kind: .writeNote, state: .executed, targetItemID: noteID))
+                    NativeStorePersistReceipt(
+                        status: .saved,
+                        message: "已写入笔记",
+                        action: AgentReplyAction(kind: .writeNote, state: .executed, targetItemID: noteID)
+                    )
                 },
                 performRelationProposal: { proposal in
                     await capture.record(proposal)
                     return NativeStorePersistReceipt(status: .saved, message: "已建立关联")
-                }))
+                }
+            )
+        )
         let reply = try await runtime.respond(to: testRequest())
         let relation = await capture.relationProposal
         XCTAssertEqual(relation?.noteItemID, noteID)
@@ -862,87 +795,70 @@ final class NativeAgentRuntimeTests: XCTestCase {
     func testAliasesAreStableWithinScopeAndRejectIDsFromAnotherScope() async throws {
         let firstID = UUID(uuidString: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")!
         let secondID = UUID(uuidString: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")!
-        func memory(_ id: UUID, at seconds: TimeInterval) -> LearningMemoryEntry {
-            LearningMemoryEntry(
-                id: id,
-                kind: .goal,
-                text: id == firstID ? "先学第一章" : "再学第二章",
-                evidence: "用户自述",
-                origin: .userStatement,
-                createdAt: Date(timeIntervalSince1970: seconds),
-                updatedAt: Date(timeIntervalSince1970: seconds)
-            )
-        }
+        let thirdID = UUID(uuidString: "cccccccc-cccc-4ccc-8ccc-cccccccccccc")!
+        let firstMem = makeMemory(firstID, kind: .goal, text: "先学第一章", timestamp: 1)
+        let secondMem = makeMemory(secondID, kind: .goal, text: "再学第二章", timestamp: 2)
+        let thirdMem = makeMemory(thirdID, kind: .goal, text: "再学第二章", timestamp: 3)
+
         var request = testRequest()
-        request.learningContext = StudyAgentLearningContext(
-            memoryRevision: 7,
-            memories: [memory(secondID, at: 2), memory(firstID, at: 1)]
-        )
+        request.learningContext = StudyAgentLearningContext(memoryRevision: 7, memories: [secondMem, firstMem])
         let aliases = NativeStateAliases(request: request)
         XCTAssertEqual(aliases.memoryID(for: "m1"), firstID.uuidString.lowercased())
         XCTAssertEqual(aliases.memoryID(for: "m2"), secondID.uuidString.lowercased())
 
-        let thirdID = UUID(uuidString: "cccccccc-cccc-4ccc-8ccc-cccccccccccc")!
         var reordered = request
-        reordered.learningContext = StudyAgentLearningContext(
-            memoryRevision: 8,
-            memories: [memory(thirdID, at: 3), memory(secondID, at: 2)]
-        )
+        reordered.learningContext = StudyAgentLearningContext(memoryRevision: 8, memories: [thirdMem, secondMem])
         let stableAliases = NativeStateAliases(request: reordered, persisted: aliases.persistedSnapshot)
         XCTAssertNil(stableAliases.memoryID(for: "m1"), "已删除对象的别名不能越界解析")
         XCTAssertEqual(stableAliases.memoryID(for: "m2"), secondID.uuidString.lowercased())
         XCTAssertEqual(stableAliases.memoryID(for: "m3"), thirdID.uuidString.lowercased())
 
         var otherScope = request
-        otherScope.learningContext = StudyAgentLearningContext(memoryRevision: 1, memories: [memory(secondID, at: 2)])
-        let isolatedAliases = NativeStateAliases(
-            request: otherScope,
-            reservedAliases: Set(aliases.persistedSnapshot.values)
-        )
+        otherScope.learningContext = StudyAgentLearningContext(memoryRevision: 1, memories: [secondMem])
+        let isolatedAliases = NativeStateAliases(request: otherScope, reservedAliases: Set(aliases.persistedSnapshot.values))
         XCTAssertNil(isolatedAliases.memoryID(for: "m1"))
         XCTAssertNil(isolatedAliases.memoryID(for: "m2"))
         XCTAssertEqual(isolatedAliases.memoryID(for: "m3"), secondID.uuidString.lowercased())
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        do {
-            _ = try await registry.execute(
-                NativeToolCallRequest(
-                    name: "weibei_update_learning_memory",
-                    argumentsJSON: #"{"entries":[{"memoryID":"m2","kind":"goal","text":"越界","origin":"agentInference","evidence":"[用户：本轮] 测试工具恢复"}]}"#,
-                    callID: "cross-scope"
-                ),
-                context: NativeToolExecutionContext(request: otherScope, lastReadMemoryRevision: 1),
-                scope: .global
-            )
-            XCTFail("另一个作用域中不存在的短别名必须拒绝")
-        } catch let failure as NativeLLMFailure {
-            XCTAssertEqual(failure.code, "invalid_arguments")
-        }
-        do {
-            _ = try await registry.execute(
-                NativeToolCallRequest(
-                    name: "weibei_update_learning_memory",
-                    argumentsJSON: #"{"entries":[{"memoryID":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","kind":"goal","text":"绕过别名","origin":"agentInference","evidence":"[用户：本轮] 测试工具恢复"}]}"#,
-                    callID: "raw-id"
-                ),
-                context: NativeToolExecutionContext(request: request, lastReadMemoryRevision: 7),
-                scope: .global
-            )
-            XCTFail("新调用不能用真实编号绕过短别名")
-        } catch let failure as NativeLLMFailure {
-            XCTAssertEqual(failure.code, "invalid_arguments")
+        let registry = await makeBuiltinRegistry()
+
+        for (callID, arguments, ctx, message) in [
+            (
+                "cross-scope",
+                #"{"entries":[{"memoryID":"m2","kind":"goal","text":"越界","origin":"agentInference","evidence":"[用户：本轮] 测试工具恢复"}]}"#,
+                NativeToolExecutionContext(request: otherScope, lastReadMemoryRevision: 1),
+                "另一个作用域中不存在的短别名必须拒绝"
+            ),
+            (
+                "raw-id",
+                #"{"entries":[{"memoryID":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","kind":"goal","text":"绕过别名","origin":"agentInference","evidence":"[用户：本轮] 测试工具恢复"}]}"#,
+                NativeToolExecutionContext(request: request, lastReadMemoryRevision: 7),
+                "新调用不能用真实编号绕过短别名"
+            ),
+        ] {
+            do {
+                _ = try await executeTool("weibei_update_learning_memory", arguments: arguments, callID: callID, context: ctx, registry: registry)
+                XCTFail(message)
+            } catch let failure as NativeLLMFailure {
+                XCTAssertEqual(failure.code, "invalid_arguments")
+            }
         }
     }
 
     func testLoopPersistsGrowingProfileAliasesAndDoesNotReuseDeletedAlias() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("native-live-aliases-\(UUID().uuidString)")
+        let root = tempURL("native-live-aliases")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileAliasStore()
-        let firstCapture = RequestCapture()
+        let firstAdapter = ScriptedLLMAdapter(steps: [
+            toolChunks(id: "create-b", name: "weibei_course_profile_update", arguments: #"{"checkpoint":"userRequested","entries":[{"kind":"concept","text":"用户自述：B"}]}"#),
+            toolChunks(id: "read-b", name: "weibei_read_learning_memory"),
+            toolChunks(id: "delete-b", name: "weibei_course_profile_update", arguments: #"{"checkpoint":"userRequested","removedEntryIDs":["e1"]}"#),
+            toolChunks(id: "create-c", name: "weibei_course_profile_update", arguments: #"{"checkpoint":"userRequested","entries":[{"kind":"concept","text":"用户自述：C"}]}"#),
+            toolChunks(id: "read-c", name: "weibei_read_learning_memory"),
+            stopChunks(),
+        ])
         let firstRuntime = NativeStudyAgentRuntime(
             model: "mock",
-            adapter: ProfileAliasSequenceAdapter(capture: firstCapture, mutates: true),
+            adapter: firstAdapter,
             ledgerRoot: root,
             systemPromptText: "学习助手",
             liveStores: NativeLiveStores(
@@ -950,11 +866,10 @@ final class NativeAgentRuntimeTests: XCTestCase {
                 persistCourseProfileUpdate: { await store.persist($0) }
             )
         )
-        var request = testRequest()
-        request.projectScope = StudyAgentProjectScope(kind: .course, chatID: "live-aliases", courseID: "course-a")
+        let request = testRequest(projectScope: StudyAgentProjectScope(kind: .course, chatID: "live-aliases", courseID: "course-a"))
         _ = try await firstRuntime.respond(to: request)
 
-        let firstReadResults = try XCTUnwrap(firstCapture.requests.last).messages
+        let firstReadResults = try XCTUnwrap(firstAdapter.lastRequest).messages
             .filter { $0.role == .tool && $0.content.contains("\"courseProfile\"") }
         XCTAssertEqual(firstReadResults.count, 2)
         XCTAssertTrue(firstReadResults[0].content.contains("\"entryID\":\"e1\""))
@@ -969,16 +884,19 @@ final class NativeAgentRuntimeTests: XCTestCase {
         XCTAssertEqual(persisted[ProfileAliasStore.firstID], "e1")
         XCTAssertEqual(persisted[ProfileAliasStore.secondID], "e2")
 
-        let restoredCapture = RequestCapture()
+        let restoredAdapter = ScriptedLLMAdapter(steps: [
+            toolChunks(id: "restored-read", name: "weibei_read_learning_memory"),
+            stopChunks("恢复完成"),
+        ])
         let restoredRuntime = NativeStudyAgentRuntime(
             model: "mock",
-            adapter: ProfileAliasSequenceAdapter(capture: restoredCapture, mutates: false),
+            adapter: restoredAdapter,
             ledgerRoot: root,
             systemPromptText: "学习助手",
             liveStores: NativeLiveStores(profile: { await store.snapshot() })
         )
         _ = try await restoredRuntime.respond(to: request)
-        let restoredMessages = try XCTUnwrap(restoredCapture.requests.last).messages
+        let restoredMessages = try XCTUnwrap(restoredAdapter.lastRequest).messages
         let restoredRead = try XCTUnwrap(restoredMessages.last {
             $0.role == .tool && $0.content.contains("\"courseProfile\"")
         })
@@ -989,96 +907,50 @@ final class NativeAgentRuntimeTests: XCTestCase {
     func testLegacyStateHistoryProjectsToCurrentAliasesWithoutChangingStoredEvents() async throws {
         let memoryID = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
         let unrelatedID = "55555555-5555-4555-8555-555555555555"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-legacy-state-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
-        _ = try await ledger.append { NativeSessionEvent(type: .turnStart, seq: $0, timeMS: $1, turn: 1) }
-        _ = try await ledger.append {
-            NativeSessionEvent(
-                type: .userMessage,
-                seq: $0,
-                timeMS: $1,
-                turn: 1,
-                text: "旧问题\n\n本轮 contextRevision 是 `legacy-r1`。所有写工具必须原样回传。"
-            )
-        }
-        _ = try await ledger.append {
-            NativeSessionEvent(
-                type: .toolCall,
-                seq: $0,
-                timeMS: $1,
-                turn: 1,
-                toolCallID: "legacy-update",
-                toolName: "weibei_update_learning_memory",
+        try await withTempLedger("native-legacy-state") { _, ledger in
+            try await appendEvent(to: ledger, type: .turnStart, turn: 1)
+            try await appendEvent(to: ledger, type: .userMessage, turn: 1, text: "旧问题\n\n本轮 contextRevision 是 `legacy-r1`。所有写工具必须原样回传。")
+            try await appendEvent(
+                to: ledger, type: .toolCall, turn: 1,
+                toolCallID: "legacy-update", toolName: "weibei_update_learning_memory",
                 argumentsJSON: #"{"contextRevision":"legacy-r1","memoryRevision":3,"entries":[{"memoryID":"44444444-4444-4444-8444-444444444444","kind":"progress","text":"旧进度"}]}"#
             )
-        }
-        _ = try await ledger.append {
-            NativeSessionEvent(
-                type: .toolResult,
-                seq: $0,
-                timeMS: $1,
-                turn: 1,
+            try await appendEvent(
+                to: ledger, type: .toolResult, turn: 1,
                 text: #"{"contextRevision":"legacy-r1","memoryRevision":3,"memoryID":"44444444-4444-4444-8444-444444444444"}"#,
-                toolCallID: "legacy-update",
-                toolName: "weibei_update_learning_memory"
+                toolCallID: "legacy-update", toolName: "weibei_update_learning_memory"
             )
-        }
-        _ = try await ledger.append {
-            NativeSessionEvent(
-                type: .assistantMessage,
-                seq: $0,
-                timeMS: $1,
-                turn: 1,
+            try await appendEvent(
+                to: ledger, type: .assistantMessage, turn: 1,
                 text: "已记录，编号是 \(memoryID.uuidString.lowercased())；用户讨论的 UUID 是 \(unrelatedID)"
             )
-        }
-        _ = try await ledger.append {
-            NativeSessionEvent(
-                type: .toolCall,
-                seq: $0,
-                timeMS: $1,
-                turn: 1,
-                toolCallID: "legacy-read",
-                toolName: "weibei_course_read",
+            try await appendEvent(
+                to: ledger, type: .toolCall, turn: 1,
+                toolCallID: "legacy-read", toolName: "weibei_course_read",
                 argumentsJSON: #"{"itemID":"55555555-5555-4555-8555-555555555555"}"#
             )
-        }
-        _ = try await ledger.append {
-            NativeSessionEvent(
-                type: .toolResult,
-                seq: $0,
-                timeMS: $1,
-                turn: 1,
+            try await appendEvent(
+                to: ledger, type: .toolResult, turn: 1,
                 text: #"{"items":[{"item":{"id":"55555555-5555-4555-8555-555555555555","role":"material","title":"普通材料"}}]}"#,
-                toolCallID: "legacy-read",
-                toolName: "weibei_course_read"
+                toolCallID: "legacy-read", toolName: "weibei_course_read"
             )
+            try await ledger.closeTurn(turn: 1, reason: .completed)
+
+            var request = testRequest()
+            request.learningContext = StudyAgentLearningContext(memories: [makeMemory(memoryID, kind: .progress, text: "旧进度", evidence: "旧会话")])
+            let projected = NativeStateAliases(request: request).projectedHistory(await ledger.deriveProjection())
+            let projectedText = projected.messages.map(\.content).joined(separator: "\n")
+            XCTAssertTrue(projectedText.contains("m1"))
+            XCTAssertFalse(projectedText.contains(memoryID.uuidString.lowercased()))
+            XCTAssertFalse(projectedText.contains("legacy-r1"))
+            XCTAssertFalse(projectedText.contains("memoryRevision"))
+            XCTAssertTrue(projectedText.contains(unrelatedID), "普通正文和非状态工具中的 UUID 必须原样保留")
+            let readCall = projected.records.flatMap { $0.message.toolCalls ?? [] }.first { $0.id == "legacy-read" }
+            XCTAssertTrue(try XCTUnwrap(readCall).arguments.contains(unrelatedID))
+            let stored = await ledger.deriveMessages().map(\.content).joined(separator: "\n")
+            XCTAssertTrue(stored.contains(memoryID.uuidString.lowercased()))
+            XCTAssertTrue(stored.contains("legacy-r1"))
         }
-        try await ledger.closeTurn(turn: 1, reason: .completed)
-        var request = testRequest()
-        request.learningContext = StudyAgentLearningContext(memories: [LearningMemoryEntry(
-            id: memoryID,
-            kind: .progress,
-            text: "旧进度",
-            evidence: "旧会话",
-            origin: .userStatement,
-            createdAt: Date(timeIntervalSince1970: 1),
-            updatedAt: Date(timeIntervalSince1970: 1)
-        )])
-        let projected = NativeStateAliases(request: request).projectedHistory(await ledger.deriveProjection())
-        let projectedText = projected.messages.map(\.content).joined(separator: "\n")
-        XCTAssertTrue(projectedText.contains("m1"))
-        XCTAssertFalse(projectedText.contains(memoryID.uuidString.lowercased()))
-        XCTAssertFalse(projectedText.contains("legacy-r1"))
-        XCTAssertFalse(projectedText.contains("memoryRevision"))
-        XCTAssertTrue(projectedText.contains(unrelatedID), "普通正文和非状态工具中的 UUID 必须原样保留")
-        let readCall = projected.records.flatMap { $0.message.toolCalls ?? [] }
-            .first { $0.id == "legacy-read" }
-        XCTAssertTrue(try XCTUnwrap(readCall).arguments.contains(unrelatedID))
-        let stored = await ledger.deriveMessages().map(\.content).joined(separator: "\n")
-        XCTAssertTrue(stored.contains(memoryID.uuidString.lowercased()))
-        XCTAssertTrue(stored.contains("legacy-r1"))
     }
 
     // 缓存标记覆盖固定提示和最新消息，同时保留文字、图片和工具结果的内容与关联。
@@ -1118,17 +990,10 @@ final class NativeAgentRuntimeTests: XCTestCase {
     // 选区完整原文只经 selection 字段发送一次；Store 侧来源摘录截到 400 字，
     // 不得作为第二份（截断版）选文随 sources 重复注入。
     func testTurnContextSendsFullSelectionOnceWithoutTrimmedExcerpts() throws {
-        var request = testRequest()
         let fullText = (0..<120).map { "选段原文第\($0)句" }.joined(separator: "，")
         let trimmed = String(fullText.prefix(400))
-        request.selectionText = fullText
-        let source = AgentReplySource(
-            itemID: "material-1",
-            kind: .selection,
-            title: "材料标题",
-            label: "[选区：r1.1]",
-            excerpt: trimmed
-        )
+        let request = testRequest(selectionText: fullText)
+        let source = AgentReplySource(itemID: "material-1", kind: .selection, title: "材料标题", label: "[选区：r1.1]", excerpt: trimmed)
         let context = try NativePromptAssembler.turnContext(for: request, selections: [source])
         XCTAssertTrue(context.contains(fullText), "完整选文必须随 selection 字段进入模型输入")
         XCTAssertTrue(context.contains(source.label), "选区来源标签仍随 sources 提供")
@@ -1159,8 +1024,7 @@ final class NativeAgentRuntimeTests: XCTestCase {
 
     // 四种接口重复发送同一上下文时，工具参数与请求字节不能因字典顺序漂移。
     func testProviderRequestEncodingIsStableForPromptCaching() async throws {
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
+        let registry = await makeBuiltinRegistry()
         let tools = await registry.resolved(scope: .global)
         let prompt = NativePromptAssembler.webiSystemPrompt(bundledText: "固定提示")
         for tool in tools { XCTAssertFalse(prompt.contains(tool.description)) }
@@ -1174,18 +1038,18 @@ final class NativeAgentRuntimeTests: XCTestCase {
             AnthropicMessagesProvider(apiKey: "test").makeURLRequest,
             GoogleGenerativeAIProvider(apiKey: "test").makeURLRequest,
         ]
+        func definitions(in object: Any) -> [[String: Any]] {
+            if let values = object as? [Any] { return values.flatMap { definitions(in: $0) } }
+            guard let value = object as? [String: Any] else { return [] }
+            let own = value["name"] is String && value["description"] is String ? [value] : []
+            return own + value.values.flatMap { definitions(in: $0) }
+        }
         for encode in encoders {
             let bodies = try (0..<30).map { _ in try XCTUnwrap(encode(request).httpBody) }
             XCTAssertEqual(Set(bodies).count, 1)
-            func definitions(in object: Any) -> [[String: Any]] {
-                if let values = object as? [Any] { return values.flatMap { definitions(in: $0) } }
-                guard let value = object as? [String: Any] else { return [] }
-                let own = value["name"] is String && value["description"] is String ? [value] : []
-                return own + value.values.flatMap { definitions(in: $0) }
-            }
-            let definitions = definitions(in: try JSONSerialization.jsonObject(with: bodies[0]))
+            let encodedDefs = definitions(in: try JSONSerialization.jsonObject(with: bodies[0]))
             for tool in tools {
-                let encoded = definitions.filter { $0["name"] as? String == tool.name }
+                let encoded = encodedDefs.filter { $0["name"] as? String == tool.name }
                 XCTAssertEqual(encoded.count, 1)
                 XCTAssertEqual(encoded.first?["description"] as? String, tool.description)
                 XCTAssertNotNil(encoded.first?["parameters"] ?? encoded.first?["input_schema"])
@@ -1195,47 +1059,40 @@ final class NativeAgentRuntimeTests: XCTestCase {
 
     // A streamed figure keeps its place between text, including an update to the same figure.
     func testVisualizationProgressAndFinalKeepTextOrderWhenFigureUpdates() async throws {
-        struct SequenceAdapter: NativeLLMAdapter {
-            var family: String { "mock" }
-            let steps: [[NativeStreamChunk]]
-            func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-                let step = request.messages.filter { $0.role == .tool }.count
-                return MockLLMAdapter(chunks: steps[min(step, steps.count - 1)]).stream(request)
-            }
-        }
-        actor ProgressCapture {
-            var values: [StudyAgentProgress] = []
-            func append(_ value: StudyAgentProgress) {
-                switch value {
-                case .text, .visualization: values.append(value)
-                default: break
-                }
-            }
-        }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-figure-order-\(UUID().uuidString).jsonl")
+        let url = tempURL("native-figure-order", ext: "jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
         let ledger = try NativeAgentLedger(fileURL: url)
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let capture = ProgressCapture()
-        let result = try await NativeAgentLoop().run(
-            request: testRequest(), ledger: ledger, registry: registry,
-            adapter: SequenceAdapter(steps: [
-                [.textDelta(index: 0, text: "before"),
-                 .toolCallDelta(index: 0, id: "v1", name: "render_ui", argumentsDelta: #"{"id":"figure","spec":{"items":[{"value":1}]}}"#),
-                 .finish(reason: .toolCalls, replayState: nil)],
-                [.textDelta(index: 0, text: "after"),
-                 .toolCallDelta(index: 0, id: "v2", name: "render_ui", argumentsDelta: #"{"id":"figure","spec":{"items":[{"value":2}]}}"#),
-                 .finish(reason: .toolCalls, replayState: nil)],
-                [.textDelta(index: 0, text: "tail"), .finish(reason: .stop, replayState: nil)]
-            ]), model: "mock", hostToolHandler: nil, systemPrompt: "test",
+        let registry = await makeBuiltinRegistry()
+        let capture = ValueRecorder<StudyAgentProgress>()
+        let result = try await runLoop(
+            request: testRequest(),
+            ledger: ledger,
+            registry: registry,
+            adapter: ScriptedLLMAdapter(steps: [
+                toolChunks(
+                    id: "v1", name: "render_ui",
+                    arguments: #"{"id":"figure","spec":{"items":[{"value":1}]}}"#,
+                    prefix: [.textDelta(index: 0, text: "before")]
+                ),
+                toolChunks(
+                    id: "v2", name: "render_ui",
+                    arguments: #"{"id":"figure","spec":{"items":[{"value":2}]}}"#,
+                    prefix: [.textDelta(index: 0, text: "after")]
+                ),
+                stopChunks("tail"),
+            ]),
             liveStores: NativeLiveStores(displayVisualization: { visualization, blocks in
                 await capture.append(.visualization(visualization, blocks))
                 return NativeToolExecutionResult(text: "displayed")
             }),
-            progress: { await capture.append($0) }
+            progress: { value in
+                switch value {
+                case .text, .visualization: await capture.append(value)
+                default: break
+                }
+            }
         )
-        let progress = await capture.values
+        let progress = await capture.all
         XCTAssertEqual(progress.count, 5)
         guard progress.count == 5,
               case let .visualization(first, firstBlocks) = progress[1],
@@ -1257,106 +1114,42 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testContextCompactionProjectionUsesOnlyLatestCheckpointAndKeepsToolPairs() async throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("native-compaction-projection-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
+        try await withTempLedger("native-compaction-projection") { _, ledger in
+            let firstTurnStart = try await appendCompletedTurn(to: ledger, turn: 1, user: "旧问题", assistant: "旧回答", step: 1)
+            try await appendEvent(to: ledger, type: .contextCompaction, summary: "第一版摘要", firstKeptSeq: firstTurnStart.seq)
 
-        let firstTurnStart = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .turnStart, seq: seq, timeMS: time, turn: 1)
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .userMessage, seq: seq, timeMS: time, turn: 1, text: "旧问题")
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .assistantMessage, seq: seq, timeMS: time, turn: 1, step: 1, text: "旧回答")
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .stepEnd, seq: seq, timeMS: time, turn: 1, step: 1)
-        }
-        try await ledger.closeTurn(turn: 1, reason: .completed)
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(
-                type: .contextCompaction,
-                seq: seq,
-                timeMS: time,
-                summary: "第一版摘要",
-                firstKeptSeq: firstTurnStart.seq
-            )
-        }
-
-        let secondTurnStart = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .turnStart, seq: seq, timeMS: time, turn: 2)
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .userMessage, seq: seq, timeMS: time, turn: 2, text: "保留的问题")
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .stepStart, seq: seq, timeMS: time, turn: 2, step: 1)
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(
-                type: .assistantMessage,
-                seq: seq,
-                timeMS: time,
-                turn: 2,
-                step: 1,
-                text: "",
+            let secondTurnStart = try await appendEvent(to: ledger, type: .turnStart, turn: 2)
+            try await appendEvent(to: ledger, type: .userMessage, turn: 2, text: "保留的问题")
+            try await appendEvent(to: ledger, type: .stepStart, turn: 2, step: 1)
+            try await appendEvent(
+                to: ledger, type: .assistantMessage, turn: 2, step: 1, text: "",
                 usage: NativeTokenUsage(inputTokens: 70, outputTokens: 20, cacheReadTokens: 10)
             )
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(
-                type: .toolCall,
-                seq: seq,
-                timeMS: time,
-                turn: 2,
-                step: 1,
-                toolCallID: "lookup-1",
-                toolName: "weibei_course_read",
-                argumentsJSON: #"{"itemID":"material-1"}"#
+            try await appendEvent(
+                to: ledger, type: .toolCall, turn: 2, step: 1,
+                toolCallID: "lookup-1", toolName: "weibei_course_read", argumentsJSON: #"{"itemID":"material-1"}"#
             )
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(
-                type: .toolResult,
-                seq: seq,
-                timeMS: time,
-                turn: 2,
-                step: 1,
-                text: "材料正文",
-                toolCallID: "lookup-1",
-                toolName: "weibei_course_read"
+            try await appendEvent(
+                to: ledger, type: .toolResult, turn: 2, step: 1,
+                text: "材料正文", toolCallID: "lookup-1", toolName: "weibei_course_read"
             )
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(type: .stepEnd, seq: seq, timeMS: time, turn: 2, step: 1)
-        }
-        _ = try await ledger.append { seq, time in
-            NativeSessionEvent(
-                type: .contextCompaction,
-                seq: seq,
-                timeMS: time,
-                summary: "第二版摘要",
-                firstKeptSeq: secondTurnStart.seq
-            )
-        }
+            try await appendEvent(to: ledger, type: .stepEnd, turn: 2, step: 1)
+            try await appendEvent(to: ledger, type: .contextCompaction, summary: "第二版摘要", firstKeptSeq: secondTurnStart.seq)
 
-        let events = await ledger.allEvents()
-        let projection = await ledger.deriveProjection()
-        let messages = projection.messages
-        XCTAssertEqual(events.filter { $0.type == .contextCompaction }.count, 2)
-        XCTAssertTrue(events.contains { $0.text == "旧问题" })
-        XCTAssertTrue(events.contains { $0.text == "旧回答" })
-        XCTAssertTrue(messages.first?.content.contains("第二版摘要") == true)
-        XCTAssertFalse(messages.contains { $0.content.contains("第一版摘要") })
-        XCTAssertFalse(messages.contains { $0.content == "旧问题" || $0.content == "旧回答" })
-        XCTAssertTrue(messages.contains { $0.content == "保留的问题" })
-        let toolCallMessage = messages.first { $0.toolCalls?.first?.id == "lookup-1" }
-        let toolResultMessage = messages.first { $0.role == .tool && $0.toolCallID == "lookup-1" }
-        XCTAssertNotNil(toolCallMessage)
-        XCTAssertEqual(toolResultMessage?.content, "材料正文")
-        XCTAssertEqual(projection.latestUsage?.contextTokens, 100)
+            let events = await ledger.allEvents()
+            let projection = await ledger.deriveProjection()
+            let messages = projection.messages
+            XCTAssertEqual(events.filter { $0.type == .contextCompaction }.count, 2)
+            XCTAssertTrue(events.contains { $0.text == "旧问题" })
+            XCTAssertTrue(events.contains { $0.text == "旧回答" })
+            XCTAssertTrue(messages.first?.content.contains("第二版摘要") == true)
+            XCTAssertFalse(messages.contains { $0.content.contains("第一版摘要") })
+            XCTAssertFalse(messages.contains { $0.content == "旧问题" || $0.content == "旧回答" })
+            XCTAssertTrue(messages.contains { $0.content == "保留的问题" })
+            XCTAssertNotNil(messages.first { $0.toolCalls?.first?.id == "lookup-1" })
+            XCTAssertEqual(messages.first { $0.role == .tool && $0.toolCallID == "lookup-1" }?.content, "材料正文")
+            XCTAssertEqual(projection.latestUsage?.contextTokens, 100)
+        }
     }
 
     func testContextCompactionCompletesSummaryCheckpointAndAnswerLoop() async throws {
@@ -1367,86 +1160,60 @@ final class NativeAgentRuntimeTests: XCTestCase {
                 .makeURLRequest(NativeLLMRequest(model: "gpt-4.1", messages: []))
                 .httpBody
         )
-        let strictPayload = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: strictBody) as? [String: Any]
-        )
+        let strictPayload = try XCTUnwrap(JSONSerialization.jsonObject(with: strictBody) as? [String: Any])
         XCTAssertNil(strictPayload["stream_options"])
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("native-compaction-loop-\(UUID().uuidString).jsonl")
+
+        let url = tempURL("native-compaction-loop", ext: "jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
         let ledger = try NativeAgentLedger(fileURL: url)
         for turn in 1...3 {
-            _ = try await ledger.append { seq, time in
-                NativeSessionEvent(type: .turnStart, seq: seq, timeMS: time, turn: turn)
-            }
-            _ = try await ledger.append { seq, time in
-                NativeSessionEvent(
-                    type: .userMessage,
-                    seq: seq,
-                    timeMS: time,
-                    turn: turn,
-                    text: String(repeating: "用户历史\(turn)", count: 32)
-                )
-            }
-            _ = try await ledger.append { seq, time in
-                NativeSessionEvent(
-                    type: .assistantMessage,
-                    seq: seq,
-                    timeMS: time,
-                    turn: turn,
-                    step: 1,
-                    text: String(repeating: "回答历史\(turn)", count: 32),
-                    usage: turn == 3
-                        ? NativeTokenUsage(inputTokens: 24_000, outputTokens: 7_000, totalTokens: 31_000)
-                        : nil
-                )
-            }
-            _ = try await ledger.append { seq, time in
-                NativeSessionEvent(type: .stepEnd, seq: seq, timeMS: time, turn: turn, step: 1)
-            }
-            try await ledger.closeTurn(turn: turn, reason: .completed)
+            _ = try await appendCompletedTurn(
+                to: ledger,
+                turn: turn,
+                user: String(repeating: "用户历史\(turn)", count: 32),
+                assistant: String(repeating: "回答历史\(turn)", count: 32),
+                step: 1,
+                usage: turn == 3 ? NativeTokenUsage(inputTokens: 24_000, outputTokens: 7_000, totalTokens: 31_000) : nil
+            )
         }
-        let adapter = CompactionLoopAdapter()
+
+        let counters = LockedCounters()
+        let adapter = ScriptedLLMAdapter(contextWindow: 40_000) { request, _ in
+            let isSummary = request.messages.first?.content == NativeContextCompaction.summarySystemPrompt
+            if isSummary {
+                return .success(stopChunks("保留用户纠正、材料位置和未完成问题。"))
+            }
+            let normalCall = counters.increment("normal")
+            if normalCall == 1 {
+                _ = counters.increment("overflow")
+                return .failure(NativeLLMFailure(code: "context_length_exceeded", status: 400, message: "maximum context length exceeded"))
+            }
+            let endsWithoutFinish = normalCall == 3
+            var chunks: [NativeStreamChunk] = [
+                .usage(NativeTokenUsage(inputTokens: 4_000, outputTokens: 1_000, totalTokens: endsWithoutFinish ? 39_000 : 5_000)),
+                .textDelta(index: 0, text: endsWithoutFinish ? "未完成" : "压缩后继续回答"),
+            ]
+            if !endsWithoutFinish {
+                chunks.append(.finish(reason: .stop, replayState: nil))
+            }
+            return .success(chunks)
+        }
         let environment = NativeSessionEnvironment(
             now: Date(timeIntervalSince1970: 1_798_560_000),
             timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
         )
-        let firstResult = try await NativeAgentLoop().run(
-            request: StudyAgentRequest(
-                question: "继续解释",
-                materialTitle: "",
-                materialText: "",
-                noteTitle: "",
-                noteText: "",
-                contextRevision: "r4"
-            ),
+        let firstResult = try await runLoop(
+            request: testRequest(question: "继续解释", contextRevision: "r4"),
             ledger: ledger,
-            registry: NativeToolRegistry(),
             adapter: adapter,
-            model: "mock",
-            hostToolHandler: nil,
-            systemPrompt: "test",
-            environment: environment,
-            progress: nil
+            environment: environment
         )
         do {
-            _ = try await NativeAgentLoop().run(
-                request: StudyAgentRequest(
-                    question: "继续追问",
-                    materialTitle: "",
-                    materialText: "",
-                    noteTitle: "",
-                    noteText: "",
-                    contextRevision: "r5"
-                ),
+            _ = try await runLoop(
+                request: testRequest(question: "继续追问", contextRevision: "r5"),
                 ledger: ledger,
-                registry: NativeToolRegistry(),
                 adapter: adapter,
-                model: "mock",
-                hostToolHandler: nil,
-                systemPrompt: "test",
-                environment: environment,
-                progress: nil
+                environment: environment
             )
             XCTFail("没有完成标记的回答必须失败")
         } catch let failure as NativeLLMFailure {
@@ -1454,17 +1221,13 @@ final class NativeAgentRuntimeTests: XCTestCase {
         }
 
         let events = await ledger.allEvents()
-        let requests = adapter.snapshot()
+        let requests = adapter.requests
         let summaryRequest = requests.first { $0.messages.first?.content == NativeContextCompaction.summarySystemPrompt }
         let answerRequest = requests.last { $0.messages.first?.content == "test" }
         let checkpoints = events.filter { $0.type == .contextCompaction }
         let proactiveCheckpointIndex = events.firstIndex { $0.type == .contextCompaction }
-        let firstStepIndex = events.firstIndex {
-            $0.type == .stepStart && $0.turn == 4
-        }
-        let secondStepIndex = events.firstIndex {
-            $0.type == .stepStart && $0.turn == 5
-        }
+        let firstStepIndex = events.firstIndex { $0.type == .stepStart && $0.turn == 4 }
+        let secondStepIndex = events.firstIndex { $0.type == .stepStart && $0.turn == 5 }
         let overflowCheckpointIndex = events.lastIndex { $0.type == .contextCompaction }
         XCTAssertEqual(firstResult.text, "压缩后继续回答")
         XCTAssertEqual(summaryRequest?.tools.count, 0)
@@ -1477,24 +1240,21 @@ final class NativeAgentRuntimeTests: XCTestCase {
         XCTAssertTrue(answerRequest?.messages.contains { $0.content.contains("保留用户纠正") } == true)
         XCTAssertTrue(answerRequest?.messages.contains { $0.content.contains("继续追问") } == true)
         XCTAssertEqual(answerRequest?.messages.filter { $0.content == environment.modelMessage.content }.count, 1)
-        XCTAssertTrue(
-            proactiveCheckpointIndex != nil && firstStepIndex != nil
-                && proactiveCheckpointIndex! < firstStepIndex!
-        )
+        XCTAssertTrue(proactiveCheckpointIndex != nil && firstStepIndex != nil && proactiveCheckpointIndex! < firstStepIndex!)
         XCTAssertTrue(
             firstStepIndex != nil && overflowCheckpointIndex != nil && secondStepIndex != nil
                 && firstStepIndex! < overflowCheckpointIndex!
                 && overflowCheckpointIndex! < secondStepIndex!
         )
-        XCTAssertEqual(adapter.overflowCount, 1)
-        XCTAssertEqual(adapter.normalRequestCount, 3)
+        XCTAssertEqual(counters.value("overflow"), 1)
+        XCTAssertEqual(counters.value("normal"), 3)
         let incompleteAssistant = events.last { $0.type == .assistantMessage && $0.turn == 5 }
         XCTAssertEqual(incompleteAssistant?.text, "未完成")
         XCTAssertNil(incompleteAssistant?.usage)
     }
 
     func testCredentialPermissionsAndBackup() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-cred-test-\(UUID().uuidString).json")
+        let url = tempURL("native-cred-test", ext: "json")
         defer {
             try? FileManager.default.removeItem(at: url)
             try? FileManager.default.removeItem(at: url.appendingPathExtension("bak"))
@@ -1508,7 +1268,7 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testLogoutScrubsBackupLeftover() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-logout-\(UUID().uuidString).json")
+        let url = tempURL("native-logout", ext: "json")
         let backup = url.appendingPathExtension("bak")
         defer {
             try? FileManager.default.removeItem(at: url)
@@ -1518,28 +1278,22 @@ final class NativeAgentRuntimeTests: XCTestCase {
         try store.upsert(NativeAgentCredentialRecord(provider: "openai-codex", accessToken: "tok", refreshToken: "ref"))
         try store.upsert(NativeAgentCredentialRecord(provider: "openai-codex", accessToken: "tok-2", refreshToken: "ref-2"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: backup.path))
-        try await NativeOpenAIOAuth.logout(from: store)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockRevokeURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        try await NativeOpenAIOAuth.logout(from: store, session: session)
         XCTAssertFalse(try NativeOpenAIOAuth.leftoverCredentialExists(in: store))
         XCTAssertFalse(FileManager.default.fileExists(atPath: backup.path))
     }
 
     func testRegistryRejectsIncompleteJSON() async throws {
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let request = StudyAgentRequest(
-            question: "hello",
-            materialTitle: "",
-            materialText: "",
-            noteTitle: "",
-            noteText: "",
-            contextRevision: "r1"
-        )
-        let context = NativeToolExecutionContext(request: request)
         do {
-            _ = try await registry.execute(
-                NativeToolCallRequest(name: "weibei_search_workspace", argumentsJSON: "{\"query\":\"利率\"", callID: "2"),
-                context: context,
-                scope: .global
+            _ = try await executeTool(
+                "weibei_search_workspace",
+                arguments: "{\"query\":\"利率\"",
+                callID: "2",
+                context: NativeToolExecutionContext(request: testRequest(question: "hello"))
             )
             XCTFail("incomplete JSON must be refused")
         } catch let failure as NativeLLMFailure {
@@ -1548,36 +1302,44 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testEveryRegisteredToolHasDetailsAndHonestOutcome() async throws {
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
+        let registry = await makeBuiltinRegistry()
         let tools = await registry.resolved(scope: .global)
         let context = NativeToolExecutionContext(request: testRequest())
-        let arguments: [String: Any] = ["query": "利率", "scope": "library", "title": "复习笔记",
-            "page": 3, "markdown": "复习内容", "task": "整理章节", "url": "https://example.com",
-            "entries": [["text": "已理解利率", "kind": "understood"]]]
+        let arguments: [String: Any] = [
+            "query": "利率", "scope": "library", "title": "复习笔记", "page": 3,
+            "markdown": "复习内容", "task": "整理章节", "url": "https://example.com",
+            "entries": [["text": "已理解利率", "kind": "understood"]],
+        ]
         for tool in tools {
             let start = NativeToolActivityPresentation.activity(id: "call", name: tool.name, arguments: arguments, context: context)
             XCTAssertFalse(start.detail?.isEmpty ?? true, tool.name)
             XCTAssertNotEqual(start.detail, context.request.language.text("工具请求", "Tool request"), "Registered tool missing presentation: \(tool.name)")
-            let failure = NativeToolActivityPresentation.activity(id: "call", name: tool.name, arguments: arguments,
-                context: context, result: .init(text: "读取被拒绝", isError: true))
+            let failure = NativeToolActivityPresentation.activity(
+                id: "call", name: tool.name, arguments: arguments, context: context,
+                result: .init(text: "读取被拒绝", isError: true)
+            )
             XCTAssertEqual(failure.state, .failed)
             XCTAssertEqual(failure.resultSummary, context.request.language.text("未能完成", "Could not finish"))
             XCTAssertFalse(failure.resultSummary?.contains("{") == true)
             XCTAssertEqual(failure.detail, start.detail)
         }
-        let cancelled = NativeToolActivityPresentation.activity(id: "call", name: "create_document", arguments: arguments,
-            context: context, result: .init(text: "用户取消，未写入文件", details: ["cancelled": true]))
+        let cancelled = NativeToolActivityPresentation.activity(
+            id: "call", name: "create_document", arguments: arguments, context: context,
+            result: .init(text: "用户取消，未写入文件", details: ["cancelled": true])
+        )
         XCTAssertEqual(cancelled.state, .cancelled)
         XCTAssertEqual(cancelled.resultSummary, "用户取消，未写入文件")
         for name in ["weibei_update_learning_memory", "weibei_course_profile_update"] {
-            let queued = NativeToolActivityPresentation.activity(id: "call", name: name, arguments: arguments,
-                context: context, result: .init(text: "已提交"))
+            let queued = NativeToolActivityPresentation.activity(
+                id: "call", name: name, arguments: arguments, context: context, result: .init(text: "已提交")
+            )
             XCTAssertTrue(queued.resultSummary?.contains("等待保存") == true || queued.resultSummary?.localizedCaseInsensitiveContains("waiting") == true)
         }
         let host = StudyAgentHostToolResult(query: "利率", items: [], total: 50, nextCursor: "next")
-        let search = NativeToolActivityPresentation.activity(id: "call", name: "weibei_search_workspace", arguments: arguments,
-            context: context, result: .init(text: String(decoding: try JSONEncoder().encode(host), as: UTF8.self)))
+        let search = NativeToolActivityPresentation.activity(
+            id: "call", name: "weibei_search_workspace", arguments: arguments, context: context,
+            result: .init(text: String(decoding: try JSONEncoder().encode(host), as: UTF8.self))
+        )
         XCTAssertTrue(search.resultSummary?.contains("0") == true)
         XCTAssertTrue(search.resultSummary?.contains("本次返回") == true || search.resultSummary?.localizedCaseInsensitiveContains("returned") == true)
         XCTAssertFalse(search.resultSummary?.contains("50") == true, "Total hits are not returned hits")
@@ -1587,19 +1349,13 @@ final class NativeAgentRuntimeTests: XCTestCase {
     func testFailedToolSummaryOmitsRawJSON() {
         let context = NativeToolExecutionContext(request: testRequest())
         let failure = NativeToolActivityPresentation.activity(
-            id: "call",
-            name: "weibei_update_learning_memory",
-            arguments: [:],
-            context: context,
+            id: "call", name: "weibei_update_learning_memory", arguments: [:], context: context,
             result: .init(text: #"{"error":"rejected"}"#, isError: true)
         )
         XCTAssertEqual(failure.resultSummary, context.request.language.text("未能完成", "Could not finish"))
         XCTAssertFalse(failure.resultSummary?.contains("{") == true)
         let remembered = NativeToolActivityPresentation.activity(
-            id: "call",
-            name: "weibei_update_learning_memory",
-            arguments: [:],
-            context: context,
+            id: "call", name: "weibei_update_learning_memory", arguments: [:], context: context,
             result: .init(
                 text: #"{"memoryIDs":["a","b"]}"#,
                 details: ["appliedMemoryUpdate": ["memoryIDs": ["a", "b"], "summary": "{\"raw\":true}"]]
@@ -1610,11 +1366,15 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testSearchDetailsSurviveStatusUpdates() throws {
-        let started = try OpenAIResponsesProvider.translate(#"{"type":"response.output_item.added","item":{"type":"web_search_call","id":"search1","status":"in_progress","action":{"type":"search","queries":["Barcelona dressing room","Real Madrid dressing room"]}}}"#)
+        let started = try OpenAIResponsesProvider.translate(
+            #"{"type":"response.output_item.added","item":{"type":"web_search_call","id":"search1","status":"in_progress","action":{"type":"search","queries":["Barcelona dressing room","Real Madrid dressing room"]}}}"#
+        )
         guard case let .serverToolActivity(live) = started.first else { return XCTFail("Missing running activity") }
         XCTAssertEqual(live.state, .running)
         XCTAssertEqual(live.detail, "Barcelona dressing room · Real Madrid dressing room", "Available queries must be visible before completion")
-        let chunks = try OpenAIResponsesProvider.translate(#"{"type":"response.output_item.done","item":{"type":"web_search_call","id":"search1","status":"completed","action":{"type":"search","queries":["Barcelona dressing room","Real Madrid dressing room"],"sources":[{"url":"https://example.com/story"}]}}}"#)
+        let chunks = try OpenAIResponsesProvider.translate(
+            #"{"type":"response.output_item.done","item":{"type":"web_search_call","id":"search1","status":"completed","action":{"type":"search","queries":["Barcelona dressing room","Real Madrid dressing room"],"sources":[{"url":"https://example.com/story"}]}}}"#
+        )
         guard case let .serverToolActivity(activity) = chunks.first else { return XCTFail("Missing activity") }
         XCTAssertEqual(activity.detail, "Barcelona dressing room · Real Madrid dressing room")
         XCTAssertEqual(activity.sourceURLs, ["https://example.com/story"])
@@ -1625,9 +1385,13 @@ final class NativeAgentRuntimeTests: XCTestCase {
 
     func testServerWebActionsKeepTheirIdentityAcrossStatusEvents() throws {
         for (kind, name) in [("search", "$web_search"), ("open_page", "$web_open"), ("find_in_page", "$web_find")] {
-            let event: [String: Any] = ["type": "response.output_item.done", "item": [
-                "type": "web_search_call", "id": "web1", "status": "completed",
-                "action": ["type": kind, "url": "https://example.com", "pattern": "桥长"]]]
+            let event: [String: Any] = [
+                "type": "response.output_item.done",
+                "item": [
+                    "type": "web_search_call", "id": "web1", "status": "completed",
+                    "action": ["type": kind, "url": "https://example.com", "pattern": "桥长"],
+                ],
+            ]
             let chunks = try OpenAIResponsesProvider.translate(String(decoding: JSONSerialization.data(withJSONObject: event), as: UTF8.self))
             guard case let .serverToolActivity(activity) = chunks.first else { return XCTFail("Missing web activity") }
             XCTAssertEqual(activity.name, name)
@@ -1654,309 +1418,199 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testMalformedToolArgumentsDoNotBlockValidSiblingOrCompletion() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-mixed-tools-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
-        let registry = NativeToolRegistry()
-        await registry.register(
-            NativeToolDefinition(
-                name: "test_tool",
-                description: "test",
-                schema: NativeJSONSchema(["type": "object"]),
-                execute: { _, _ in
-                    return NativeToolExecutionResult(text: "ok")
-                }
+        try await withTempLedger("native-mixed-tools") { _, ledger in
+            let registry = NativeToolRegistry()
+            await registry.register(NativeToolDefinition(
+                name: "test_tool", description: "test", schema: NativeJSONSchema(["type": "object"]),
+                execute: { _, _ in NativeToolExecutionResult(text: "ok") }
+            ))
+            let capture = ValueRecorder<AgentToolActivity>()
+            let result = try await runLoop(
+                request: testRequest(),
+                ledger: ledger,
+                registry: registry,
+                adapter: makeToolRecoveryAdapter(toolChunks: [
+                    .textDelta(index: 2, text: "先说明"),
+                    .webSearchSource(url: "https://example.com/a"),
+                    .webSearchSource(url: "https://example.com/b"),
+                    .serverToolActivity(.init(id: "search2", name: "$web_search", state: .running)),
+                    .textDelta(index: 2, text: "再说明"),
+                    .serverToolActivity(.init(id: "search2", name: "$web_search", state: .completed)),
+                    .toolCallDelta(index: 0, id: "bad", name: "test_tool", argumentsDelta: "{\"value\":"),
+                    .toolCallDelta(index: 1, id: "good", name: "test_tool", argumentsDelta: "{}"),
+                ], expectedToolResults: 2),
+                progress: { if case let .toolActivity(activity) = $0 { await capture.append(activity) } }
             )
-        )
-
-        actor Capture {
-            var activities: [AgentToolActivity] = []
-            func append(_ progress: StudyAgentProgress) {
-                if case let .toolActivity(activity) = progress { activities.append(activity) }
-            }
+            let activities = await capture.all
+            XCTAssertEqual(activities.map(\.textOffset), [3, 3, 3, 6, 6, 6, 6, 6])
+            XCTAssertEqual(activities[2].merging(activities[3]).textOffset, 3)
+            XCTAssertEqual(activities[1].sourceURLs, ["https://example.com/a", "https://example.com/b"])
+            XCTAssertEqual(activities.map(\.id), ["1:server:sources", "1:server:sources", "1:server:search2", "1:server:search2", "1:bad", "1:bad", "1:good", "1:good"])
+            XCTAssertEqual(activities.map(\.state), [.completed, .completed, .running, .completed, .running, .failed, .running, .completed])
+            var message = AgentMessage(role: .assistant, text: result.text, source: nil)
+            message.toolActivities = activities.filter { $0.state != .running }
+            XCTAssertEqual(try JSONDecoder().decode(AgentMessage.self, from: JSONEncoder().encode(message)), message)
+            let events = await ledger.allEvents()
+            let toolResults = events.filter { $0.type == .toolResult }
+            XCTAssertEqual(result.text, "先说明再说明完成")
+            XCTAssertEqual(events.filter { $0.type == .toolCall }.map(\.toolCallID), ["bad", "good"])
+            XCTAssertEqual(toolResults.map(\.toolCallID), ["bad", "good"])
+            XCTAssertEqual(toolResults.map(\.isError), [true, false])
+            XCTAssertEqual(toolResults.last?.text, "ok")
+            XCTAssertEqual(events.last?.finishReason, .completed)
         }
-        let capture = Capture()
-        let result = try await NativeAgentLoop().run(
-            request: testRequest(),
-            ledger: ledger,
-            registry: registry,
-            adapter: ToolRecoveryMockLLMAdapter(toolChunks: [
-                .textDelta(index: 2, text: "先说明"),
-                .webSearchSource(url: "https://example.com/a"),
-                .webSearchSource(url: "https://example.com/b"),
-                .serverToolActivity(.init(id: "search2", name: "$web_search", state: .running)),
-                .textDelta(index: 2, text: "再说明"),
-                .serverToolActivity(.init(id: "search2", name: "$web_search", state: .completed)),
-                .toolCallDelta(index: 0, id: "bad", name: "test_tool", argumentsDelta: "{\"value\":"),
-                .toolCallDelta(index: 1, id: "good", name: "test_tool", argumentsDelta: "{}"),
-            ], expectedToolResults: 2),
-            model: "mock",
-            hostToolHandler: nil,
-            systemPrompt: "test",
-            progress: { await capture.append($0) }
-        )
-
-        let activities = await capture.activities
-        XCTAssertEqual(activities.map(\.textOffset), [3, 3, 3, 6, 6, 6, 6, 6])
-        XCTAssertEqual(activities[2].merging(activities[3]).textOffset, 3)
-        XCTAssertEqual(activities[1].sourceURLs, ["https://example.com/a", "https://example.com/b"])
-        XCTAssertEqual(activities.map(\.id), ["1:server:sources", "1:server:sources", "1:server:search2", "1:server:search2", "1:bad", "1:bad", "1:good", "1:good"])
-        XCTAssertEqual(activities.map(\.state), [.completed, .completed, .running, .completed, .running, .failed, .running, .completed])
-        var message = AgentMessage(role: .assistant, text: result.text, source: nil)
-        message.toolActivities = activities.filter { $0.state != .running }
-        XCTAssertEqual(try JSONDecoder().decode(AgentMessage.self, from: JSONEncoder().encode(message)), message)
-        let events = await ledger.allEvents()
-        let toolResults = events.filter { $0.type == .toolResult }
-        XCTAssertEqual(result.text, "先说明再说明完成")
-        XCTAssertEqual(events.filter { $0.type == .toolCall }.map(\.toolCallID), ["bad", "good"])
-        XCTAssertEqual(toolResults.map(\.toolCallID), ["bad", "good"])
-        XCTAssertEqual(toolResults.map(\.isError), [true, false])
-        XCTAssertEqual(toolResults.last?.text, "ok")
-        XCTAssertEqual(events.last?.finishReason, .completed)
     }
 
     func testThrownToolErrorBecomesResultAndLoopCompletes() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-tool-error-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
-        let registry = NativeToolRegistry()
-        await registry.register(
-            NativeToolDefinition(
-                name: "failing_tool",
-                description: "test",
-                schema: NativeJSONSchema(["type": "object"]),
-                execute: { _, _ in
-                    throw NativeLLMFailure(code: "tool_failed", message: "主动失败")
-                }
+        try await withTempLedger("native-tool-error") { _, ledger in
+            let registry = NativeToolRegistry()
+            await registry.register(NativeToolDefinition(
+                name: "failing_tool", description: "test", schema: NativeJSONSchema(["type": "object"]),
+                execute: { _, _ in throw NativeLLMFailure(code: "tool_failed", message: "主动失败") }
+            ))
+            let result = try await runLoop(
+                request: testRequest(),
+                ledger: ledger,
+                registry: registry,
+                adapter: makeToolRecoveryAdapter(
+                    toolChunks: [.toolCallDelta(index: 0, id: "failed", name: "failing_tool", argumentsDelta: "{}")],
+                    expectedToolResults: 1
+                )
             )
-        )
-
-        let result = try await NativeAgentLoop().run(
-            request: testRequest(),
-            ledger: ledger,
-            registry: registry,
-            adapter: ToolRecoveryMockLLMAdapter(toolChunks: [
-                .toolCallDelta(index: 0, id: "failed", name: "failing_tool", argumentsDelta: "{}"),
-            ], expectedToolResults: 1),
-            model: "mock",
-            hostToolHandler: nil,
-            systemPrompt: "test",
-            progress: nil
-        )
-
-        let events = await ledger.allEvents()
-        let toolResult = events.first { $0.type == .toolResult }
-        XCTAssertEqual(result.text, "完成")
-        XCTAssertEqual(toolResult?.toolCallID, "failed")
-        XCTAssertEqual(toolResult?.text, "主动失败")
-        XCTAssertEqual(toolResult?.isError, true)
-        XCTAssertEqual(events.last?.finishReason, .completed)
+            let events = await ledger.allEvents()
+            let toolResult = events.first { $0.type == .toolResult }
+            XCTAssertEqual(result.text, "完成")
+            XCTAssertEqual(toolResult?.toolCallID, "failed")
+            XCTAssertEqual(toolResult?.text, "主动失败")
+            XCTAssertEqual(toolResult?.isError, true)
+            XCTAssertEqual(events.last?.finishReason, .completed)
+        }
     }
 
     func testLoopCancelBalancesUnstartedTools() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-cancel-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let adapter = MockLLMAdapter(chunks: [
-            .toolCallDelta(index: 0, id: "t1", name: "weibei_search_workspace", argumentsDelta: "{\"query\":\"利率\",\"scope\":\"library\"}"),
-            .finish(reason: .toolCalls, replayState: nil),
-        ])
-        let loop = NativeAgentLoop()
-        let request = StudyAgentRequest(
-            question: "利率是什么",
-            materialTitle: "",
-            materialText: "",
-            noteTitle: "",
-            noteText: "",
-            projectScope: StudyAgentProjectScope(kind: .course, chatID: UUID().uuidString, courseID: UUID().uuidString),
-            contextRevision: "r1"
-        )
-        await loop.cancel()
-        do {
-            _ = try await loop.run(
-                request: request,
-                ledger: ledger,
-                registry: registry,
-                adapter: adapter,
-                model: "mock",
-                hostToolHandler: nil,
-                systemPrompt: "test",
-                progress: nil
+        try await withTempLedger("native-cancel") { _, ledger in
+            let registry = await makeBuiltinRegistry()
+            let adapter = ScriptedLLMAdapter(chunks: toolChunks(
+                id: "t1", name: "weibei_search_workspace", arguments: "{\"query\":\"利率\",\"scope\":\"library\"}"
+            ))
+            let loop = NativeAgentLoop()
+            let request = testRequest(
+                question: "利率是什么",
+                projectScope: StudyAgentProjectScope(kind: .course, chatID: UUID().uuidString, courseID: UUID().uuidString)
             )
-            XCTFail("cancelled loop should throw")
-        } catch {
-            let events = await ledger.allEvents()
-            XCTAssertEqual(events.last?.type, .turnEnd)
-            XCTAssertEqual(events.last?.finishReason, .cancelled)
+            await loop.cancel()
+            do {
+                _ = try await runLoop(loop: loop, request: request, ledger: ledger, registry: registry, adapter: adapter)
+                XCTFail("cancelled loop should throw")
+            } catch {
+                let events = await ledger.allEvents()
+                XCTAssertEqual(events.last?.type, .turnEnd)
+                XCTAssertEqual(events.last?.finishReason, .cancelled)
+            }
         }
     }
 
     func testLoopContinuesWhileTheModelStillRequestsTools() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-long-tool-run-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let adapter = LongToolRunMockLLMAdapter(toolStepCount: 13)
-        let loop = NativeAgentLoop()
-        let request = StudyAgentRequest(
-            question: "继续查利率",
-            materialTitle: "",
-            materialText: "",
-            noteTitle: "",
-            noteText: "",
-            contextRevision: "r1"
-        )
-
-        let result = try await loop.run(
-            request: request,
-            ledger: ledger,
-            registry: registry,
-            adapter: adapter,
-            model: "mock",
-            hostToolHandler: nil,
-            systemPrompt: "test",
-            progress: nil
-        )
-
-        let events = await ledger.allEvents()
-        XCTAssertEqual(result.text, "完成")
-        XCTAssertEqual(events.last?.type, .turnEnd)
-        XCTAssertEqual(events.last?.finishReason, .completed)
+        try await withTempLedger("native-long-tool-run") { _, ledger in
+            let registry = await makeBuiltinRegistry()
+            let adapter = ScriptedLLMAdapter { request, _ in
+                let completed = request.messages.filter { $0.role == .tool }.count
+                return .success(completed < 13
+                    ? toolChunks(id: "t\(completed + 1)", name: "weibei_search_workspace", arguments: "{\"query\":\"利率\"}")
+                    : stopChunks())
+            }
+            let result = try await runLoop(request: testRequest(question: "继续查利率"), ledger: ledger, registry: registry, adapter: adapter)
+            let events = await ledger.allEvents()
+            XCTAssertEqual(result.text, "完成")
+            XCTAssertEqual(events.last?.type, .turnEnd)
+            XCTAssertEqual(events.last?.finishReason, .completed)
+        }
     }
 
     func testLoopSendsFullSelectionAndQuestionToModel() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-context-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let selectionSentence = "保留完整段落，才能看清作者如何用事实、假设和反例推进论证。"
-        let questionSentence = "请结合选中文字说明上下文如何影响判断，并指出论证、转折与证据之间的关系。"
-        let selection = String(repeating: selectionSentence, count: 96)
-        let question = String(repeating: questionSentence, count: 128)
-        let adapter = MockLLMAdapter(
-            chunks: [.finish(reason: .stop, replayState: nil)],
-            inspect: { request in
+        try await withTempLedger("native-context") { _, ledger in
+            let selection = String(repeating: "保留完整段落，才能看清作者如何用事实、假设和反例推进论证。", count: 96)
+            let question = String(repeating: "请结合选中文字说明上下文如何影响判断，并指出论证、转折与证据之间的关系。", count: 128)
+            let adapter = ScriptedLLMAdapter(chunks: [.finish(reason: .stop, replayState: nil)], inspect: { request in
                 let inputs = request.messages.filter { $0.role == .user }
                 XCTAssertEqual(inputs.last?.content, question)
                 XCTAssertTrue(inputs.contains { $0.content.contains(selection) })
                 XCTAssertFalse(inputs.last?.content.contains("contextRevision") == true)
-            }
-        )
-        let request = StudyAgentRequest(
-            question: question,
-            materialTitle: "",
-            materialText: "",
-            noteTitle: "",
-            noteText: "",
-            selectionTitle: "课堂阅读节选",
-            selectionText: selection,
-            contextRevision: "r1"
-        )
-        _ = try await NativeAgentLoop().run(
-            request: request,
-            ledger: NativeAgentLedger(fileURL: url),
-            registry: NativeToolRegistry(),
-            adapter: adapter,
-            model: "mock",
-            hostToolHandler: nil,
-            systemPrompt: "test",
-            progress: nil
-        )
+            })
+            _ = try await runLoop(
+                request: testRequest(question: question, selectionTitle: "课堂阅读节选", selectionText: selection),
+                ledger: ledger,
+                adapter: adapter
+            )
+        }
     }
 
     func testSearchedURLRemainsAvailableForCurrentRun() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-web-once-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let opened = WebOpenRecorder()
-        _ = try await NativeAgentLoop().run(
-            request: StudyAgentRequest(
-                question: "搜索后打开结果",
-                materialTitle: "",
-                materialText: "",
-                noteTitle: "",
-                noteText: "",
-                contextRevision: "r1"
-            ),
-            ledger: ledger,
-            registry: registry,
-            adapter: SearchedWebURLAdapter(),
-            model: "mock",
-            hostToolHandler: { request in
-                guard case let .webOpen(url, _, _) = request else {
+        try await withTempLedger("native-web-once") { _, ledger in
+            let registry = await makeBuiltinRegistry()
+            let opened = ValueRecorder<String>()
+            let freshURL = "https://example.com/fresh"
+            let adapter = ScriptedLLMAdapter(family: "responses-mock", steps: [
+                toolChunks(id: "open-1", name: "weibei_web_open", arguments: #"{"url":"https://example.com/fresh"}"#, prefix: [.webSearchSource(url: freshURL)]),
+                toolChunks(id: "open-2", name: "weibei_web_open", arguments: #"{"url":"https://example.com/fresh"}"#),
+                stopChunks(),
+            ])
+            _ = try await runLoop(
+                request: testRequest(question: "搜索后打开结果"),
+                ledger: ledger,
+                registry: registry,
+                adapter: adapter,
+                hostToolHandler: { request in
+                    if case let .webOpen(url, _, _) = request { await opened.append(url) }
                     return StudyAgentHostToolResult(query: "", items: [])
                 }
-                await opened.record(url)
-                return StudyAgentHostToolResult(query: "", items: [])
-            },
-            systemPrompt: "test",
-            progress: nil
-        )
-        let openedURLs = await opened.urls
-        XCTAssertEqual(openedURLs, ["https://example.com/fresh", "https://example.com/fresh"])
+            )
+            let openedURLs = await opened.all
+            XCTAssertEqual(openedURLs, [freshURL, freshURL])
+        }
     }
 
     func testOpenedPageHrefBecomesAvailableForCurrentRun() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-web-link-\(UUID().uuidString).jsonl")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let ledger = try NativeAgentLedger(fileURL: url)
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let opened = WebOpenRecorder()
-        _ = try await NativeAgentLoop().run(
-            request: StudyAgentRequest(
-                question: "搜索后沿页面链接核对",
-                materialTitle: "",
-                materialText: "",
-                noteTitle: "",
-                noteText: "",
-                contextRevision: "r1"
-            ),
-            ledger: ledger,
-            registry: registry,
-            adapter: LinkedWebURLAdapter(),
-            model: "mock",
-            hostToolHandler: { request in
-                guard case let .webOpen(url, _, _) = request else {
-                    return StudyAgentHostToolResult(query: "", items: [])
-                }
-                await opened.record(url)
-                let links = url == "https://example.com/source"
-                    ? WeiBeiWebResearchClient.linkedHTTPSURLs(
-                        in: #"""
-                        <!-- <a href="/fake-comment">伪链接</a> -->
-                        <script>const fake = '<a href="/fake-script">伪链接</a>';</script>
-                        <style>.fake { content: '<a href="/fake-style">伪链接</a>'; }</style>
-                        <a href="/evidence?from=page">证据</a>
-                        """#,
-                        relativeTo: URL(string: url)!
+        try await withTempLedger("native-web-link") { _, ledger in
+            let registry = await makeBuiltinRegistry()
+            let opened = ValueRecorder<String>()
+            let adapter = ScriptedLLMAdapter(family: "responses-mock", steps: [
+                toolChunks(id: "linked-open-1", name: "weibei_web_open", arguments: #"{"url":"https://example.com/source"}"#, prefix: [.webSearchSource(url: "https://example.com/source")]),
+                toolChunks(id: "linked-open-2", name: "weibei_web_open", arguments: #"{"url":"https://example.com/fake-script"}"#),
+                toolChunks(id: "linked-open-3", name: "weibei_web_open", arguments: #"{"url":"https://example.com/evidence?from=page"}"#),
+                stopChunks(),
+            ])
+            _ = try await runLoop(
+                request: testRequest(question: "搜索后沿页面链接核对"),
+                ledger: ledger,
+                registry: registry,
+                adapter: adapter,
+                hostToolHandler: { request in
+                    guard case let .webOpen(url, _, _) = request else {
+                        return StudyAgentHostToolResult(query: "", items: [])
+                    }
+                    await opened.append(url)
+                    let links = url == "https://example.com/source"
+                        ? WeiBeiWebResearchClient.linkedHTTPSURLs(
+                            in: #"""
+                            <!-- <a href="/fake-comment">伪链接</a> -->
+                            <script>const fake = '<a href="/fake-script">伪链接</a>';</script>
+                            <style>.fake { content: '<a href="/fake-style">伪链接</a>'; }</style>
+                            <a href="/evidence?from=page">证据</a>
+                            """#,
+                            relativeTo: URL(string: url)!
+                        )
+                        : []
+                    return StudyAgentHostToolResult(
+                        query: url,
+                        items: [],
+                        webPages: [StudyAgentWebPage(url: url, title: "页面", text: "正文", isTruncated: false, links: links)]
                     )
-                    : []
-                return StudyAgentHostToolResult(
-                    query: url,
-                    items: [],
-                    webPages: [
-                        StudyAgentWebPage(
-                            url: url,
-                            title: "页面",
-                            text: "正文",
-                            isTruncated: false,
-                            links: links
-                        ),
-                    ]
-                )
-            },
-            systemPrompt: "test",
-            progress: nil
-        )
-        let openedURLs = await opened.urls
-        XCTAssertEqual(openedURLs, [
-            "https://example.com/source",
-            "https://example.com/evidence?from=page",
-        ])
+                }
+            )
+            let openedURLs = await opened.all
+            XCTAssertEqual(openedURLs, ["https://example.com/source", "https://example.com/evidence?from=page"])
+        }
     }
 
     func testChatCompletionsTranslation() throws {
@@ -1979,29 +1633,17 @@ final class NativeAgentRuntimeTests: XCTestCase {
         XCTAssertNotNil(packs.pack(named: "socratic-questioning"))
         XCTAssertTrue(packs.catalogSummary().contains("genui-advanced"))
 
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: root)
-        var context = NativeToolExecutionContext(
-            request: testRequest(),
-            liveStores: NativeLiveStores(skillRegistry: packs)
-        )
+        let registry = await makeBuiltinRegistry(skillRoot: root)
+        var context = NativeToolExecutionContext(request: testRequest(), liveStores: NativeLiveStores(skillRegistry: packs))
         for id in ["genui", "genui-advanced"] {
-            let first = try await registry.execute(
-                NativeToolCallRequest(name: "load_skill", argumentsJSON: "{\"id\":\"\(id)\"}", callID: "\(id)-1"),
-                context: context,
-                scope: .global
-            )
+            let first = try await executeTool("load_skill", arguments: "{\"id\":\"\(id)\"}", callID: "\(id)-1", context: context, registry: registry)
             XCTAssertFalse(first.text.isEmpty)
             XCTAssertNotEqual(first.details["alreadyLoaded"] as? Bool, true)
             let loaded = try XCTUnwrap(first.details["loaded"] as? [String: Any])
             XCTAssertEqual(loaded["id"] as? String, id)
             context.loadedSkillIDs.insert(id)
 
-            let second = try await registry.execute(
-                NativeToolCallRequest(name: "load_skill", argumentsJSON: "{\"id\":\"\(id)\"}", callID: "\(id)-2"),
-                context: context,
-                scope: .global
-            )
+            let second = try await executeTool("load_skill", arguments: "{\"id\":\"\(id)\"}", callID: "\(id)-2", context: context, registry: registry)
             XCTAssertEqual(second.details["alreadyLoaded"] as? Bool, true)
             XCTAssertLessThan(second.text.count, first.text.count)
         }
@@ -2009,14 +1651,11 @@ final class NativeAgentRuntimeTests: XCTestCase {
 
     func testSkillRegistryRejectsMissingAdvancedGenuiPack() throws {
         let bundled = try AgentResources.bundled().skillsURL
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("skills-\(UUID().uuidString)")
+        let root = tempURL("skills")
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         for id in ["genui", "socratic-questioning"] {
-            try FileManager.default.copyItem(
-                at: bundled.appendingPathComponent(id),
-                to: root.appendingPathComponent(id)
-            )
+            try FileManager.default.copyItem(at: bundled.appendingPathComponent(id), to: root.appendingPathComponent(id))
         }
         XCTAssertThrowsError(try NativeSkillRegistry.load(from: root)) { error in
             XCTAssertEqual(error as? NativeAgentResourcesError, .missing("skill:genui-advanced"))
@@ -2024,34 +1663,29 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testProviderRoutingCoversCatalog() {
-        XCTAssertEqual(NativeProviderRouting.route(.deepseek).family, .openaiResponses)
+        let families: [(AgentProviderID, NativeProtocolFamily)] = [
+            (.deepseek, .openaiResponses), (.xai, .openaiResponses), (.azureOpenAI, .openaiResponses),
+            (.google, .googleGenerativeAI), (.googleVertex, .googleGenerativeAI),
+            (.amazonBedrock, .openaiChatCompletions), (.githubCopilot, .openaiChatCompletions),
+            (.cloudflareAIGateway, .openaiChatCompletions), (.cloudflareWorkersAI, .openaiChatCompletions),
+        ]
+        for (provider, family) in families {
+            XCTAssertEqual(NativeProviderRouting.route(provider).family, family)
+        }
         XCTAssertEqual(NativeProviderRouting.route(.deepseek).webSearch, .none)
         XCTAssertEqual(NativeProviderRouting.route(.deepseek).defaultModel, "deepseek-flash")
         XCTAssertEqual(NativeProviderRouting.route(.anthropic).webSearch, .anthropicTool)
         XCTAssertEqual(NativeProviderRouting.route(.google).webSearch, .googleGrounding)
-        XCTAssertEqual(NativeProviderRouting.route(.xai).family, .openaiResponses)
-        XCTAssertEqual(NativeProviderRouting.route(.google).family, .googleGenerativeAI)
-        XCTAssertEqual(NativeProviderRouting.route(.amazonBedrock).family, .openaiChatCompletions)
-        XCTAssertEqual(NativeProviderRouting.route(.googleVertex).family, .googleGenerativeAI)
-        XCTAssertEqual(NativeProviderRouting.route(.githubCopilot).family, .openaiChatCompletions)
         XCTAssertEqual(NativeProviderRouting.route(.githubCopilot).auth, .apiKey)
         XCTAssertEqual(NativeProviderRouting.route(.radius).auth, .apiKey)
-        XCTAssertEqual(NativeProviderRouting.route(.azureOpenAI).family, .openaiResponses)
-        XCTAssertEqual(NativeProviderRouting.route(.cloudflareAIGateway).family, .openaiChatCompletions)
-        XCTAssertEqual(NativeProviderRouting.route(.cloudflareWorkersAI).family, .openaiChatCompletions)
         XCTAssertTrue(NativeProviderRouting.uncoveredProviders.isEmpty)
         XCTAssertEqual(AgentProviderID.githubCopilot.kind, .apiKey)
         XCTAssertEqual(AgentProviderID.radius.kind, .apiKey)
         XCTAssertEqual(AgentProviderID.subscriptionProviders, [.openaiCodex])
-        let azureRoot = NativeProviderRouting.azureResponsesRoot(
-            URL(string: "https://example.openai.azure.com")!
-        )
+        let azureRoot = NativeProviderRouting.azureResponsesRoot(URL(string: "https://example.openai.azure.com")!)
         XCTAssertEqual(azureRoot.absoluteString, "https://example.openai.azure.com/openai/v1")
         let azureRequest = OpenAIResponsesProvider(
-            baseURL: azureRoot,
-            accessToken: "azure-key",
-            usesAzureAPIKey: true,
-            webSearchSupported: false
+            baseURL: azureRoot, accessToken: "azure-key", usesAzureAPIKey: true, webSearchSupported: false
         ).makeURLRequest(NativeLLMRequest(model: "gpt-4.1", messages: []))
         XCTAssertEqual(azureRequest.value(forHTTPHeaderField: "api-key"), "azure-key")
         XCTAssertNil(azureRequest.value(forHTTPHeaderField: "Authorization"))
@@ -2059,38 +1693,15 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testWorkspaceSearchToolUsesExplicitCourseAndReportsEmptyHits() async throws {
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let recorder = WorkspaceSearchRecorder()
-        let result = try await registry.execute(
-            NativeToolCallRequest(
-                name: "weibei_search_workspace",
-                argumentsJSON: "{\"query\":\"利率\",\"scope\":\"course\",\"scopeID\":\"course-example\"}",
-                callID: "w1"
-            ),
-            context: NativeToolExecutionContext(
-                request: StudyAgentRequest(
-                    question: "我笔记里写过利率吗",
-                    materialTitle: "",
-                    materialText: "",
-                    noteTitle: "",
-                    noteText: "",
-                    contextRevision: "ws-default"
-                ),
-                hostToolHandler: { request in
-                    await recorder.record(request)
-                    return StudyAgentHostToolResult(query: "利率", items: [])
-                }
-            ),
-            scope: .global
+        let (result, captured) = try await executeWorkspaceSearch(
+            argumentsJSON: "{\"query\":\"利率\",\"scope\":\"course\",\"scopeID\":\"course-example\"}",
+            callID: "w1",
+            question: "我笔记里写过利率吗",
+            contextRevision: "ws-default"
         )
-        let decoded = try JSONDecoder().decode(
-            StudyAgentHostToolResult.self,
-            from: Data(result.text.utf8)
-        )
+        let decoded = try JSONDecoder().decode(StudyAgentHostToolResult.self, from: Data(result.text.utf8))
         XCTAssertTrue(decoded.items.isEmpty)
         XCTAssertEqual(decoded.webPages.count, 0)
-        let captured = await recorder.request
         guard case let .workspaceSearch(query, scope, scopeID, cursor, _) = captured else {
             return XCTFail("expected workspaceSearch")
         }
@@ -2101,32 +1712,12 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testWorkspaceSearchToolUsesExplicitLibrary() async throws {
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let recorder = WorkspaceSearchRecorder()
-        _ = try await registry.execute(
-            NativeToolCallRequest(
-                name: "weibei_search_workspace",
-                argumentsJSON: "{\"query\":\"利率\",\"scope\":\"library\"}",
-                callID: "w2"
-            ),
-            context: NativeToolExecutionContext(
-                request: StudyAgentRequest(
-                    question: "我所有笔记里写过利率吗",
-                    materialTitle: "",
-                    materialText: "",
-                    noteTitle: "",
-                    noteText: "",
-                    contextRevision: "ws-cross"
-                ),
-                hostToolHandler: { request in
-                    await recorder.record(request)
-                    return StudyAgentHostToolResult(query: "利率", items: [])
-                }
-            ),
-            scope: .global
+        let (_, captured) = try await executeWorkspaceSearch(
+            argumentsJSON: "{\"query\":\"利率\",\"scope\":\"library\"}",
+            callID: "w2",
+            question: "我所有笔记里写过利率吗",
+            contextRevision: "ws-cross"
         )
-        let captured = await recorder.request
         guard case let .workspaceSearch(_, scope, scopeID, _, _) = captured else {
             return XCTFail("expected workspaceSearch")
         }
@@ -2145,73 +1736,63 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testSessionTitleGenerateUsesFirstTurnWithoutTools() async {
-        let capture = RequestCapture()
+        let adapter = ScriptedLLMAdapter(chunks: stopChunks("利率变化机制"))
         let title = await NativeSessionTitle.generate(
-            adapter: MockLLMAdapter(
-                chunks: [
-                    .textDelta(index: 0, text: "利率变化机制"),
-                    .finish(reason: .stop, replayState: nil),
-                ],
-                inspect: { capture.request = $0 }
-            ),
+            adapter: adapter,
             model: "mock",
             question: "请帮我解释利率为什么变化",
             answer: "利率是资金的价格。"
         )
         XCTAssertEqual(title, "利率变化机制")
-        XCTAssertNil(capture.request?.maxTokens)
-        XCTAssertTrue(capture.request?.tools.isEmpty == true)
-        XCTAssertEqual(capture.request?.messages.first?.content, NativeSessionTitle.systemPrompt)
-        XCTAssertTrue(capture.request?.messages.last?.content.contains("请帮我解释利率为什么变化") == true)
+        XCTAssertNil(adapter.lastRequest?.maxTokens)
+        XCTAssertTrue(adapter.lastRequest?.tools.isEmpty == true)
+        XCTAssertEqual(adapter.lastRequest?.messages.first?.content, NativeSessionTitle.systemPrompt)
+        XCTAssertTrue(adapter.lastRequest?.messages.last?.content.contains("请帮我解释利率为什么变化") == true)
     }
 
     func testNativeRuntimeRetriesSemanticTitleAfterFirstAttemptFails() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("native-title-\(UUID().uuidString)", isDirectory: true)
+        let root = tempURL("native-title")
         defer { try? FileManager.default.removeItem(at: root) }
         let box = TitleCapture()
-        let adapter = FirstTurnTitleAdapter()
+        let counters = LockedCounters()
+        let adapter = ScriptedLLMAdapter { request, _ in
+            let isTitle = request.messages.contains {
+                $0.role == .system && $0.content == NativeSessionTitle.systemPrompt
+            }
+            if isTitle {
+                let attempt = counters.increment("title")
+                if attempt == 1 {
+                    return .success([.finish(reason: .stop, replayState: nil)])
+                }
+                return .success(stopChunks("利率变化机制"))
+            }
+            let text = request.messages.contains { $0.role == .user && $0.content.contains("再举个例子") } ? "第二答" : "第一答"
+            return .success(stopChunks(text))
+        }
         let chatID = UUID().uuidString.lowercased()
         let runtime = NativeStudyAgentRuntime(
             model: "mock",
             adapter: adapter,
             ledgerRoot: root,
             systemPromptText: "you are webi",
-            sessionTitleHandler: { title in
-                box.add(title)
-            }
+            sessionTitleHandler: { box.add($0) }
         )
-        let first = try await runtime.respond(
-            to: StudyAgentRequest(
-                question: "请帮我解释利率为什么变化",
-                materialTitle: "",
-                materialText: "",
-                noteTitle: "",
-                noteText: "",
-                projectScope: StudyAgentProjectScope(kind: .global, chatID: chatID),
-                contextRevision: "r1"
-            )
-        )
+        let scope = StudyAgentProjectScope(kind: .global, chatID: chatID)
+        let first = try await runtime.respond(to: testRequest(question: "请帮我解释利率为什么变化", projectScope: scope, contextRevision: "r1"))
         XCTAssertEqual(first.text, "第一答")
-        let firstTitle = await box.wait(timeout: 0.2)
-        XCTAssertNil(firstTitle)
-        XCTAssertEqual(adapter.titleRequestCount, 1)
+        let firstTitleDeadline = Date().addingTimeInterval(1)
+        while counters.value("title") < 1 && Date() < firstTitleDeadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertNil(box.snapshot())
+        XCTAssertEqual(counters.value("title"), 1)
 
-        _ = try await runtime.respond(
-            to: StudyAgentRequest(
-                question: "再举个例子",
-                materialTitle: "",
-                materialText: "",
-                noteTitle: "",
-                noteText: "",
-                projectScope: StudyAgentProjectScope(kind: .global, chatID: chatID),
-                contextRevision: "r2"
-            )
-        )
+        _ = try await runtime.respond(to: testRequest(question: "再举个例子", projectScope: scope, contextRevision: "r2"))
         let title = await box.wait(timeout: 2)
         XCTAssertEqual(title, "利率变化机制")
         XCTAssertEqual(box.count, 1)
-        XCTAssertEqual(adapter.titleRequestCount, 2)
+        XCTAssertEqual(counters.value("title"), 2)
     }
 
     func testVisualAssetMagicRejectsMismatchedBytes() {
@@ -2226,46 +1807,24 @@ final class NativeAgentRuntimeTests: XCTestCase {
     }
 
     func testTurnLocationIsPersistedSeparatelyFromTheUserMessage() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-location-\(UUID().uuidString).jsonl")
+        let url = tempURL("native-location", ext: "jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
         let ledger = try NativeAgentLedger(fileURL: url)
-        let capture = RequestCapture()
-        _ = try await NativeAgentLoop().run(
-            request: StudyAgentRequest(
+        let adapter = ScriptedLLMAdapter(chunks: stopChunks("在讲单利。"))
+        _ = try await runLoop(
+            request: testRequest(
                 question: "这段什么意思",
                 materialTitle: "利率讲义",
-                materialText: "",
-                noteTitle: "",
-                noteText: "",
                 focus: StudyAgentFocus(
-                    chatID: "chat",
-                    courseID: nil,
-                    materialItemID: "material-rates",
-                    materialTitle: "利率讲义",
-                    pageIndex: 11,
-                    sectionTitle: "单利",
-                    sectionLocationID: nil,
-                    sectionOrdinal: nil,
-                    selectionText: nil,
-                    actionSource: "reader"
-                ),
-                contextRevision: "r1"
+                    chatID: "chat", courseID: nil, materialItemID: "material-rates", materialTitle: "利率讲义",
+                    pageIndex: 11, sectionTitle: "单利", sectionLocationID: nil, sectionOrdinal: nil,
+                    selectionText: nil, actionSource: "reader"
+                )
             ),
             ledger: ledger,
-            registry: NativeToolRegistry(),
-            adapter: MockLLMAdapter(
-                chunks: [
-                    .textDelta(index: 0, text: "在讲单利。"),
-                    .finish(reason: .stop, replayState: nil),
-                ],
-                inspect: { capture.request = $0 }
-            ),
-            model: "mock",
-            hostToolHandler: nil,
-            systemPrompt: "test",
-            progress: nil
+            adapter: adapter
         )
-        let outgoing = capture.request?.messages.last { $0.role == .user }?.content ?? ""
+        let outgoing = adapter.lastRequest?.messages.last { $0.role == .user }?.content ?? ""
         XCTAssertEqual(outgoing, "这段什么意思")
         XCTAssertEqual(NativeTurnLocation.displayPage(11), 12)
         let reference = await ledger.allEvents().first { $0.type == .turnContext }?.text ?? ""
@@ -2277,36 +1836,29 @@ final class NativeAgentRuntimeTests: XCTestCase {
 
     func testVisualAssetPutsPixelsOnToolResult() async throws {
         let png = Data([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3])
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("native-asset-\(UUID().uuidString).png")
+        let file = tempURL("native-asset", ext: "png")
         try png.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-visual-\(UUID().uuidString).jsonl")
+        let url = tempURL("native-visual", ext: "jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
         let ledger = try NativeAgentLedger(fileURL: url)
-        let registry = NativeToolRegistry()
-        await NativeBuiltinTools.registerAll(into: registry, skillRoot: nil)
-        let adapter = VisualAssetLoopAdapter()
-        _ = try await NativeAgentLoop().run(
-            request: StudyAgentRequest(
+        let registry = await makeBuiltinRegistry()
+        let adapter = ScriptedLLMAdapter(steps: [
+            toolChunks(id: "a1", name: "weibei_visual_asset", arguments: "{\"assetID\":\"asset-1\"}"),
+            stopChunks("图里没有可读文字。"),
+        ])
+        _ = try await runLoop(
+            request: testRequest(
                 question: "图里有什么",
                 materialTitle: "示意图",
-                materialText: "",
-                noteTitle: "",
-                noteText: "",
-                visualAssets: [
-                    StudyAgentVisualAsset(id: "asset-1", filePath: file.path, mediaType: "image/png"),
-                ],
-                contextRevision: "r1"
+                visualAssets: [StudyAgentVisualAsset(id: "asset-1", filePath: file.path, mediaType: "image/png")]
             ),
             ledger: ledger,
             registry: registry,
-            adapter: adapter,
-            model: "mock",
-            hostToolHandler: nil,
-            systemPrompt: "test",
-            progress: nil
+            adapter: adapter
         )
-        let toolMessage = adapter.followUp?.messages.first { $0.role == .tool }
+        let followUp = try XCTUnwrap(adapter.lastRequest)
+        let toolMessage = followUp.messages.first { $0.role == .tool }
         XCTAssertEqual(toolMessage?.images.count, 1)
         XCTAssertEqual(toolMessage?.images.first?.mediaType, "image/png")
         XCTAssertEqual(toolMessage?.images.first?.data.prefix(8), png.prefix(8))
@@ -2314,7 +1866,6 @@ final class NativeAgentRuntimeTests: XCTestCase {
         XCTAssertEqual(events.first { $0.type == .toolResult }?.imageMediaType, "image/png")
         XCTAssertFalse(events.first { $0.type == .toolResult }?.imageBase64?.isEmpty ?? true)
 
-        let followUp = adapter.followUp ?? NativeLLMRequest(model: "mock", messages: [])
         let anthropic = AnthropicMessagesProvider.payload(for: followUp)
         let anthropicMessages = anthropic["messages"] as? [[String: Any]] ?? []
         let toolResult = (anthropicMessages.last?["content"] as? [[String: Any]])?.first
@@ -2397,44 +1948,23 @@ final class NativeAgentRuntimeTests: XCTestCase {
             "https://api.groq.com/openai/v1/models"
         )
         XCTAssertEqual(
-            AgentModelListService.coerceModelIDs(
-                [["id": "models/gemini-2.5-flash"]],
-                stripPrefix: "models/"
-            ),
+            AgentModelListService.coerceModelIDs([["id": "models/gemini-2.5-flash"]], stripPrefix: "models/"),
             ["gemini-2.5-flash"]
         )
+        let strategies: [(AgentProviderID, ModelListStrategy)] = [
+            (.deepseek, .openAICompatible(base: "https://api.deepseek.com")),
+            (.githubCopilot, .githubCopilot),
+            (.radius, .openAICompatible(base: "https://radius.pi.dev")),
+            (.amazonBedrock, .openAICompatible(base: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1")),
+        ]
+        for (provider, expected) in strategies {
+            XCTAssertEqual(
+                NativeProviderRouting.modelListStrategy(provider: provider, baseURL: NativeProviderRouting.route(provider).baseURL),
+                expected
+            )
+        }
         XCTAssertEqual(
-            NativeProviderRouting.modelListStrategy(
-                provider: .deepseek,
-                baseURL: NativeProviderRouting.route(.deepseek).baseURL
-            ),
-            .openAICompatible(base: "https://api.deepseek.com")
-        )
-        XCTAssertEqual(
-            NativeProviderRouting.modelListStrategy(
-                provider: .githubCopilot,
-                baseURL: NativeProviderRouting.route(.githubCopilot).baseURL
-            ),
-            .githubCopilot
-        )
-        XCTAssertEqual(
-            NativeProviderRouting.modelListStrategy(
-                provider: .radius,
-                baseURL: NativeProviderRouting.route(.radius).baseURL
-            ),
-            .openAICompatible(base: "https://radius.pi.dev")
-        )
-        XCTAssertEqual(
-            NativeProviderRouting.modelListStrategy(
-                provider: .amazonBedrock,
-                baseURL: NativeProviderRouting.route(.amazonBedrock).baseURL
-            ),
-            .openAICompatible(base: "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1")
-        )
-        XCTAssertEqual(
-            AgentModelListService.publisherModelIDs(
-                [["name": "publishers/google/models/gemini-2.5-flash"]]
-            ),
+            AgentModelListService.publisherModelIDs([["name": "publishers/google/models/gemini-2.5-flash"]]),
             ["gemini-2.5-flash"]
         )
     }
@@ -2453,10 +1983,7 @@ final class NativeAgentRuntimeTests: XCTestCase {
 
         let viaEndpoints = NativeCopilotSession.resolved(
             githubToken: "gho_user",
-            exchangeJSON: [
-                "token": "tid=session",
-                "endpoints": ["api": "https://api.githubcopilot.com"],
-            ]
+            exchangeJSON: ["token": "tid=session", "endpoints": ["api": "https://api.githubcopilot.com"]]
         )
         XCTAssertEqual(viaEndpoints.baseURL.host, "api.githubcopilot.com")
 
@@ -2471,262 +1998,284 @@ final class NativeAgentRuntimeTests: XCTestCase {
         XCTAssertEqual(request.url?.host, "api.individual.githubcopilot.com")
         XCTAssertEqual(request.url?.lastPathComponent, "completions")
 
-        let vertexRoot = URL(
-            string: "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google"
-        )!
-        let vertex = GoogleGenerativeAIProvider(
-            apiKey: "vertex-key",
-            rootURL: vertexRoot
-        ).makeURLRequest(NativeLLMRequest(model: "gemini-2.5-flash", messages: []))
+        let vertexRoot = URL(string: "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google")!
+        let vertex = GoogleGenerativeAIProvider(apiKey: "vertex-key", rootURL: vertexRoot)
+            .makeURLRequest(NativeLLMRequest(model: "gemini-2.5-flash", messages: []))
         XCTAssertEqual(vertex.value(forHTTPHeaderField: "x-goog-api-key"), "vertex-key")
-        XCTAssertEqual(
-            vertex.url?.path.contains("/publishers/google/models/gemini-2.5-flash:streamGenerateContent"),
-            true
-        )
-    }
-}
-
-private struct MockLLMAdapter: NativeLLMAdapter {
-    var family: String { "mock" }
-    var chunks: [NativeStreamChunk]
-    var inspect: @Sendable (NativeLLMRequest) -> Void = { _ in }
-
-    func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        inspect(request)
-        return AsyncThrowingStream { continuation in
-            for chunk in chunks {
-                continuation.yield(chunk)
-            }
-            continuation.finish()
-        }
-    }
-}
-
-private final class CompactionLoopAdapter: NativeLLMAdapter, @unchecked Sendable {
-    let family = "mock"
-    let contextWindow: Int? = 40_000
-    private let lock = NSLock()
-    private var requests: [NativeLLMRequest] = []
-    private var normalRequests = 0
-    private var overflows = 0
-
-    var normalRequestCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return normalRequests
+        XCTAssertEqual(vertex.url?.path.contains("/publishers/google/models/gemini-2.5-flash:streamGenerateContent"), true)
     }
 
-    var overflowCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return overflows
+    // MARK: - Shared Fixture Helpers
+
+    private func tempURL(_ prefix: String, ext: String? = nil) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)\(ext.map { ".\($0)" } ?? "")")
     }
 
-    func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        lock.lock()
-        requests.append(request)
-        let isSummary = request.messages.first?.content == NativeContextCompaction.summarySystemPrompt
-        if !isSummary {
-            normalRequests += 1
-        }
-        let normalRequest = normalRequests
-        let shouldOverflow = !isSummary && normalRequest == 1
-        let endsWithoutFinish = !isSummary && normalRequest == 3
-        if shouldOverflow {
-            overflows += 1
-        }
-        lock.unlock()
-        let text = isSummary
-            ? "保留用户纠正、材料位置和未完成问题。"
-            : (endsWithoutFinish ? "未完成" : "压缩后继续回答")
-        return AsyncThrowingStream { continuation in
-            if shouldOverflow {
-                continuation.finish(throwing: NativeLLMFailure(
-                    code: "context_length_exceeded",
-                    status: 400,
-                    message: "maximum context length exceeded"
-                ))
-                return
-            }
-            if !isSummary {
-                continuation.yield(.usage(NativeTokenUsage(
-                    inputTokens: 4_000,
-                    outputTokens: 1_000,
-                    totalTokens: endsWithoutFinish ? 39_000 : 5_000
-                )))
-            }
-            continuation.yield(.textDelta(index: 0, text: text))
-            if !endsWithoutFinish {
-                continuation.yield(.finish(reason: .stop, replayState: nil))
-            }
-            continuation.finish()
-        }
+    private func withTempDir(_ prefix: String, _ body: (URL) async throws -> Void) async throws {
+        let root = tempURL(prefix)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await body(root)
     }
 
-    func snapshot() -> [NativeLLMRequest] {
-        lock.lock()
-        defer { lock.unlock() }
-        return requests
+    private func withTempLedger(_ prefix: String, _ body: (URL, NativeAgentLedger) async throws -> Void) async throws {
+        let url = tempURL(prefix, ext: "jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await body(url, NativeAgentLedger(fileURL: url))
     }
-}
 
-private final class VisualAssetLoopAdapter: NativeLLMAdapter, @unchecked Sendable {
-    var family: String { "mock" }
-    private let lock = NSLock()
-    private(set) var followUp: NativeLLMRequest?
-
-    func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        let hasTool = request.messages.contains { $0.role == .tool }
-        if hasTool {
-            lock.lock()
-            followUp = request
-            lock.unlock()
-        }
-        return AsyncThrowingStream { continuation in
-            if hasTool {
-                continuation.yield(.textDelta(index: 0, text: "图里没有可读文字。"))
-                continuation.yield(.finish(reason: .stop, replayState: nil))
-            } else {
-                continuation.yield(.toolCallDelta(
-                    index: 0,
-                    id: "a1",
-                    name: "weibei_visual_asset",
-                    argumentsDelta: "{\"assetID\":\"asset-1\"}"
-                ))
-                continuation.yield(.finish(reason: .toolCalls, replayState: nil))
-            }
-            continuation.finish()
-        }
+    private func writeDamagedLedger(under ledgerRoot: URL, chatID: String) throws -> (URL, Data) {
+        let file = ledgerRoot.appendingPathComponent("\(chatID)/ledger.jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let damaged = Data("unreadable history".utf8)
+        try damaged.write(to: file)
+        return (file, damaged)
     }
-}
 
-private struct ToolRecoveryMockLLMAdapter: NativeLLMAdapter {
-    var family: String { "mock" }
-    let toolChunks: [NativeStreamChunk]
-    let expectedToolResults: Int
-
-    func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        let toolResultCount = request.messages.filter { $0.role == .tool }.count
-        return AsyncThrowingStream { continuation in
-            if toolResultCount == 0 {
-                toolChunks.forEach { continuation.yield($0) }
-                continuation.yield(.finish(reason: .toolCalls, replayState: nil))
-            } else if toolResultCount == expectedToolResults {
-                continuation.yield(.textDelta(index: 0, text: "完成"))
-                continuation.yield(.finish(reason: .stop, replayState: nil))
-            } else {
-                continuation.finish(throwing: NativeLLMFailure(code: "test_failure", message: "工具调用与结果未配平"))
-                return
-            }
-            continuation.finish()
-        }
+    private func makeBuiltinRegistry(skillRoot: URL? = nil) async -> NativeToolRegistry {
+        let registry = NativeToolRegistry()
+        await NativeBuiltinTools.registerAll(into: registry, skillRoot: skillRoot)
+        return registry
     }
-}
 
-private struct LongToolRunMockLLMAdapter: NativeLLMAdapter {
-    var family: String { "mock" }
-    let toolStepCount: Int
-
-    func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        let completedToolSteps = request.messages.filter { $0.role == .tool }.count
-        let chunks: [NativeStreamChunk] = if completedToolSteps < toolStepCount {
-            [
-                .toolCallDelta(
-                    index: 0,
-                    id: "t\(completedToolSteps + 1)",
-                    name: "weibei_search_workspace",
-                    argumentsDelta: "{\"query\":\"利率\"}"
-                ),
-                .finish(reason: .toolCalls, replayState: nil),
-            ]
+    private func executeTool(
+        _ name: String,
+        arguments: String = "{}",
+        callID: String,
+        context: NativeToolExecutionContext,
+        registry: NativeToolRegistry? = nil
+    ) async throws -> NativeToolExecutionResult {
+        let activeRegistry: NativeToolRegistry
+        if let registry {
+            activeRegistry = registry
         } else {
-            [
-                .textDelta(index: 0, text: "完成"),
-                .finish(reason: .stop, replayState: nil),
-            ]
+            activeRegistry = await makeBuiltinRegistry()
         }
-        return AsyncThrowingStream { continuation in
-            chunks.forEach { continuation.yield($0) }
-            continuation.finish()
+        return try await activeRegistry.execute(
+            NativeToolCallRequest(name: name, argumentsJSON: arguments, callID: callID),
+            context: context,
+            scope: .global
+        )
+    }
+
+    private func makeMemory(
+        _ id: UUID,
+        kind: LearningMemoryKind,
+        text: String,
+        evidence: String = "用户自述",
+        timestamp: TimeInterval = 1
+    ) -> LearningMemoryEntry {
+        let date = Date(timeIntervalSince1970: timestamp)
+        return LearningMemoryEntry(id: id, kind: kind, text: text, evidence: evidence, origin: .userStatement, createdAt: date, updatedAt: date)
+    }
+
+    @discardableResult
+    private func appendEvent(
+        to ledger: NativeAgentLedger,
+        type: NativeSessionEventType,
+        turn: Int? = nil,
+        step: Int? = nil,
+        text: String? = nil,
+        toolCallID: String? = nil,
+        toolName: String? = nil,
+        argumentsJSON: String? = nil,
+        summary: String? = nil,
+        firstKeptSeq: Int? = nil,
+        usage: NativeTokenUsage? = nil
+    ) async throws -> NativeSessionEvent {
+        try await ledger.append {
+            NativeSessionEvent(
+                type: type, seq: $0, timeMS: $1, turn: turn, step: step, text: text,
+                toolCallID: toolCallID, toolName: toolName, argumentsJSON: argumentsJSON,
+                usage: usage, summary: summary, firstKeptSeq: firstKeptSeq
+            )
         }
+    }
+
+    @discardableResult
+    private func appendCompletedTurn(
+        to ledger: NativeAgentLedger,
+        turn: Int,
+        user: String,
+        assistant: String,
+        step: Int? = nil,
+        usage: NativeTokenUsage? = nil
+    ) async throws -> NativeSessionEvent {
+        let start = try await appendEvent(to: ledger, type: .turnStart, turn: turn)
+        try await appendEvent(to: ledger, type: .userMessage, turn: turn, text: user)
+        try await appendEvent(to: ledger, type: .assistantMessage, turn: turn, step: step, text: assistant, usage: usage)
+        if let step { try await appendEvent(to: ledger, type: .stepEnd, turn: turn, step: step) }
+        try await ledger.closeTurn(turn: turn, reason: .completed)
+        return start
+    }
+
+    @discardableResult
+    private func runLoop(
+        loop: NativeAgentLoop = NativeAgentLoop(),
+        request: StudyAgentRequest,
+        ledger: NativeAgentLedger,
+        registry: NativeToolRegistry = NativeToolRegistry(),
+        adapter: NativeLLMAdapter,
+        hostToolHandler: StudyAgentHostToolHandler? = nil,
+        systemPrompt: String = "test",
+        environment: NativeSessionEnvironment = NativeSessionEnvironment(),
+        liveStores: NativeLiveStores = .empty,
+        progress: StudyAgentProgressHandler? = nil
+    ) async throws -> NativeLoopResult {
+        try await loop.run(
+            request: request, ledger: ledger, registry: registry, adapter: adapter,
+            model: "mock", hostToolHandler: hostToolHandler, systemPrompt: systemPrompt,
+            environment: environment, liveStores: liveStores, progress: progress
+        )
+    }
+
+    private func makeToolRecoveryAdapter(toolChunks: [NativeStreamChunk], expectedToolResults: Int) -> ScriptedLLMAdapter {
+        ScriptedLLMAdapter { request, _ in
+            let count = request.messages.filter { $0.role == .tool }.count
+            if count == 0 { return .success(toolChunks + [.finish(reason: .toolCalls, replayState: nil)]) }
+            if count == expectedToolResults { return .success(stopChunks()) }
+            return .failure(NativeLLMFailure(code: "test_failure", message: "工具调用与结果未配平"))
+        }
+    }
+
+    private func executeWorkspaceSearch(
+        argumentsJSON: String,
+        callID: String,
+        question: String,
+        contextRevision: String
+    ) async throws -> (NativeToolExecutionResult, StudyAgentHostToolRequest?) {
+        let recorder = ValueRecorder<StudyAgentHostToolRequest>()
+        let result = try await executeTool(
+            "weibei_search_workspace",
+            arguments: argumentsJSON,
+            callID: callID,
+            context: NativeToolExecutionContext(
+                request: testRequest(question: question, contextRevision: contextRevision),
+                hostToolHandler: { request in
+                    await recorder.set(request)
+                    return StudyAgentHostToolResult(query: "利率", items: [])
+                }
+            )
+        )
+        return (result, await recorder.latest)
     }
 }
 
-private final class SearchedWebURLAdapter: NativeLLMAdapter, @unchecked Sendable {
-    let family = "responses-mock"
+private func testRequest(
+    question: String = "测试工具恢复",
+    materialTitle: String = "",
+    selectionTitle: String? = nil,
+    selectionText: String? = nil,
+    selectionSources: [AgentReplySource] = [],
+    projectScope: StudyAgentProjectScope = .empty,
+    focus: StudyAgentFocus? = nil,
+    visualAssets: [StudyAgentVisualAsset] = [],
+    contextRevision: String = "r1"
+) -> StudyAgentRequest {
+    StudyAgentRequest(
+        question: question, materialTitle: materialTitle, materialText: "", noteTitle: "", noteText: "",
+        selectionTitle: selectionTitle, selectionText: selectionText, selectionSources: selectionSources,
+        projectScope: projectScope, focus: focus, visualAssets: visualAssets, contextRevision: contextRevision
+    )
+}
+
+private func stopChunks(_ text: String = "完成") -> [NativeStreamChunk] {
+    [.textDelta(index: 0, text: text), .finish(reason: .stop, replayState: nil)]
+}
+
+private func toolChunks(
+    id: String,
+    name: String,
+    arguments: String = "{}",
+    prefix: [NativeStreamChunk] = []
+) -> [NativeStreamChunk] {
+    prefix + [.toolCallDelta(index: 0, id: id, name: name, argumentsDelta: arguments), .finish(reason: .toolCalls, replayState: nil)]
+}
+
+private final class ScriptedLLMAdapter: NativeLLMAdapter, @unchecked Sendable {
+    let family: String
+    let contextWindow: Int?
     private let lock = NSLock()
-    private var step = 0
+    private var recordedRequests: [NativeLLMRequest] = []
+    private let responder: @Sendable (NativeLLMRequest, Int) -> Result<[NativeStreamChunk], Error>
+
+    var requests: [NativeLLMRequest] { lock.withLock { recordedRequests } }
+    var firstRequest: NativeLLMRequest? { requests.first }
+    var lastRequest: NativeLLMRequest? { requests.last }
+
+    init(
+        family: String = "mock",
+        contextWindow: Int? = nil,
+        responder: @escaping @Sendable (NativeLLMRequest, Int) -> Result<[NativeStreamChunk], Error>
+    ) {
+        self.family = family
+        self.contextWindow = contextWindow
+        self.responder = responder
+    }
+
+    convenience init(
+        family: String = "mock",
+        contextWindow: Int? = nil,
+        chunks: [NativeStreamChunk],
+        inspect: @escaping @Sendable (NativeLLMRequest) -> Void = { _ in }
+    ) {
+        self.init(family: family, contextWindow: contextWindow) { request, _ in
+            inspect(request)
+            return .success(chunks)
+        }
+    }
+
+    convenience init(family: String = "mock", contextWindow: Int? = nil, steps: [[NativeStreamChunk]]) {
+        self.init(family: family, contextWindow: contextWindow) { _, call in
+            .success(steps[min(call - 1, steps.count - 1)])
+        }
+    }
 
     func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        lock.lock()
-        step += 1
-        let currentStep = step
-        lock.unlock()
-        let url = "https://example.com/fresh"
-        let call = NativeStreamChunk.toolCallDelta(
-            index: 0,
-            id: "open-\(currentStep)",
-            name: "weibei_web_open",
-            argumentsDelta: #"{"url":"https://example.com/fresh"}"#
-        )
-        let chunks: [NativeStreamChunk] = currentStep == 1
-            ? [.webSearchSource(url: url), call, .finish(reason: .toolCalls, replayState: nil)]
-            : currentStep == 2
-                ? [call, .finish(reason: .toolCalls, replayState: nil)]
-                : [.textDelta(index: 0, text: "完成"), .finish(reason: .stop, replayState: nil)]
+        let callNumber = lock.withLock { () -> Int in
+            recordedRequests.append(request)
+            return recordedRequests.count
+        }
+        let outcome = responder(request, callNumber)
         return AsyncThrowingStream { continuation in
-            chunks.forEach { continuation.yield($0) }
-            continuation.finish()
+            switch outcome {
+            case let .success(chunks):
+                chunks.forEach { continuation.yield($0) }
+                continuation.finish()
+            case let .failure(error):
+                continuation.finish(throwing: error)
+            }
         }
     }
 }
 
-private final class LinkedWebURLAdapter: NativeLLMAdapter, @unchecked Sendable {
-    let family = "responses-mock"
+private final class LockedCounters: @unchecked Sendable {
     private let lock = NSLock()
-    private var step = 0
+    private var counts: [String: Int] = [:]
 
-    func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        lock.lock()
-        step += 1
-        let currentStep = step
-        lock.unlock()
-        let url = currentStep == 1
-            ? "https://example.com/source"
-            : currentStep == 2
-                ? "https://example.com/fake-script"
-                : "https://example.com/evidence?from=page"
-        let call = NativeStreamChunk.toolCallDelta(
-            index: 0,
-            id: "linked-open-\(currentStep)",
-            name: "weibei_web_open",
-            argumentsDelta: #"{"url":"\#(url)"}"#
-        )
-        let chunks: [NativeStreamChunk] = currentStep == 1
-            ? [.webSearchSource(url: url), call, .finish(reason: .toolCalls, replayState: nil)]
-            : currentStep <= 3
-                ? [call, .finish(reason: .toolCalls, replayState: nil)]
-                : [.textDelta(index: 0, text: "完成"), .finish(reason: .stop, replayState: nil)]
-        return AsyncThrowingStream { continuation in
-            chunks.forEach { continuation.yield($0) }
-            continuation.finish()
+    func increment(_ key: String) -> Int {
+        lock.withLock {
+            let next = (counts[key] ?? 0) + 1
+            counts[key] = next
+            return next
         }
     }
-}
 
-private actor WebOpenRecorder {
-    private(set) var urls: [String] = []
-
-    func record(_ url: String) {
-        urls.append(url)
+    func value(_ key: String) -> Int {
+        lock.withLock { counts[key] ?? 0 }
     }
 }
 
-private actor WorkspaceSearchRecorder {
-    private(set) var request: StudyAgentHostToolRequest?
+private actor ValueRecorder<Value: Sendable> {
+    private(set) var all: [Value] = []
+    private(set) var latest: Value?
 
-    func record(_ request: StudyAgentHostToolRequest) {
-        self.request = request
+    func append(_ value: Value) {
+        all.append(value)
+        latest = value
+    }
+
+    func set(_ value: Value) {
+        latest = value
     }
 }
 
@@ -2736,30 +2285,8 @@ private actor StateUpdateCapture {
     private(set) var relationProposal: StudyAgentRelationProposal?
 
     func record(_ proposal: StudyAgentRelationProposal) { relationProposal = proposal }
-
-    func record(_ update: StudyAgentLearningUpdate) {
-        learningUpdate = update
-    }
-
-    func record(_ update: StudyAgentCourseProfileUpdate) {
-        profileUpdate = update
-    }
-}
-
-private func testRequest() -> StudyAgentRequest {
-    StudyAgentRequest(
-        question: "测试工具恢复",
-        materialTitle: "",
-        materialText: "",
-        noteTitle: "",
-        noteText: "",
-        contextRevision: "r1"
-    )
-}
-
-private final class RequestCapture: @unchecked Sendable {
-    var request: NativeLLMRequest?
-    var requests: [NativeLLMRequest] = []
+    func record(_ update: StudyAgentLearningUpdate) { learningUpdate = update }
+    func record(_ update: StudyAgentCourseProfileUpdate) { profileUpdate = update }
 }
 
 private actor ProfileAliasStore {
@@ -2792,131 +2319,39 @@ private actor ProfileAliasStore {
     }
 }
 
-private final class ProfileAliasSequenceAdapter: NativeLLMAdapter, @unchecked Sendable {
-    let family = "mock"
-    private let capture: RequestCapture
-    private let mutates: Bool
-    private let lock = NSLock()
-    private var step = 0
-
-    init(capture: RequestCapture, mutates: Bool) {
-        self.capture = capture
-        self.mutates = mutates
-    }
-
-    func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        lock.lock()
-        step += 1
-        let current = step
-        capture.requests.append(request)
-        lock.unlock()
-        let chunks: [NativeStreamChunk]
-        if !mutates {
-            chunks = current == 1
-                ? Self.call(id: "restored-read", name: "weibei_read_learning_memory", arguments: "{}")
-                : [.textDelta(index: 0, text: "恢复完成"), .finish(reason: .stop, replayState: nil)]
-        } else {
-            switch current {
-            case 1:
-                chunks = Self.call(
-                    id: "create-b",
-                    name: "weibei_course_profile_update",
-                    arguments: #"{"checkpoint":"userRequested","entries":[{"kind":"concept","text":"用户自述：B"}]}"#
-                )
-            case 2:
-                chunks = Self.call(id: "read-b", name: "weibei_read_learning_memory", arguments: "{}")
-            case 3:
-                chunks = Self.call(
-                    id: "delete-b",
-                    name: "weibei_course_profile_update",
-                    arguments: #"{"checkpoint":"userRequested","removedEntryIDs":["e1"]}"#
-                )
-            case 4:
-                chunks = Self.call(
-                    id: "create-c",
-                    name: "weibei_course_profile_update",
-                    arguments: #"{"checkpoint":"userRequested","entries":[{"kind":"concept","text":"用户自述：C"}]}"#
-                )
-            case 5:
-                chunks = Self.call(id: "read-c", name: "weibei_read_learning_memory", arguments: "{}")
-            default:
-                chunks = [.textDelta(index: 0, text: "完成"), .finish(reason: .stop, replayState: nil)]
-            }
-        }
-        return MockLLMAdapter(chunks: chunks).stream(request)
-    }
-
-    private static func call(id: String, name: String, arguments: String) -> [NativeStreamChunk] {
-        [
-            .toolCallDelta(index: 0, id: id, name: name, argumentsDelta: arguments),
-            .finish(reason: .toolCalls, replayState: nil),
-        ]
-    }
-}
-
 private final class TitleCapture: @unchecked Sendable {
     private let lock = NSLock()
     private var titles: [String] = []
 
-    var count: Int {
-        lock.lock(); defer { lock.unlock() }
-        return titles.count
-    }
-
-    func add(_ title: String) {
-        lock.lock()
-        titles.append(title)
-        lock.unlock()
-    }
-
-    func snapshot() -> String? {
-        lock.lock(); defer { lock.unlock() }
-        return titles.last
-    }
+    var count: Int { lock.withLock { titles.count } }
+    func add(_ title: String) { lock.withLock { titles.append(title) } }
+    func snapshot() -> String? { lock.withLock { titles.last } }
 
     func wait(timeout: TimeInterval) async -> String? {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let last = snapshot() { return last }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            try? await Task.sleep(for: .milliseconds(5))
         }
         return nil
     }
 }
 
-private final class FirstTurnTitleAdapter: NativeLLMAdapter, @unchecked Sendable {
-    let family = "mock"
-    private let lock = NSLock()
-    private(set) var titleRequestCount = 0
+private final class MockRevokeURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
-    func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        let isTitle = request.messages.contains {
-            $0.role == .system && $0.content == NativeSessionTitle.systemPrompt
-        }
-        if isTitle {
-            lock.lock()
-            titleRequestCount += 1
-            let attempt = titleRequestCount
-            lock.unlock()
-            if attempt == 1 {
-                return AsyncThrowingStream { continuation in
-                    continuation.yield(.finish(reason: .stop, replayState: nil))
-                    continuation.finish()
-                }
-            }
-        }
-        let text: String
-        if isTitle {
-            text = "利率变化机制"
-        } else if request.messages.contains(where: { $0.role == .user && $0.content.contains("再举个例子") }) {
-            text = "第二答"
-        } else {
-            text = "第一答"
-        }
-        return AsyncThrowingStream { continuation in
-            continuation.yield(.textDelta(index: 0, text: text))
-            continuation.yield(.finish(reason: .stop, replayState: nil))
-            continuation.finish()
-        }
+    override func startLoading() {
+        let response = HTTPURLResponse(
+            url: request.url ?? URL(string: "https://auth.openai.com/oauth/revoke")!,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: nil
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data())
+        client?.urlProtocolDidFinishLoading(self)
     }
+
+    override func stopLoading() {}
 }

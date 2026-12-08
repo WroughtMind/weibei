@@ -20,11 +20,7 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("WeiBeiEditorCommand-\(UUID().uuidString)")
             return (
-                WorkspaceStore(
-                    workspaceDirectory: root,
-                    startsAtBlankEntries: true,
-                    startsCourseFileMaintenance: false
-                ),
+                WorkspaceStore(workspaceDirectory: root, startsAtBlankEntries: true, startsCourseFileMaintenance: false),
                 root
             )
         }
@@ -33,21 +29,15 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
     override func tearDownWithError() throws {
         let root = storeFixture?.root
         storeFixture = nil
-        if let root {
-            try? FileManager.default.removeItem(at: root)
-        }
+        if let root { try? FileManager.default.removeItem(at: root) }
         try super.tearDownWithError()
     }
 
     @MainActor
     func testOpeningNoteBeforeWindowAttachmentKeepsItsFocusRequest() {
         let editor = RichMarkdownEditorView(
-            markdown: "正文",
-            command: .constant(nil),
-            isFocused: true,
-            focusRequest: 1,
-            onSelectionChange: { _, _ in },
-            onAskAgentWithSelection: { _, _ in }
+            markdown: "正文", command: .constant(nil), isFocused: true, focusRequest: 1,
+            onSelectionChange: { _, _ in }, onAskAgentWithSelection: { _, _ in }
         )
         let coordinator = editor.makeCoordinator()
         let webView = MarkdownWebView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
@@ -67,24 +57,15 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
 
     @MainActor
     func testStaleReaderLocationCompletionCannotConsumeAnotherDocumentRequest() async throws {
-        let loaded = expectation(description: "reader bridge loaded")
-        let navigationProbe = FinalizedMarkdownNavigationProbe { loaded.fulfill() }
-        let webView = WKWebView(frame: .zero)
-        webView.navigationDelegate = navigationProbe
-        webView.loadHTMLString("""
+        let (webView, probe) = await loadTestWebView(html: """
         <!doctype html><body></body><script>
         window.WeiBeiEditor = { scrollToHeading() { return true; } };
         </script>
-        """, baseURL: nil)
-        await fulfillment(of: [loaded], timeout: 3)
-
+        """)
         var appliedRequestIDs: [UUID] = []
         let editor = RichMarkdownEditorView(
-            documentID: "first-document",
-            markdown: "# First",
-            command: .constant(nil),
-            onSelectionChange: { _, _ in },
-            onAskAgentWithSelection: { _, _ in },
+            documentID: "first-document", markdown: "# First", command: .constant(nil),
+            onSelectionChange: { _, _ in }, onAskAgentWithSelection: { _, _ in },
             onReaderLocationApplied: { appliedRequestIDs.append($0) }
         )
         let coordinator = editor.makeCoordinator()
@@ -107,43 +88,20 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
         _ = try await webView.evaluateJavaScript("true")
         await Task.yield()
         XCTAssertEqual(appliedRequestIDs, [currentRequestID])
-        withExtendedLifetime(navigationProbe) {}
+        withExtendedLifetime(probe) {}
     }
 
     @MainActor
     func testFinalizedStreamingHeightNeverShrinksTheLiveAnswer() {
-        XCTAssertEqual(
-            MarkdownPreviewView.resolvedContentHeight(
-                current: 4_601,
-                proposed: 4_600,
-                preservesCurrentFloor: true
-            ),
-            4_601
-        )
-        XCTAssertEqual(
-            MarkdownPreviewView.resolvedContentHeight(
-                current: 4_601,
-                proposed: 4_610,
-                preservesCurrentFloor: true
-            ),
-            4_610
-        )
-        XCTAssertEqual(
-            MarkdownPreviewView.resolvedContentHeight(
-                current: 4_601,
-                proposed: 4_600,
-                preservesCurrentFloor: false
-            ),
-            4_600
-        )
+        XCTAssertEqual(MarkdownPreviewView.resolvedContentHeight(current: 4_601, proposed: 4_600, preservesCurrentFloor: true), 4_601)
+        XCTAssertEqual(MarkdownPreviewView.resolvedContentHeight(current: 4_601, proposed: 4_610, preservesCurrentFloor: true), 4_610)
+        XCTAssertEqual(MarkdownPreviewView.resolvedContentHeight(current: 4_601, proposed: 4_600, preservesCurrentFloor: false), 4_600)
     }
 
     @MainActor
     func testContentCommandsBeyondOldLimitAwaitAcknowledgement() async throws {
         let allApplied = expectation(description: "all content commands applied")
-        let fixture = await makeCommandBridge { name in
-            if name == "allApplied" { allApplied.fulfill() }
-        }
+        let fixture = await makeCommandBridge { if $0 == "allApplied" { allApplied.fulfill() } }
 
         for index in 0..<18 {
             fixture.enqueue(NoteEditorCommand(kind: .insertMarkdown, markdown: "内容\(index)"))
@@ -158,13 +116,7 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
     func testDestroyedCoordinatorReturnsContentToExistingRetryQueue() async throws {
         let store = try XCTUnwrap(storeFixture?.store)
         store.importedItems = [StudyItem(
-            id: "note-a",
-            title: "A",
-            subtitle: "A",
-            kind: .text,
-            urlPath: nil,
-            isSample: false,
-            isNotebookNote: true
+            id: "note-a", title: "A", subtitle: "A", kind: .text, urlPath: nil, isSample: false, isNotebookNote: true
         )]
         store.activeNotebookItemID = "note-a"
         store.noteEditingSession.replaceDocument(with: "note-a")
@@ -174,10 +126,7 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
             rejected.fulfill()
         }, onProbe: { _ in })
 
-        let command = NoteEditorCommand(
-            kind: .replaceSelection,
-            markdown: "销毁后保留"
-        )
+        let command = NoteEditorCommand(kind: .replaceSelection, markdown: "销毁后保留")
         fixture.enqueue(command)
         fixture.start()
         fixture.destroy()
@@ -189,30 +138,13 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
     }
 
     @MainActor
-    private func makeCommandBridge(
-        onRejected: @escaping (String, NoteEditorCommand) -> Void = { _, _ in },
-        onProbe: @escaping (String) -> Void
-    ) async -> EditorCommandBridgeFixture {
-        let loaded = expectation(description: "command bridge loaded")
-        let fixture = EditorCommandBridgeFixture(
-            onLoaded: { loaded.fulfill() },
-            onRejected: onRejected,
-            onProbe: onProbe
-        )
-        await fulfillment(of: [loaded], timeout: 3)
-        return fixture
-    }
-
-    @MainActor
     func testExecutedCommandDoesNotClearNewerCommand() async {
         var command: NoteEditorCommand? = NoteEditorCommand(kind: .selectionCommand, markdown: "bold")
         let editor = RichMarkdownEditorView(
-            documentID: "note-a",
-            markdown: "alpha",
+            documentID: "note-a", markdown: "alpha",
             command: Binding(get: { command }, set: { command = $0 }),
             editingSession: NoteEditingSession(documentID: "note-a"),
-            onSelectionChange: { _, _ in },
-            onAskAgentWithSelection: { _, _ in }
+            onSelectionChange: { _, _ in }, onAskAgentWithSelection: { _, _ in }
         )
         let coordinator = editor.makeCoordinator()
         coordinator.isReady = true
@@ -229,14 +161,8 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
 
     @MainActor
     func testV2SnapshotUsesSingleDispatchEntry() async throws {
-        let loaded = expectation(description: "test WebView loaded")
-        let navigationProbe = FinalizedMarkdownNavigationProbe { loaded.fulfill() }
-        let webView = WKWebView(frame: .zero)
-        webView.navigationDelegate = navigationProbe
-        webView.loadHTMLString("""
-        <!doctype html>
-        <body></body>
-        <script>
+        let (webView, probe) = await loadTestWebView(html: """
+        <!doctype html><body></body><script>
           window.WeiBeiEditor = {
             dispatchCommand(command) {
               document.body.dataset.command = JSON.stringify(command);
@@ -244,17 +170,11 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
             }
           };
         </script>
-        """, baseURL: nil)
-        await fulfillment(of: [loaded], timeout: 3)
-
+        """)
         let session = NoteEditingSession(documentID: "note-a", initialRevision: 7)
         let editor = RichMarkdownEditorView(
-            documentID: "note-a",
-            markdown: "# Note",
-            command: .constant(nil),
-            editingSession: session,
-            onSelectionChange: { _, _ in },
-            onAskAgentWithSelection: { _, _ in }
+            documentID: "note-a", markdown: "# Note", command: .constant(nil),
+            editingSession: session, onSelectionChange: { _, _ in }, onAskAgentWithSelection: { _, _ in }
         )
         let coordinator = editor.makeCoordinator()
         coordinator.webView = webView
@@ -262,11 +182,9 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
 
         XCTAssertTrue(session.requestSnapshot())
         _ = try await webView.evaluateJavaScript("true")
-        let rawValue = try await webView.evaluateJavaScript("document.body.dataset.command")
-        let raw = try XCTUnwrap(rawValue as? String)
-        let command = try XCTUnwrap(
-            try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
-        )
+        let commandText = try await webView.evaluateJavaScript("document.body.dataset.command") as? String
+        let raw = try XCTUnwrap(commandText)
+        let command = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
         XCTAssertEqual(command["protocolVersion"] as? Int, 2)
         XCTAssertEqual(command["type"] as? String, "requestSnapshot")
         XCTAssertEqual(command["documentID"] as? String, "note-a")
@@ -275,20 +193,16 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
         XCTAssertNotNil(command["requestID"] as? String)
 
         coordinator.unbindEditingSession()
-        withExtendedLifetime(navigationProbe) {}
+        withExtendedLifetime(probe) {}
     }
 
     @MainActor
     func testFinalizedMarkdownBridgeWithoutAnimationFrames() async throws {
-        let loaded = expectation(description: "test WebView loaded")
         let finalized = expectation(description: "finalized Markdown became ready")
         var finalizedHeight: CGFloat?
         let preview = RichMarkdownEditorView(
-            documentID: "finalized-render-check",
-            markdown: "",
-            command: .constant(nil),
-            onSelectionChange: { _, _ in },
-            onAskAgentWithSelection: { _, _ in },
+            documentID: "finalized-render-check", markdown: "", command: .constant(nil),
+            onSelectionChange: { _, _ in }, onAskAgentWithSelection: { _, _ in },
             onFinalizedRenderReady: { height in
                 finalizedHeight = height
                 finalized.fulfill()
@@ -297,15 +211,8 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
         let coordinator = preview.makeCoordinator()
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(coordinator, name: "finalizedStreaming")
-        let navigationProbe = FinalizedMarkdownNavigationProbe {
-            loaded.fulfill()
-        }
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = navigationProbe
-        webView.loadHTMLString("""
-        <!doctype html>
-        <body></body>
-        <script>
+        let (webView, probe) = await loadTestWebView(configuration: configuration, html: """
+        <!doctype html><body></body><script>
           window.requestAnimationFrame = () => 1;
           window.WeiBeiCompactPreviewHeight = 137;
           window.WeiBeiEditor = {
@@ -319,100 +226,81 @@ final class RichMarkdownEditorBridgeTests: XCTestCase {
             }
           };
         </script>
-        """, baseURL: nil)
-        await fulfillment(of: [loaded], timeout: 3)
+        """)
+        defer { configuration.userContentController.removeScriptMessageHandler(forName: "finalizedStreaming") }
 
         coordinator.webView = webView
         let mermaid = "```mermaid\ngraph TD\nA --> B\n```"
         coordinator.finishStreamingMarkdown(mermaid)
-
         await fulfillment(of: [finalized], timeout: 3)
         XCTAssertEqual(finalizedHeight, 137)
-
-        let finalizedMarkdown = try await webView.evaluateJavaScript(
-            "document.body.dataset.finalizedMarkdown"
-        ) as? String
+        let finalizedMarkdown = try await webView.evaluateJavaScript("document.body.dataset.finalizedMarkdown") as? String
         XCTAssertEqual(finalizedMarkdown, mermaid)
 
-        _ = try await webView.evaluateJavaScript("""
-        (() => {
-          window.WeiBeiEditor.finishStreamingMarkdown = () => false;
-          return true;
-        })()
-        """)
-
+        _ = try await webView.evaluateJavaScript("(() => { window.WeiBeiEditor.finishStreamingMarkdown = () => false; return true; })()")
         let renderFailed = expectation(description: "failed finalizer rejected")
         var didUnexpectedlyBecomeReady = false
-        coordinator.onFinalizedRenderReady = { _ in
-            didUnexpectedlyBecomeReady = true
-        }
-        coordinator.onRenderFailure = {
-            renderFailed.fulfill()
-        }
+        coordinator.onFinalizedRenderReady = { _ in didUnexpectedlyBecomeReady = true }
+        coordinator.onRenderFailure = { renderFailed.fulfill() }
         coordinator.finishStreamingMarkdown(mermaid)
         await fulfillment(of: [renderFailed], timeout: 3)
         XCTAssertFalse(didUnexpectedlyBecomeReady)
 
-        _ = try await webView.evaluateJavaScript("""
-        (() => {
-          window.WeiBeiEditor.finishStreamingMarkdown = () => true;
-          return true;
-        })()
-        """)
-
+        _ = try await webView.evaluateJavaScript("(() => { window.WeiBeiEditor.finishStreamingMarkdown = () => true; return true; })()")
         var staleDocumentBecameReady = false
         coordinator.documentID = "original-document"
-        coordinator.onFinalizedRenderReady = { _ in
-            staleDocumentBecameReady = true
-        }
+        coordinator.onFinalizedRenderReady = { _ in staleDocumentBecameReady = true }
         coordinator.finishStreamingMarkdown(mermaid)
         coordinator.documentID = "replacement-document"
 
         _ = try await webView.evaluateJavaScript("true")
         await Task.yield()
         XCTAssertFalse(staleDocumentBecameReady)
-        configuration.userContentController.removeScriptMessageHandler(forName: "finalizedStreaming")
-        withExtendedLifetime(navigationProbe) {}
+        withExtendedLifetime(probe) {}
+    }
+
+    // MARK: - Helpers
+
+    @MainActor
+    private func loadTestWebView(configuration: WKWebViewConfiguration = WKWebViewConfiguration(), html: String) async -> (WKWebView, FinalizedMarkdownNavigationProbe) {
+        let loaded = expectation(description: "test WebView loaded")
+        let probe = FinalizedMarkdownNavigationProbe { loaded.fulfill() }
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = probe
+        webView.loadHTMLString(html, baseURL: nil)
+        await fulfillment(of: [loaded], timeout: 3)
+        return (webView, probe)
+    }
+
+    @MainActor
+    private func makeCommandBridge(onRejected: @escaping (String, NoteEditorCommand) -> Void = { _, _ in }, onProbe: @escaping (String) -> Void) async -> EditorCommandBridgeFixture {
+        let loaded = expectation(description: "command bridge loaded")
+        let fixture = EditorCommandBridgeFixture(onLoaded: { loaded.fulfill() }, onRejected: onRejected, onProbe: onProbe)
+        await fulfillment(of: [loaded], timeout: 3)
+        return fixture
     }
 }
 
 @MainActor
 private final class EditorCommandBridgeFixture {
-    private final class CommandBox {
-        var value: NoteEditorCommand?
-    }
-
-    private let commandBox: CommandBox
+    private final class CommandBox { var value: NoteEditorCommand? }
+    private let commandBox = CommandBox()
     private let completionProbe: EditorCommandQueueProbe
     private let navigationProbe: FinalizedMarkdownNavigationProbe
     private let coordinator: RichMarkdownEditorView.Coordinator
     private let webView: WKWebView
 
-    init(
-        onLoaded: @escaping () -> Void,
-        onRejected: @escaping (String, NoteEditorCommand) -> Void,
-        onProbe: @escaping (String) -> Void
-    ) {
-        let commandBox = CommandBox()
-        self.commandBox = commandBox
+    init(onLoaded: @escaping () -> Void, onRejected: @escaping (String, NoteEditorCommand) -> Void, onProbe: @escaping (String) -> Void) {
+        let box = commandBox
         let editor = RichMarkdownEditorView(
-            documentID: "note-a",
-            markdown: "",
-            command: Binding(
-                get: { commandBox.value },
-                set: { commandBox.value = $0 }
-            ),
+            documentID: "note-a", markdown: "", command: Binding(get: { box.value }, set: { box.value = $0 }),
             editingSession: NoteEditingSession(documentID: "note-a"),
-            onSelectionChange: { _, _ in },
-            onAskAgentWithSelection: { _, _ in },
-            onCommandRejected: onRejected
+            onSelectionChange: { _, _ in }, onAskAgentWithSelection: { _, _ in }, onCommandRejected: onRejected
         )
         let coordinator = editor.makeCoordinator()
         self.coordinator = coordinator
-        let completionProbe = EditorCommandQueueProbe(receive: onProbe)
-        self.completionProbe = completionProbe
-        let navigationProbe = FinalizedMarkdownNavigationProbe(onFinish: onLoaded)
-        self.navigationProbe = navigationProbe
+        self.completionProbe = EditorCommandQueueProbe(receive: onProbe)
+        self.navigationProbe = FinalizedMarkdownNavigationProbe(onFinish: onLoaded)
 
         let controller = WKUserContentController()
         controller.add(coordinator, name: "commandApplied")
@@ -437,33 +325,20 @@ private final class EditorCommandBridgeFixture {
         coordinator.runPendingCommandIfReady()
     }
 
-    func destroy() {
-        RichMarkdownEditorView.dismantleNSView(
-            webView,
-            coordinator: coordinator
-        )
-    }
+    func destroy() { RichMarkdownEditorView.dismantleNSView(webView, coordinator: coordinator) }
 
     func appliedMarkdown() async throws -> [String] {
-        let value = try await webView.evaluateJavaScript(
-            "window.WeiBeiEditor.appliedMarkdown()"
-        )
-        return try XCTUnwrap(value as? [String])
+        let applied = try await webView.evaluateJavaScript("window.WeiBeiEditor.appliedMarkdown()") as? [String]
+        return try XCTUnwrap(applied)
     }
 
     private static let page = """
-    <!doctype html>
-    <body></body>
-    <script>
+    <!doctype html><body></body><script>
       const appliedIDs = new Set();
       const appliedMarkdown = [];
       const replyApplied = command => {
         window.webkit.messageHandlers.commandApplied.postMessage({
-          protocolVersion: 2,
-          commandID: command.commandID,
-          documentID: "note-a",
-          documentGeneration: 1,
-          revision: 0
+          protocolVersion: 2, commandID: command.commandID, documentID: "note-a", documentGeneration: 1, revision: 0
         });
       };
       window.WeiBeiEditor = {
@@ -475,9 +350,7 @@ private final class EditorCommandBridgeFixture {
             appliedMarkdown.push(markdown);
           }
           replyApplied(command);
-          if (appliedMarkdown.length === 18) {
-            window.webkit.messageHandlers.queueProbe.postMessage("allApplied");
-          }
+          if (appliedMarkdown.length === 18) window.webkit.messageHandlers.queueProbe.postMessage("allApplied");
           return true;
         },
         appliedMarkdown() { return appliedMarkdown; }
@@ -488,29 +361,14 @@ private final class EditorCommandBridgeFixture {
 
 private final class EditorCommandQueueProbe: NSObject, WKScriptMessageHandler {
     private let receive: (String) -> Void
-
-    init(receive: @escaping (String) -> Void) {
-        self.receive = receive
-    }
-
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {
-        if let name = message.body as? String {
-            receive(name)
-        }
+    init(receive: @escaping (String) -> Void) { self.receive = receive }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let name = message.body as? String { receive(name) }
     }
 }
 
 private final class FinalizedMarkdownNavigationProbe: NSObject, WKNavigationDelegate {
     private let onFinish: () -> Void
-
-    init(onFinish: @escaping () -> Void) {
-        self.onFinish = onFinish
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        onFinish()
-    }
+    init(onFinish: @escaping () -> Void) { self.onFinish = onFinish }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onFinish() }
 }

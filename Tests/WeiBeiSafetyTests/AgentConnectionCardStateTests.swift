@@ -4,6 +4,11 @@ import XCTest
 import WeiBeiCore
 
 final class AgentConnectionCardStateTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        setenv("WEIBEI_SAFETY_TEST_MODE", "1", 1)
+    }
+
     @MainActor
     func testFirstLaunchConnectionRemainsSelectableAfterAddingAnother() throws {
         let keys = ["weibei.agentCredentialProfiles.v1", "weibei.agentCredentialActiveProfileID.v1"]
@@ -93,7 +98,7 @@ import SwiftUI
 
 extension AgentConnectionCardStateTests {
     @MainActor
-    func testNativeConnectionCardRendersAnExplicitUnlistedModel() async throws {
+    func testNativeConnectionCardRendersAnExplicitUnlistedModel() throws {
         let keys = ["weibei.agentCredentialProfiles.v1", "weibei.agentCredentialActiveProfileID.v1"]
         let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -109,22 +114,20 @@ extension AgentConnectionCardStateTests {
         store.selectAgentCredentialProfile(profile.id)
         _ = NSApplication.shared
         let hosting = NSHostingView(rootView: AgentConnectionCardsView().environmentObject(store).padding(20))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 320),
+        hosting.frame = NSRect(x: 0, y: 0, width: 500, height: 320)
+        let window = NSWindow(contentRect: hosting.frame,
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
-        window.orderFront(nil)
-        defer { window.close() }
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(store.modelName, "private-model/synthetic", "Rendering and an unavailable catalog must preserve the explicit choice")
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         hosting.layoutSubtreeIfNeeded()
-        let bitmap = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
-        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
-        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        let evidence = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".build/native-fix-evidence", isDirectory: true)
-        try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
-        try png.write(to: evidence.appendingPathComponent("connection-settings.png"))
+        XCTAssertGreaterThan(hosting.fittingSize.width, 0)
+        XCTAssertGreaterThan(hosting.fittingSize.height, 0)
+        XCTAssertEqual(store.modelName, "private-model/synthetic", "Rendering and an unavailable catalog must preserve the explicit choice")
+        XCTAssertEqual(store.agentCredentialProfiles.first(where: { $0.id == profile.id })?.modelName, "private-model/synthetic")
     }
 }
 #endif

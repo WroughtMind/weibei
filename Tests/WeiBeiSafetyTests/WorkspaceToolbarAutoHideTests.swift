@@ -67,6 +67,14 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
     }
 
     @MainActor
+    private func waitUntil(timeout: TimeInterval = 0.6, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @MainActor
     func testAllControlsHideTogetherWithoutMovingReadingArea() async throws {
         let items = ToolbarItems()
         let (window, toolbar, controller) = makeWindow(items)
@@ -100,14 +108,20 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
                       "Traffic lights wait for the navigation to clear")
         XCTAssertTrue(windowButtons.allSatisfy { $0.layer != nil }, "The first reveal needs a drawable layer before any light becomes visible")
         XCTAssertEqual(views.map { $0.convert($0.bounds, to: nil) }, frames)
-        try await Task.sleep(for: .milliseconds(300))
+        await waitUntil(timeout: 0.5) {
+            views.allSatisfy { opacity($0) > 0.99 }
+                && windowButtons.allSatisfy { opacity($0, drawsWindowButton: true) > 0.99 }
+        }
         XCTAssertTrue(views.allSatisfy { opacity($0) > 0.99 })
         XCTAssertTrue(windowButtons.allSatisfy { opacity($0, drawsWindowButton: true) > 0.99 })
         XCTAssertEqual(window.contentLayoutRect, readingRect)
         XCTAssertEqual(views.map { $0.convert($0.bounds, to: nil) }, frames)
 
         controller.setPointerInside(false)
-        try await Task.sleep(for: .milliseconds(400))
+        await waitUntil(timeout: 0.6) {
+            views.allSatisfy { opacity($0) < 0.01 }
+                && windowButtons.allSatisfy { opacity($0, drawsWindowButton: true) < 0.01 }
+        }
         XCTAssertTrue(views.allSatisfy { opacity($0) < 0.01 })
         XCTAssertTrue(windowButtons.allSatisfy { opacity($0, drawsWindowButton: true) < 0.01 },
                       "Settings and window controls must follow the same hide rule")

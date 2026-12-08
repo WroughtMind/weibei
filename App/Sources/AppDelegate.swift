@@ -14,316 +14,170 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         return value
     }
 #else
-    static let checksConversation = false
-    static let usesFixture = false
+    static let checksConversation = false, usesFixture = false
 #endif
+
     static let workspace: WorkspaceStore = {
         WeiBeiPerf.beginLaunch()
         WorkspaceStore.loadPersistedGlassIntensity()
         WorkspaceStore.loadPersistedAccentPreference()
-        if Bundle.main.bundleIdentifier == "com.changfenhuang.weibei" {
-            return WorkspaceStore()
-        }
+        if Bundle.main.bundleIdentifier == "com.changfenhuang.weibei" { return WorkspaceStore() }
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Bundle.main.bundleIdentifier!, isDirectory: true)
             .appendingPathComponent("Workspace", isDirectory: true)
-        // Set before constructing the original store: library, accounts and sessions
-        // must never discover the production workspace through their default paths.
         setenv("WEIBEI_WORKSPACE_DIR", root.path, 1)
-        return WorkspaceStore(workspaceDirectory: root,
-            noteBackupRootURL: root.appendingPathComponent(NoteBackupRing.subdirectoryName),
-            startsAtBlankEntries: true)
+        return WorkspaceStore(workspaceDirectory: root, noteBackupRootURL: root.appendingPathComponent(NoteBackupRing.subdirectoryName), startsAtBlankEntries: true)
     }()
+
     static let updates: WeiBeiUpdateService = {
-        let service = WeiBeiUpdateService()
-        service.prepareForInstallation = {
-            await AppDelegate.workspace.prepareForUserRequestedRelaunch()
-        }
-        return service
+        let s = WeiBeiUpdateService()
+        s.prepareForInstallation = { await AppDelegate.workspace.prepareForUserRequestedRelaunch() }
+        return s
     }()
+
+    private static let specialKeyInputs = [
+        "return": "\r", "up": UIKeyCommand.inputUpArrow, "down": UIKeyCommand.inputDownArrow,
+        "left": UIKeyCommand.inputLeftArrow, "right": UIKeyCommand.inputRightArrow
+    ]
+    private static let helpURLs = ["help-feedback": WeiBeiHelpLinks.feedback, "help-website": WeiBeiHelpLinks.website, "help-privacy": WeiBeiHelpLinks.privacy]
+    private static let shortcutActions: [AppShortcutID: (WorkspaceStore) -> Void] = [
+        .commandPalette: { $0.commandPalettePresented.toggle() }, .newConversation: { _ = $0.createStudySession(courseID: nil) },
+        .navigateBack: { $0.navigateBackInWorkspace() }, .navigateForward: { $0.navigateForwardInWorkspace() },
+        .courseIndex: { $0.toggleLibrary() }, .searchInMaterial: { $0.revealDocumentSearch() },
+        .focusLibrary: { $0.focus(.library) }, .focusReader: { $0.focus(.reader) },
+        .focusNotes: { $0.focus(.notes) }, .focusChat: { $0.focus(.agent) },
+        .previousMaterial: { $0.selectAdjacentItem(step: -1) }, .nextMaterial: { $0.selectAdjacentItem(step: 1) },
+        .selectionPrompt: { $0.setAgentSurface(.selectionFloat) }, .hideChatOverlay: { $0.dismissFloatingSelectionAgent() },
+        .applyAgentAnswerToNote: { $0.applyLastAgentAnswerToNote() }, .replaceNoteSelection: { $0.replaceSelectionWithLastAgentAnswer() },
+        .applyAgentPatchToEditor: { $0.applyAgentPatchToEditor() }, .copyCurrentReference: { $0.copyCurrentReference() },
+        .submitAgentDraft: { if agentComposerIsFirstResponder() { $0.submitAgentDraft() } }
+    ]
+    private static let shortcutEnabled: [AppShortcutID: (WorkspaceStore) -> Bool] = [
+        .commandPalette: { _ in !anyFirstResponder { sequence(first: $0, next: \.superview).contains { String(describing: type(of: $0)) == "MarkdownWebView" } } },
+        .submitAgentDraft: { _ in agentComposerIsFirstResponder() },
+        .navigateBack: { $0.canNavigateBack }, .navigateForward: { $0.canNavigateForward },
+        .searchInMaterial: { $0.canSearchCurrentDocument },
+        .applyAgentAnswerToNote: { $0.canApplyAgentAnswer }, .applyAgentPatchToEditor: { $0.canApplyAgentAnswer },
+        .replaceNoteSelection: { $0.canReplaceNoteSelection }, .copyCurrentReference: { $0.canCopyReference },
+        .selectionPrompt: { $0.canUseSelectionAgentSurface }, .hideChatOverlay: { $0.agentSurface != .hidden }
+    ]
+    private static var canExportNotePDF: Bool {
+        workspace.activeNoteItemID != nil && workspace.notePDFExportRequest == nil && !workspace.courseWorkspacePresented && !workspace.notePickerPresented
+    }
+
     private var lifecycleObservers: [NSObjectProtocol] = []
-    private var saveTask: Task<Void, Never>?
-    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
-    private var saveAttemptID: UUID?
+    private var saveTask: Task<Void, Never>?, backgroundTask: UIBackgroundTaskIdentifier = .invalid, saveAttemptID: UUID?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         WeiBeiTypography.registerBundledFonts()
         guard !Self.usesFixture else { return true }
         _ = Self.workspace
-        let defaults = UserDefaults.standard
-        if let pendingBuild = defaults.string(forKey: WeiBeiUpdateService.pendingInstallationBuildKey),
-           pendingBuild == Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-           let version = defaults.string(forKey: WeiBeiUpdateService.pendingInstallationVersionKey) {
+        let defaults = UserDefaults.standard, keys = [WeiBeiUpdateService.pendingInstallationBuildKey, WeiBeiUpdateService.pendingInstallationVersionKey]
+        if defaults.string(forKey: keys[0]) == Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+           let version = defaults.string(forKey: keys[1]) {
             Self.workspace.showTransientNoteStatus(Self.workspace.ui("已更新到 \(version)", "Updated to \(version)"))
-            defaults.removeObject(forKey: WeiBeiUpdateService.pendingInstallationBuildKey)
-            defaults.removeObject(forKey: WeiBeiUpdateService.pendingInstallationVersionKey)
+            keys.forEach(defaults.removeObject)
         }
-        for notification in [UIApplication.willResignActiveNotification,
-                             UIApplication.didEnterBackgroundNotification] {
-            lifecycleObservers.append(NotificationCenter.default.addObserver(
-                forName: notification, object: nil, queue: .main
-            ) { [weak self] _ in
+        lifecycleObservers = [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification].map {
+            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.saveWorkspace() }
-            })
+            }
         }
         return true
     }
 
     override func buildMenu(with builder: UIMenuBuilder) {
         guard !Self.usesFixture, builder.system == .main else { return }
-        let store = Self.workspace
-        func command(_ title: String, _ key: String, _ id: String, modifiers: UIKeyModifierFlags = .command) -> UIKeyCommand {
-            let command = UIKeyCommand(title: title, action: #selector(CatalystWorkspaceCommandController.performWorkspaceCommand(_:)), input: key, modifierFlags: modifiers, propertyList: id)
-            command.wantsPriorityOverSystemBehavior = id == AppShortcutID.searchInMaterial.rawValue
-            return command
+        let s = Self.workspace, action = #selector(CatalystWorkspaceCommandController.performWorkspaceCommand(_:))
+        func keyCmd(_ title: String, _ key: String, _ id: String, mod: UIKeyModifierFlags = .command, hidden: Bool = false) -> UIKeyCommand {
+            let cmd = UIKeyCommand(title: title, action: action, input: key, modifierFlags: mod, propertyList: id)
+            cmd.wantsPriorityOverSystemBehavior = id == AppShortcutID.searchInMaterial.rawValue
+            if hidden { cmd.attributes = .hidden }
+            return cmd
         }
-        func plainCommand(_ title: String, _ id: String) -> UICommand {
-            UICommand(
-                title: title,
-                image: nil,
-                action: #selector(CatalystWorkspaceCommandController.performWorkspaceCommand(_:)),
-                propertyList: id,
-                alternates: [],
-                discoverabilityTitle: nil,
-                attributes: [],
-                state: .off
-            )
+        func item(_ zh: String, _ en: String, _ id: String, key: String? = nil, mod: UIKeyModifierFlags = .command, hidden: Bool = false) -> UICommand {
+            key.map { keyCmd(s.ui(zh, en), $0, id, mod: mod, hidden: hidden) } ?? UICommand(title: s.ui(zh, en), action: action, propertyList: id)
         }
-        func shortcutCommand(_ id: AppShortcutID) -> UIKeyCommand? {
-            guard let chord = store.executableChord(for: id) else { return nil }
-            let input: String
-            switch chord.key {
-            case "return": input = "\r"
-            case "up": input = UIKeyCommand.inputUpArrow
-            case "down": input = UIKeyCommand.inputDownArrow
-            case "left": input = UIKeyCommand.inputLeftArrow
-            case "right": input = UIKeyCommand.inputRightArrow
-            default: input = chord.key
-            }
-            return command(id.title(language: store.interfaceLanguage), input, id.rawValue, modifiers: chord.modifiers)
+        func shortcut(_ id: AppShortcutID) -> UIKeyCommand? {
+            s.executableChord(for: id).map { keyCmd(id.title(language: s.interfaceLanguage), Self.specialKeyInputs[$0.key] ?? $0.key, id.rawValue, mod: $0.modifiers) }
         }
-        builder.remove(menu: .textSize)
-        // macOS 15 rejects an entire inserted group when a key chord already
-        // belongs to a system command. These actions are owned by the workspace.
-        builder.remove(menu: .open)
-        builder.remove(menu: .find)
-        builder.remove(menu: .textColor)
-        builder.replaceChildren(ofMenu: .preferences) { _ in [command(store.ui("设置…", "Settings…"), ",", "settings")] }
-        var fileCommands: [UIMenuElement] = [
-            command(store.ui("新建空白笔记", "New Blank Note"), "n", "new-note")
-        ]
-        if let newConversation = shortcutCommand(.newConversation) {
-            fileCommands.append(newConversation)
+        func inline(_ title: String = "", _ children: [UIMenuElement]) -> UIMenu { UIMenu(title: title, options: .displayInline, children: children) }
+
+        ([.textSize, .open, .find, .textColor, .newScene] as [UIMenu.Identifier]).forEach(builder.remove)
+        builder.replaceChildren(ofMenu: .preferences) { _ in [item("设置…", "Settings…", "settings", key: ",")] }
+        let fileItems: [UIMenuElement] = [item("新建空白笔记", "New Blank Note", "new-note", key: "n")]
+            + [shortcut(.newConversation)].compactMap { $0 }
+            + [item("打开文稿", "Open Document", "open", key: "o"), item("打开课程空间", "Open Course Space", "courses", key: "0"),
+               item("导出笔记为 PDF…", "Export Note as PDF…", "export-note-pdf")]
+        builder.insertChild(inline("", fileItems), atStartOfMenu: .file)
+        let movedOut: Set<AppShortcutID> = [.applyAgentAnswerToNote, .copyCurrentReference, .newConversation]
+        let groups = AppShortcutGroup.allCases.map { g in
+            inline(g.title(language: s.interfaceLanguage), g.shortcuts.compactMap { movedOut.contains($0) ? nil : shortcut($0) })
         }
-        fileCommands.append(contentsOf: [
-            command(store.ui("打开文稿", "Open Document"), "o", "open"),
-            command(store.ui("打开课程空间", "Open Course Space"), "0", "courses"),
-            plainCommand(store.ui("导出笔记为 PDF…", "Export Note as PDF…"), "export-note-pdf")
-        ])
-        builder.remove(menu: .newScene)
-        builder.insertChild(UIMenu(options: .displayInline, children: fileCommands), atStartOfMenu: .file)
-        let movedToEdit: Set<AppShortcutID> = [.applyAgentAnswerToNote, .copyCurrentReference]
-        let placedInFile: Set<AppShortcutID> = [.newConversation]
-        let groups = AppShortcutGroup.allCases.map { group in
-            UIMenu(
-                title: group.title(language: store.interfaceLanguage),
-                options: .displayInline,
-                children: group.shortcuts.compactMap { id in
-                    guard !movedToEdit.contains(id), !placedInFile.contains(id) else { return nil }
-                    return shortcutCommand(id)
-                }
-            )
-        }
-        builder.insertChild(UIMenu(title: store.ui("工作台", "Workspace"), children: groups), atEndOfMenu: .view)
-        // ⌘= is the unlabeled key under ⌘+. It must not reuse propertyList "zoom-in":
-        // UIMenuBuilder rejects a second performWorkspaceCommand: with that list.
-        let zoomInEquals = command(store.ui("放大文字", "Zoom In"), "=", "zoom-in-equals")
-        zoomInEquals.attributes = .hidden
-        builder.insertChild(UIMenu(title: store.ui("文字大小", "Text Size"), children: [
-            command(store.ui("放大文字", "Zoom In"), "+", "zoom-in"),
-            zoomInEquals,
-            command(store.ui("缩小文字", "Zoom Out"), "-", "zoom-out"),
-            command(store.ui("重置文字大小", "Reset Text Size"), "0", "zoom-reset", modifiers: [.command, .alternate])
+        builder.insertChild(UIMenu(title: s.ui("工作台", "Workspace"), children: groups), atEndOfMenu: .view)
+        builder.insertChild(UIMenu(title: s.ui("文字大小", "Text Size"), children: [
+            item("放大文字", "Zoom In", "zoom-in", key: "+"), item("放大文字", "Zoom In", "zoom-in-equals", key: "=", hidden: true),
+            item("缩小文字", "Zoom Out", "zoom-out", key: "-"),
+            item("重置文字大小", "Reset Text Size", "zoom-reset", key: "0", mod: [.command, .alternate])
         ]), atEndOfMenu: .view)
-        let editCommands = [AppShortcutID.applyAgentAnswerToNote, .copyCurrentReference].compactMap(shortcutCommand)
-        if !editCommands.isEmpty {
-            builder.insertChild(UIMenu(options: .displayInline, children: editCommands), atEndOfMenu: .edit)
+        let editItems = [AppShortcutID.applyAgentAnswerToNote, .copyCurrentReference].compactMap(shortcut)
+        if !editItems.isEmpty { builder.insertChild(inline("", editItems), atEndOfMenu: .edit) }
+        builder.insertChild(inline("", [item("检查更新…", "Check for Updates…", "check-updates")]), atEndOfMenu: .application)
+        builder.replaceChildren(ofMenu: .help) { _ in
+            [("反馈问题…", "Report an Issue…", "help-feedback"), ("魏碑官网", "WeiBei Website", "help-website"),
+             ("隐私说明", "Privacy", "help-privacy")].map { item($0.0, $0.1, $0.2) }
         }
-        builder.insertChild(UIMenu(options: .displayInline, children: [
-            plainCommand(store.ui("检查更新…", "Check for Updates…"), "check-updates")
-        ]), atEndOfMenu: .application)
-        builder.replaceChildren(ofMenu: .help) { _ in [
-            plainCommand(store.ui("反馈问题…", "Report an Issue…"), "help-feedback"),
-            plainCommand(store.ui("魏碑官网", "WeiBei Website"), "help-website"),
-            plainCommand(store.ui("隐私说明", "Privacy"), "help-privacy")
-        ] }
     }
 
     func validateWorkspaceCommand(_ command: UICommand) {
-        guard let value = command.propertyList as? String else { return }
-        let enabled: Bool
-        if value == "settings" {
-            enabled = true
-        } else if Self.workspace.settingsPresented {
-            enabled = false
-        } else if value == "export-note-pdf" {
-            enabled = Self.workspace.activeNoteItemID != nil && Self.workspace.notePDFExportRequest == nil
-                && !Self.workspace.courseWorkspacePresented && !Self.workspace.notePickerPresented
-        } else if let id = AppShortcutID(rawValue: value) {
-            enabled = Self.shortcutIsEnabled(id)
-        } else {
-            enabled = true
-        }
-        if enabled {
-            command.attributes.remove(.disabled)
-        } else {
-            command.attributes.insert(.disabled)
-        }
+        guard let v = command.propertyList as? String else { return }
+        let enabled = v == "settings" || (!Self.workspace.settingsPresented && (v == "export-note-pdf"
+            ? Self.canExportNotePDF : AppShortcutID(rawValue: v).flatMap { Self.shortcutEnabled[$0] }?(Self.workspace) ?? true))
+        if enabled { command.attributes.remove(.disabled) } else { command.attributes.insert(.disabled) }
     }
 
     func performWorkspaceCommand(_ command: UICommand) {
         guard let value = command.propertyList as? String else { return }
-        let store = Self.workspace
-        guard !store.settingsPresented || value == "settings" else { return }
+        let s = Self.workspace
+        guard !s.settingsPresented || value == "settings" else { return }
+        if let url = Self.helpURLs[value] { return UIApplication.shared.open(url, options: [:], completionHandler: nil) }
         switch value {
-        case "settings": store.settingsPresented = true
+        case "settings": s.settingsPresented = true
         case "check-updates": Self.updates.checkForUpdates()
-        case "help-feedback": Self.open(WeiBeiHelpLinks.feedback)
-        case "help-website": Self.open(WeiBeiHelpLinks.website)
-        case "help-privacy": Self.open(WeiBeiHelpLinks.privacy)
-        case "new-note": Self.revealWorkspaceThen { store.promptCreateBlankNotebookNote() }
-        case "open": Self.revealWorkspaceThen { store.importFilesFromPanel() }
-        case "courses": store.presentCourseWorkspace(.hub)
-        case "export-note-pdf":
-            if let itemID = store.activeNoteItemID, store.notePDFExportRequest == nil,
-               !store.courseWorkspacePresented, !store.notePickerPresented {
-                store.notePDFExportRequest = NotePDFExportRequest(itemID: itemID)
-            }
-        case "zoom-in", "zoom-in-equals": if let scale = store.interfaceTextScale.nextLarger { store.setInterfaceTextScale(scale) }
-        case "zoom-out": if let scale = store.interfaceTextScale.nextSmaller { store.setInterfaceTextScale(scale) }
-        case "zoom-reset": store.setInterfaceTextScale(.standard)
+        case "new-note": Self.revealWorkspaceThen { s.promptCreateBlankNotebookNote() }
+        case "open": Self.revealWorkspaceThen { s.importFilesFromPanel() }
+        case "courses": s.presentCourseWorkspace(.hub)
+        case "export-note-pdf": if Self.canExportNotePDF, let id = s.activeNoteItemID { s.notePDFExportRequest = NotePDFExportRequest(itemID: id) }
+        case "zoom-in", "zoom-in-equals", "zoom-out", "zoom-reset":
+            let next: WeiBeiTypography.TextScale? = value == "zoom-reset" ? .standard
+                : (value == "zoom-out" ? s.interfaceTextScale.nextSmaller : s.interfaceTextScale.nextLarger)
+            if let next { s.setInterfaceTextScale(next) }
         default:
             guard let id = AppShortcutID(rawValue: value) else { return }
             Self.revealWorkspaceThen {
-                if id == .toggleAppearance {
-                    store.toggleLightDarkAppearance()
-                    return
-                }
-                withAnimation(WeiBeiMotion.layout) {
-                    switch id {
-                    case .commandPalette: store.commandPalettePresented.toggle()
-                    case .newConversation: _ = store.createStudySession(courseID: nil)
-                    case .toggleAppearance: break
-                    case .navigateBack: store.navigateBackInWorkspace()
-                    case .navigateForward: store.navigateForwardInWorkspace()
-                    case .courseIndex: store.toggleLibrary()
-                    case .searchInMaterial: store.revealDocumentSearch()
-                    case .focusLibrary: store.focus(.library)
-                    case .focusReader: store.focus(.reader)
-                    case .focusNotes: store.focus(.notes)
-                    case .focusChat: store.focus(.agent)
-                    case .previousMaterial: store.selectAdjacentItem(step: -1)
-                    case .nextMaterial: store.selectAdjacentItem(step: 1)
-                    case .selectionPrompt: store.setAgentSurface(.selectionFloat)
-                    case .hideChatOverlay: store.dismissFloatingSelectionAgent()
-                    case .applyAgentAnswerToNote: store.applyLastAgentAnswerToNote()
-                    case .replaceNoteSelection: store.replaceSelectionWithLastAgentAnswer()
-                    case .applyAgentPatchToEditor: store.applyAgentPatchToEditor()
-                    case .copyCurrentReference: store.copyCurrentReference()
-                    case .submitAgentDraft:
-                        guard Self.agentComposerIsFirstResponder() else { return }
-                        store.submitAgentDraft()
-                    }
-                }
+                guard id != .toggleAppearance else { return s.toggleLightDarkAppearance() }
+                withAnimation(WeiBeiMotion.layout) { Self.shortcutActions[id]?(s) }
             }
         }
     }
 
     private static func revealWorkspaceThen(_ action: () -> Void) {
-        let store = workspace
-        if store.courseWorkspacePresented {
-            store.dismissCourseWorkspace()
-        }
+        if workspace.courseWorkspacePresented { workspace.dismissCourseWorkspace() }
         action()
     }
 
-    private static func open(_ url: URL) {
-        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    private static func anyFirstResponder(matching predicate: (UIView) -> Bool) -> Bool {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).compactMap(firstResponder).contains(where: predicate)
     }
-
-    private static func shortcutIsEnabled(_ id: AppShortcutID) -> Bool {
-        let store = workspace
-        switch id {
-        case .commandPalette:
-            return !noteEditorIsFirstResponder()
-        case .submitAgentDraft:
-            return agentComposerIsFirstResponder()
-        case .navigateBack:
-            return store.canNavigateBack
-        case .navigateForward:
-            return store.canNavigateForward
-        case .searchInMaterial:
-            return store.canSearchCurrentDocument
-        case .applyAgentAnswerToNote, .applyAgentPatchToEditor:
-            return store.canApplyAgentAnswer
-        case .replaceNoteSelection:
-            return store.canReplaceNoteSelection
-        case .copyCurrentReference:
-            return store.canCopyReference
-        case .selectionPrompt:
-            return store.canUseSelectionAgentSurface
-        case .hideChatOverlay:
-            return store.agentSurface != .hidden
-        case .newConversation, .toggleAppearance, .courseIndex, .focusLibrary, .focusReader,
-             .focusNotes, .focusChat, .previousMaterial, .nextMaterial:
-            return true
-        }
-    }
-
-    /// K4: 判断当前第一响应者是否为对话输入框（主对话与选区浮层的 ComposerTextView）。
     private static func agentComposerIsFirstResponder() -> Bool {
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows {
-                if let responder = firstResponder(in: window) as? AgentComposerTextEditor.ComposerTextView,
-                   responder.submitsAgentDraft {
-                    return true
-                }
-            }
-        }
-        return false
+        anyFirstResponder { ($0 as? AgentComposerTextEditor.ComposerTextView)?.submitsAgentDraft == true }
     }
-
-    /// ⌘K stays with the note editor while it is first responder.
-    private static func noteEditorIsFirstResponder() -> Bool {
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows {
-                guard let responder = firstResponder(in: window) else { continue }
-                var view: UIView? = responder
-                while let current = view {
-                    if String(describing: type(of: current)) == "MarkdownWebView" { return true }
-                    view = current.superview
-                }
-            }
-        }
-        return false
-    }
-
     fileprivate static func firstResponder(in view: UIView) -> UIView? {
-        if view.isFirstResponder { return view }
-        for subview in view.subviews {
-            if let found = firstResponder(in: subview) { return found }
-        }
-        return nil
+        view.isFirstResponder ? view : view.subviews.lazy.compactMap(firstResponder).first
     }
 
-    // Catalyst lets UIApplication background tasks finish during normal Quit.
-    // Keep the original editor snapshot -> note write gate -> workspace save order.
-    // https://developer.apple.com/videos/play/wwdc2019/235/
     func saveWorkspace() {
-        guard !Self.usesFixture else { return }
-        guard saveTask == nil else { return }
+        guard !Self.usesFixture, saveTask == nil else { return }
         finishBackgroundSave()
         let attemptID = UUID()
         saveAttemptID = attemptID
@@ -332,46 +186,32 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             MainActor.assumeIsolated {
                 guard let self, self.saveAttemptID == attemptID else { return }
                 self.saveTask?.cancel()
-                // Expiration means the assertion must end now. Any remaining
-                // persistence is best effort and owns no background assertion.
                 self.finishBackgroundSave(attemptID: attemptID)
-                Task { @MainActor in
-                    _ = await Self.workspace.flushPendingWorkspaceSaveAsync()
-                }
+                Task { @MainActor in _ = await Self.workspace.flushPendingWorkspaceSaveAsync() }
             }
         }
         saveTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let store = Self.workspace
-            let captured = await store.freshActiveNoteEditorSnapshot()
-            guard !Task.isCancelled, saveAttemptID == attemptID else { return }
-            await store.flushPendingNotePersistenceAsync(flushWorkspace: false)
-            guard !Task.isCancelled, saveAttemptID == attemptID else { return }
-            let saved = await store.flushPendingWorkspaceSaveAsync()
-            guard !Task.isCancelled, saveAttemptID == attemptID else { return }
-
-            let session = store.noteEditingSession
-            let snapshot = store.latestNoteEditorSnapshot
-            let snapshotMissing = (session.dirty && (!captured || snapshot?.documentID != session.documentID
-                || snapshot?.revision != session.currentRevision))
-                || (!captured && store.blankNoteDraftMaterialID != nil)
-            let approvedRestart = Self.updates.status == .installing && store.allowsUnsavedRelaunch
-            // On Catalyst, UIKit enters the background on Quit. A window's
-            // inactive scene phase can also happen during ordinary interaction.
-            if UIApplication.shared.applicationState == .background,
-               (snapshotMissing || !saved), !approvedRestart {
-                if snapshotMissing {
-                    store.showImportantOperationError(store.ui(
-                        "笔记最新内容尚未安全保存，请保持窗口打开并重试。",
-                        "The latest note is not safely saved. Keep the window open and retry."
-                    ))
+            func stillCurrent() -> Bool { !Task.isCancelled && saveAttemptID == attemptID }
+            let s = Self.workspace, captured = await s.freshActiveNoteEditorSnapshot()
+            guard stillCurrent() else { return }
+            await s.flushPendingNotePersistenceAsync(flushWorkspace: false)
+            guard stillCurrent() else { return }
+            let saved = await s.flushPendingWorkspaceSaveAsync()
+            guard stillCurrent() else { return }
+            let sess = s.noteEditingSession, snap = s.latestNoteEditorSnapshot
+            let missing = (sess.dirty && (!captured || snap?.documentID != sess.documentID || snap?.revision != sess.currentRevision))
+                || (!captured && s.blankNoteDraftMaterialID != nil)
+            if UIApplication.shared.applicationState == .background, (missing || !saved),
+               !(Self.updates.status == .installing && s.allowsUnsavedRelaunch) {
+                if missing {
+                    s.showImportantOperationError(s.ui("笔记最新内容尚未安全保存，请保持窗口打开并重试。",
+                                                       "The latest note is not safely saved. Keep the window open and retry."))
                 }
                 saveTask = nil
-                UIApplication.shared.requestSceneSessionActivation(UIApplication.shared.openSessions.first,
-                                                                  userActivity: nil, options: nil) { error in
+                UIApplication.shared.requestSceneSessionActivation(UIApplication.shared.openSessions.first, userActivity: nil, options: nil) { error in
                     WeiBeiLog.noteRepair.error("code=catalyst_save_reopen_failed reason=\(error.localizedDescription, privacy: .private)")
                 }
-                // Keep the task assertion until the window is active again.
                 return
             }
             finishBackgroundSave(attemptID: attemptID)
@@ -382,15 +222,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if saveTask == nil { finishBackgroundSave() }
         Task { await Self.workspace.reconcileActiveNoteEditorWithBackingFile() }
     }
+
     private func finishBackgroundSave(attemptID: UUID? = nil) {
         if let attemptID, saveAttemptID != attemptID { return }
-        saveTask = nil
-        saveAttemptID = nil
-        if backgroundTask != .invalid {
-            UIApplication.shared.endBackgroundTask(backgroundTask)
-            backgroundTask = .invalid
-        }
+        (saveTask, saveAttemptID) = (nil, nil)
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
+
     func applicationWillTerminate(_ application: UIApplication) {
         guard !Self.usesFixture else { return }
         Self.workspace.cancelAllAgentRequests()
@@ -403,98 +243,62 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 @main
 struct CatalystWeiBeiApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     var body: some Scene {
         WindowGroup("魏碑") {
 #if WEIBEI_ACCEPTANCE_CHECKS
-            if AppDelegate.usesFixture {
-                CatalystFixtureHost()
-            } else {
-                workspaceContent
-            }
+            if AppDelegate.usesFixture { CatalystFixtureHost() } else { workspaceContent }
 #else
             workspaceContent
 #endif
         }
     }
-
     private var workspaceContent: some View {
-        // Native size restrictions own the minimum; scrolling panes extend under the toolbar.
         CatalystWorkspaceCommandHost(appDelegate: appDelegate)
             .ignoresSafeArea(.container, edges: .top)
             .onOpenURL { AppDelegate.workspace.receiveExternalFileForConfirmedImport($0) }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { appDelegate.sceneBecameActive() } }
 #if WEIBEI_ACCEPTANCE_CHECKS
             .task {
-                if CommandLine.arguments.contains("--drag-profile"),
-                   Bundle.main.bundleIdentifier?.hasSuffix(".dragprofile") == true {
+                if CommandLine.arguments.contains("--drag-profile"), Bundle.main.bundleIdentifier?.hasSuffix(".dragprofile") == true {
                     await CatalystBusinessCheck.runDragProfile(store: AppDelegate.workspace)
                 } else if let endpoint = AppDelegate.businessCheckEndpoint {
                     if CommandLine.arguments.contains("--quit-save-check") || CommandLine.arguments.contains("--verify-quit-save") {
                         await CatalystBusinessCheck.runQuitSaveCheck(store: AppDelegate.workspace)
-                    } else {
-                        await CatalystBusinessCheck.run(store: AppDelegate.workspace, endpoint: endpoint)
-                    }
+                    } else { await CatalystBusinessCheck.run(store: AppDelegate.workspace, endpoint: endpoint) }
                 }
             }
 #endif
     }
 }
 
-/// SwiftUI's application delegate adapter builds the menu, but its adapted
-/// delegate is not a command target in the UIKit responder chain on macOS 14/15.
-/// Keep the original actions and validation, hosted above every workspace pane.
 private struct CatalystWorkspaceCommandHost: UIViewControllerRepresentable {
     let appDelegate: AppDelegate
-
-    func makeUIViewController(context: Context) -> CatalystWorkspaceCommandController {
-        CatalystWorkspaceCommandController(appDelegate: appDelegate, content: content(context))
-    }
-
-    func updateUIViewController(_ controller: CatalystWorkspaceCommandController, context: Context) {
-        controller.rootView = content(context)
-    }
-
-    private func content(_ context: Context) -> AnyView {
-        AnyView(CatalystWorkspaceRoot(store: AppDelegate.workspace, appDelegate: appDelegate)
-            .environment(\.scenePhase, context.environment.scenePhase))
-    }
+    func makeUIViewController(context: Context) -> CatalystWorkspaceCommandController { CatalystWorkspaceCommandController(appDelegate: appDelegate) }
+    func updateUIViewController(_ controller: CatalystWorkspaceCommandController, context: Context) {}
 }
 
-private final class CatalystWorkspaceCommandController: UIHostingController<AnyView> {
+private final class CatalystWorkspaceCommandController: UIHostingController<CatalystWorkspaceRoot> {
     private let appDelegate: AppDelegate
-
-    init(appDelegate: AppDelegate, content: AnyView) {
+    init(appDelegate: AppDelegate) {
         self.appDelegate = appDelegate
-        super.init(rootView: content)
+        super.init(rootView: CatalystWorkspaceRoot(store: AppDelegate.workspace))
         view.backgroundColor = .clear
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override var canBecomeFirstResponder: Bool { true }
-
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        // A blank workspace has no focused input yet. Keep restored editor
-        // focus when one exists; otherwise make its menu actions reachable.
         if AppDelegate.firstResponder(in: view) == nil { becomeFirstResponder() }
     }
-
     override func validate(_ command: UICommand) {
-        guard command.action == #selector(performWorkspaceCommand(_:)) else {
-            super.validate(command)
-            return
-        }
-        appDelegate.validateWorkspaceCommand(command)
+        if command.action == #selector(performWorkspaceCommand(_:)) { appDelegate.validateWorkspaceCommand(command) }
+        else { super.validate(command) }
     }
-
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         action == #selector(performWorkspaceCommand(_:)) || super.canPerformAction(action, withSender: sender)
     }
-
-    @objc func performWorkspaceCommand(_ command: UICommand) {
-        appDelegate.performWorkspaceCommand(command)
-    }
+    @objc func performWorkspaceCommand(_ command: UICommand) { appDelegate.performWorkspaceCommand(command) }
 }
 
 enum WeiBeiHelpLinks {
@@ -512,27 +316,16 @@ private struct CatalystFixtureHost: UIViewControllerRepresentable {
 
 private struct CatalystWorkspaceRoot: View {
     @ObservedObject var store: WorkspaceStore
-    let appDelegate: AppDelegate
     @Environment(\.colorScheme) private var systemAppearance
-    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         ContentView()
-            .environmentObject(store)
-            .environmentObject(AppDelegate.updates)
-            .environmentObject(store.libraryDrawer)
-            .environmentObject(store.threePaneReorder)
-            .environmentObject(store.paneState)
-            .environmentObject(store.interaction)
+            .workspaceEnvironment(store).environmentObject(AppDelegate.updates)
             .preferredColorScheme(store.appearanceMode.colorScheme)
             .environment(\.weiBeiTextScale, store.interfaceTextScale.multiplier)
             .modifier(WeiBeiAppearanceTransition(mode: store.appearanceMode))
             .background(CatalystWindowChrome(appearanceMode: store.appearanceMode))
-            .onAppear { store.refreshAppearanceForSystemChange() }
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .active { appDelegate.sceneBecameActive() }
-            }
             .onChange(of: store.customShortcutOverrides) { _, _ in UIMenuSystem.main.setNeedsRebuild() }
             .onChange(of: store.interfaceLanguage) { _, _ in UIMenuSystem.main.setNeedsRebuild() }
-            .onChange(of: systemAppearance) { _, _ in store.refreshAppearanceForSystemChange() }
+            .onChange(of: systemAppearance, initial: true) { _, _ in store.refreshAppearanceForSystemChange() }
     }
 }

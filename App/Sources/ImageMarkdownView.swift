@@ -5,50 +5,40 @@ import MarkdownView
 
 @MainActor
 final class LabImages {
-    static let shared = LabImages()
-    static let didLoad = Notification.Name("org.weibei.CatalystChatLab.imageLoaded")
-    private let images = NSCache<NSString, UIImage>()
-    private let errors = NSCache<NSString, NSString>()
+    static let shared = LabImages(), didLoad = Notification.Name("org.weibei.CatalystChatLab.imageLoaded")
+    private let images = NSCache<NSString, UIImage>(), errors = NSCache<NSString, NSString>(), loader: MarkdownImageSchemeHandler
     private var loading: Set<String> = []
-    private let loader: MarkdownImageSchemeHandler
+
     init(loader: MarkdownImageSchemeHandler = MarkdownImageSchemeHandler()) {
         self.loader = loader
-        images.totalCostLimit = 32 * 1024 * 1024
-        errors.countLimit = 128
+        (images.totalCostLimit, errors.countLimit) = (32 * 1024 * 1024, 128)
     }
+    deinit { loader.invalidate() }
     func image(for source: String) -> UIImage? { images.object(forKey: source as NSString) }
     func error(for source: String) -> String? { errors.object(forKey: source as NSString).map(String.init) }
-    func remove(_ source: String) { images.removeObject(forKey: source as NSString); errors.removeObject(forKey: source as NSString) }
+    func remove(_ source: String) {
+        images.removeObject(forKey: source as NSString)
+        errors.removeObject(forKey: source as NSString)
+    }
+
     func load(_ source: String) {
-        if image(for: source) != nil || error(for: source) != nil { return }
-        guard loading.insert(source).inserted else { return }
+        guard image(for: source) == nil, error(for: source) == nil, loading.insert(source).inserted else { return }
+        let loader = self.loader
         Task {
             do {
-                let loader = self.loader
-                guard let data = await Task.detached(priority: .utility, operation: {
-                    await withCheckedContinuation { continuation in
-                        loader.loadImage(source: source) { continuation.resume(returning: $0) }
-                    }
-                }).value else { throw CocoaError(.fileReadUnknown) }
-                struct Decoded: @unchecked Sendable { let image: CGImage }
-                let decoded = try await Task.detached {
-                    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                            kCGImageSourceCreateThumbnailFromImageAlways: true,
-                            kCGImageSourceThumbnailMaxPixelSize: 1600,
-                            kCGImageSourceCreateThumbnailWithTransform: true,
-                            kCGImageSourceShouldCacheImmediately: true
-                          ] as CFDictionary) else { throw CocoaError(.fileReadCorruptFile) }
-                    return Decoded(image: image)
+                let img = try await Task.detached(priority: .utility) { () throws -> CGImage in
+                    guard let data = await withCheckedContinuation({ c in loader.loadImage(source: source) { c.resume(returning: $0) } }) else { throw CocoaError(.fileReadUnknown) }
+                    let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1600,
+                                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+                    guard let src = CGImageSourceCreateWithData(data as CFData, nil), let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { throw CocoaError(.fileReadCorruptFile) }
+                    return cg
                 }.value
-                images.setObject(UIImage(cgImage: decoded.image), forKey: source as NSString,
-                                 cost: decoded.image.bytesPerRow * decoded.image.height)
+                images.setObject(UIImage(cgImage: img), forKey: source as NSString, cost: img.bytesPerRow * img.height)
             } catch { errors.setObject(error.localizedDescription as NSString, forKey: source as NSString) }
             loading.remove(source)
             NotificationCenter.default.post(name: Self.didLoad, object: self, userInfo: ["source": source])
         }
     }
-    deinit { loader.invalidate() }
 }
 
 class SourceCitationMarkdownView: MarkdownTextView {
@@ -56,82 +46,69 @@ class SourceCitationMarkdownView: MarkdownTextView {
         super.setContentImmediately(content)
         applySourceCitations()
     }
-
-    func applySourceCitations() {
-        SourceCitationPresentation.apply(to: self, fontSize: theme.fonts.body.pointSize)
-    }
-
+    func applySourceCitations() { SourceCitationPresentation.apply(to: self, fontSize: theme.fonts.body.pointSize) }
     override func layoutSubviews() {
         super.layoutSubviews()
-        // Table labels are attached as context views during upstream layout.
         applySourceCitations()
     }
 }
 
 final class ImageMarkdownView: SourceCitationMarkdownView {
+    private static let inlineRegex = try! NSRegularExpression(pattern: "\u{E000}IMAGE:([^\u{E001}]+)\u{E001}|\\[\\[([^\\]]+)\\]\\]")
     var containsImages = false
-    var images = LabImages.shared {
-        didSet { if oldValue !== images { invalidateInlineDecoration(); applySourceCitations() } }
-    }
-    var contentWidth: CGFloat = 680 {
-        didSet { if containsImages && contentWidth != oldValue { invalidateInlineDecoration(); applySourceCitations() } }
+    var images = LabImages.shared { didSet { if oldValue !== images { refreshDecoration() } } }
+    var contentWidth: CGFloat = 680 { didSet { if containsImages && contentWidth != oldValue { refreshDecoration() } } }
+    private func refreshDecoration() {
+        invalidateInlineDecoration()
+        applySourceCitations()
     }
 
     override func decorate(inlineText text: NSAttributedString, theme: MarkdownTheme) -> NSAttributedString {
-        let pattern = "\u{E000}IMAGE:([^\u{E001}]+)\u{E001}|\\[\\[([^\\]]+)\\]\\]"
-        let regex = try! NSRegularExpression(pattern: pattern)
-        let matches = regex.matches(in: text.string, range: NSRange(location: 0, length: text.length))
+        let raw = text.string, matches = Self.inlineRegex.matches(in: raw, range: NSRange(location: 0, length: text.length))
         guard !matches.isEmpty else { return text }
-        let result = NSMutableAttributedString(string: "")
+        let ns = raw as NSString, result = NSMutableAttributedString()
         var cursor = 0
-        for match in matches {
-            result.append(text.attributedSubstring(from: NSRange(location: cursor, length: match.range.location - cursor)))
-            if match.range(at: 1).location != NSNotFound {
-                let source = (text.string as NSString).substring(with: match.range(at: 1))
-                result.append(imageAttachment(source: source))
+        for m in matches {
+            result.append(text.attributedSubstring(from: NSRange(location: cursor, length: m.range.location - cursor)))
+            if m.range(at: 1).location != NSNotFound {
+                result.append(imageAttachment(source: ns.substring(with: m.range(at: 1))))
             } else {
-                let title = (text.string as NSString).substring(with: match.range(at: 2))
-                result.append(NSAttributedString(string: title, attributes: [
-                    .font: theme.fonts.body, .foregroundColor: theme.colors.highlight,
-                    .link: URL(string: "weibei-note:" + (title.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""))!
-                ]))
+                let title = ns.substring(with: m.range(at: 2)), enc = title.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
+                result.append(NSAttributedString(string: title, attributes: [.font: theme.fonts.body, .foregroundColor: theme.colors.highlight, .link: URL(string: "weibei-note:" + enc)!]))
             }
-            cursor = NSMaxRange(match.range)
+            cursor = NSMaxRange(m.range)
         }
         result.append(text.attributedSubstring(from: NSRange(location: cursor, length: text.length - cursor)))
         return result
     }
 
     private func imageAttachment(source: String) -> NSAttributedString {
-        let holder = ImageAttachment(source: source)
-        let container = UIView()
+        let holder = ImageAttachment(source: source), container = UIView(), child: UIView
         if let image = images.image(for: source) {
-            let width = min(contentWidth, image.size.width)
-            holder.size = CGSize(width: width, height: width * image.size.height / image.size.width)
-            let view = UIImageView(image: image)
-            view.frame = CGRect(origin: .zero, size: holder.size)
-            view.contentMode = .scaleAspectFit
-            view.isAccessibilityElement = true
-            view.accessibilityLabel = CatalystInterfaceCopy.text("图片：", "Image: ") + source
-            container.addSubview(view)
+            let w = min(contentWidth, image.size.width)
+            holder.size = CGSize(width: w, height: w * image.size.height / image.size.width)
+            let v = UIImageView(image: image)
+            (v.contentMode, v.isAccessibilityElement, v.accessibilityLabel) = (.scaleAspectFit, true, CatalystInterfaceCopy.text("图片：", "Image: ") + source)
+            child = v
         } else {
             holder.size = CGSize(width: min(contentWidth, 500), height: 96)
-            let status = UILabel(frame: CGRect(origin: .zero, size: holder.size))
-            status.numberOfLines = 0
-            status.font = .systemFont(ofSize: 14)
-            status.textColor = .secondaryLabel
-            status.text = images.error(for: source).map { CatalystInterfaceCopy.text("图片读取失败：", "Could not read the image: ") + $0 } ?? CatalystInterfaceCopy.text("图片准备中…", "Preparing the image…")
-            container.addSubview(status)
+            let s = UILabel()
+            (s.numberOfLines, s.font, s.textColor) = (0, .systemFont(ofSize: 14), .secondaryLabel)
+            s.text = images.error(for: source).map { CatalystInterfaceCopy.text("图片读取失败：", "Could not read the image: ") + $0 } ?? CatalystInterfaceCopy.text("图片准备中…", "Preparing the image…")
+            child = s
             images.load(source)
         }
-        container.frame.size = holder.size
-        holder.view = container
+        (child.frame, container.frame.size, holder.view) = (CGRect(origin: .zero, size: holder.size), holder.size, container)
+        container.addSubview(child)
         return holder.attributedString()
     }
 }
 
 private final class ImageAttachment: TextLabel.Attachment {
     let source: String
-    init(source: String) { self.source = source; super.init() }
+    init(source: String) {
+        self.source = source
+        super.init()
+    }
     override func attributedStringRepresentation() -> NSAttributedString { NSAttributedString(string: "[图片：\(source)]") }
 }

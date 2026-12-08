@@ -1,965 +1,448 @@
 import SwiftUI
 import WeiBeiCore
 
-// MARK: - 连接卡片(Settings → 对话)
-//
-// 设计定稿(2026-09-29 交付/2026-09-29-对话设置页优化设计-v2.html):
-// 每个配置一张两行锁定卡——服务商标志 + 模型名标题,副行是密钥尾号(点击钻入更换)
-// 与联网搜索状态图标。选中的卡抬升全彩,未选中整卡降灰,点卡即切换。
-// 密钥编辑行在标志下方展开,标志本身不跟着下移。
-// 增(虚线卡)删(右键)改(模型菜单/密钥钻入)选(点卡)都在卡列内完成,
-// 卡面上没有常驻按钮,也没有「密钥已保存」这类常态文字。
-
 struct AgentConnectionCardsView: View {
     @EnvironmentObject private var store: WorkspaceStore
     @ObservedObject private var oauthService = AgentAccountService.shared
 
-    @State private var addingCard = false
-    @State private var keyEditProfileID: UUID?
-    @State private var subscriptionDetailProfileID: UUID?
-    @State private var keyDraft = ""
-    @State private var webSearchHover = false
-    @State private var probeState = AgentConnectionProbeState()
-    @State private var showsManualModel = false
-    @State private var manualModelDraft = ""
-    @State private var showsEndpointEditor = false
-    @State private var endpointDraft = ""
-    @State private var endpointError: String?
+    private enum SheetEditor: String, Identifiable {
+        case manualModel, endpoint
+        var id: String { rawValue }
+    }
 
-    private var probingProfileID: UUID? { probeState.probingProfileID }
+    private struct UIState {
+        var addingCard = false, webSearchHover = false
+        var keyEditProfileID: UUID? = nil, subscriptionDetailProfileID: UUID? = nil
+        var keyDraft = "", sheetDraft = "", sheetError: String? = nil
+        var activeSheet: SheetEditor? = nil
+        var probeState = AgentConnectionProbeState()
+    }
+
+    @State private var ui = UIState()
+
+    private var trimmedModelName: String { store.modelName.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var probingProfileID: UUID? { ui.probeState.probingProfileID }
+    private var activeModelRequestID: String {
+        store.activeAgentProfileID.uuidString + store.agentProviderID.rawValue + store.agentBaseURL + store.agentAuthMethod.rawValue
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(store.ui("连接", "Connections"))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(WeiBeiTheme.tertiaryInk)
-                .padding(.bottom, 6)
-
+            Text(store.ui("连接", "Connections")).font(.system(size: 12, weight: .semibold)).foregroundStyle(WeiBeiTheme.tertiaryInk).padding(.bottom, 6)
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(store.agentCredentialProfiles) { profile in
-                    connectionCard(profile)
-                }
-                addTile
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(store.agentCredentialProfiles) { connectionCard($0) }
+                Group {
+                    if ui.addingCard {
+                        AgentConnectionSetupView(onConnected: { ui.addingCard = false }, onCancel: { ui.addingCard = false })
+                    } else {
+                        Button { ui.addingCard = true } label: {
+                            Label(store.ui("添加连接", "Add Connection"), systemImage: "plus")
+                                .font(.system(size: 13, weight: .medium)).foregroundStyle(WeiBeiTheme.tertiaryInk)
+                                .frame(maxWidth: .infinity).frame(height: 52).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WeiBeiTheme.hairline.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: 460, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .task(id: activeModelRequestID) {
-            refreshActiveModels()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentOAuthDidSucceed)) { _ in
-            probeState.invalidateAll()
-            refreshActiveModels()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentCredentialsDidChange)) { _ in
-            probeState.invalidateAll()
-            refreshActiveModels()
-        }
-        .sheet(isPresented: $showsManualModel) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(store.ui("手动输入模型 ID", "Enter model ID"))
-                    .font(.headline)
-                TextField(store.ui("模型 ID", "Model ID"), text: $manualModelDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("connection-manual-model-input")
-                HStack {
-                    Button(store.ui("取消", "Cancel")) { showsManualModel = false }
-                    Spacer()
-                    Button(store.ui("保存", "Save")) {
-                        guard store.saveManualAgentModel(manualModelDraft) else { return }
-                        showsManualModel = false
-                    }
-                    .disabled(manualModelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("connection-manual-model-save")
-                }
-            }
-            .padding(24)
-            .frame(minWidth: 320)
-        }
-        .sheet(isPresented: $showsEndpointEditor) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(store.ui("服务地址", "Service URL")).font(.headline)
-                TextField("https://…", text: $endpointDraft).textFieldStyle(.roundedBorder)
-                if let endpointError { Text(endpointError).foregroundStyle(WeiBeiTheme.failure) }
-                HStack {
-                    Button(store.ui("取消", "Cancel")) { showsEndpointEditor = false }
-                    Spacer()
-                    Button(store.ui("保存", "Save")) {
-                        do {
-                            let endpoint = try AgentProviderEndpoint(provider: store.agentProviderID, baseURL: endpointDraft)
-                            store.updateAgentBaseURL(endpoint.baseURL ?? "")
-                            probeState.invalidate(store.activeAgentProfileID)
-                                            endpointError = nil
-                            showsEndpointEditor = false
-                            refreshActiveModels()
-                        } catch {
-                            endpointError = store.ui("请输入有效的服务地址", "Enter a valid service URL")
-                        }
-                    }
-                }
-            }.padding(24).frame(minWidth: 360)
-        }
-        .onChange(of: store.activeAgentProfileID) { previous, _ in
-            // 绿和红只属于刚测完的这一眼。离开这张卡就收掉，再点回来不接着亮。
-            probeState.invalidate(previous)
-        }
+        .task(id: activeModelRequestID) { refreshActiveModels() }
+        .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentOAuthDidSucceed)) { _ in resetProbeAndModels() }
+        .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentCredentialsDidChange)) { _ in resetProbeAndModels() }
+        .sheet(item: $ui.activeSheet) { sheetEditorView($0) }
+        .onChange(of: store.activeAgentProfileID) { previous, _ in ui.probeState.invalidate(previous) }
     }
 
-    // MARK: 单张卡
+    private func ensureSelected(_ profile: AgentCredentialProfile) {
+        if store.activeAgentProfileID != profile.id { store.selectAgentCredentialProfile(profile.id) }
+    }
+
+    private func resetProbeAndModels() {
+        ui.probeState.invalidateAll()
+        refreshActiveModels()
+    }
+
+    private func refreshActiveModels() {
+        guard !store.agentCredentialProfiles.isEmpty else { return }
+        oauthService.refreshModels(provider: store.agentProviderID, baseURL: store.agentBaseURL, authMethod: store.agentAuthMethod)
+    }
+
+    private func actionButton(_ title: String, active: Bool = false, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).buttonStyle(WeiBeiTextActionButtonStyle(active: active)).disabled(disabled)
+    }
+
+    private func sheetEditorView(_ kind: SheetEditor) -> some View {
+        let isManual = kind == .manualModel
+        return VStack(alignment: .leading, spacing: 16) {
+            Text(isManual ? store.ui("手动输入模型 ID", "Enter model ID") : store.ui("服务地址", "Service URL")).font(.headline)
+            TextField(isManual ? store.ui("模型 ID", "Model ID") : "https://…", text: $ui.sheetDraft)
+                .textFieldStyle(.roundedBorder).accessibilityIdentifier(isManual ? "connection-manual-model-input" : "")
+            if let error = ui.sheetError { Text(error).foregroundStyle(WeiBeiTheme.failure) }
+            HStack {
+                Button(store.ui("取消", "Cancel")) { ui.activeSheet = nil }
+                Spacer()
+                Button(store.ui("保存", "Save")) {
+                    if isManual {
+                        if store.saveManualAgentModel(ui.sheetDraft) { ui.activeSheet = nil }
+                    } else if let endpoint = try? AgentProviderEndpoint(provider: store.agentProviderID, baseURL: ui.sheetDraft) {
+                        store.updateAgentBaseURL(endpoint.baseURL ?? "")
+                        ui.probeState.invalidate(store.activeAgentProfileID)
+                        (ui.sheetError, ui.activeSheet) = (nil, nil)
+                        refreshActiveModels()
+                    } else {
+                        ui.sheetError = store.ui("请输入有效的服务地址", "Enter a valid service URL")
+                    }
+                }
+                .disabled(isManual && ui.sheetDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier(isManual ? "connection-manual-model-save" : "")
+            }
+        }
+        .padding(24).frame(minWidth: isManual ? 320 : 360)
+    }
 
     private func connectionCard(_ profile: AgentCredentialProfile) -> some View {
         let selected = profile.id == store.activeAgentProfileID
-        return ConnCardShell(selected: selected, ring: probeRing(for: profile)) {
+        let ring: ConnProbeRing = !selected ? .none
+            : probingProfileID == profile.id ? .running
+            : (ui.probeState.marks[profile.id].map { $0.ok ? .alive : .dead } ?? .none)
+        return ConnCardShell(selected: selected, ring: ring) {
             store.selectAgentCredentialProfile(profile.id)
-            keyEditProfileID = nil
-            subscriptionDetailProfileID = nil
+            (ui.keyEditProfileID, ui.subscriptionDetailProfileID) = (nil, nil)
         } content: {
-            if selected {
-                selectedBody(profile)
-            } else {
-                briefBody(profile)
-            }
+            if selected { selectedBody(profile) } else { briefBody(profile) }
         }
         .contextMenu {
             if selected, profile.provider.showsBaseURLField || !profile.baseURL.isEmpty {
-                Button(store.ui("编辑服务地址…", "Edit service URL…")) {
-                    endpointDraft = profile.baseURL
-                    endpointError = nil
-                    showsEndpointEditor = true
-                }
+                Button(store.ui("编辑服务地址…", "Edit service URL…")) { (ui.sheetDraft, ui.sheetError, ui.activeSheet) = (profile.baseURL, nil, .endpoint) }
             }
-            if !selected {
-                Button(store.ui("设为使用中", "Set as Active")) {
-                    store.selectAgentCredentialProfile(profile.id)
-                }
-            }
+            if !selected { Button(store.ui("设为使用中", "Set as Active")) { store.selectAgentCredentialProfile(profile.id) } }
             Button(store.ui("删除连接", "Delete Connection"), role: .destructive) {
-                deleteConnection(profile)
+                ui.probeState.invalidate(profile.id)
+                ensureSelected(profile)
+                store.deleteActiveAgentCredentialProfile()
             }
         }
     }
 
-    /// 选中卡:服务商标志 + 模型名标题。副行是密钥尾号，或订阅的登录状态。展开行在标志下方。
     private func selectedBody(_ profile: AgentCredentialProfile) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 18) {
+        let showSub = (oauthService.isLoggingIn && oauthService.loginTargetProfileID == profile.id)
+            || (method(for: profile) == .subscription && (ui.subscriptionDetailProfileID == profile.id || (oauthService.isLoggingIn && profile.id == store.activeAgentProfileID)))
+        let note: String? = if let mark = ui.probeState.marks[profile.id], !mark.ok { mark.text }
+            else if profile.id != store.activeAgentProfileID || probingProfileID != nil { nil }
+            else if let failure = oauthService.modelListFailure, failure != .superseded { modelListFailureText(failure) }
+            else { oauthService.modelListMessage.map { store.ui($0.chinese, $0.english) } }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 18) {
                 ProviderLogo(provider: profile.provider)
-
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 8) {
                         modelMenuButton(profile)
-                        if let note = statusNote(for: profile) {
-                            Text(note)
-                                .font(ConnType.detail)
-                                .foregroundStyle(WeiBeiTheme.accent)
-                                .lineLimit(1)
-                        }
+                        if let note { Text(note).font(.system(size: 12)).foregroundStyle(WeiBeiTheme.accent).lineLimit(1) }
                     }
-
-                    HStack(alignment: .center, spacing: 8) {
-                        if method(for: profile) == .subscription {
-                            subscriptionStatusButton(profile)
-                        } else if hasAPIKey(profile) {
-                            keyTailButton(profile)
-                        } else {
-                            Button {
-                                keyDraft = ""
-                                keyEditProfileID = profile.id
-                                subscriptionDetailProfileID = nil
-                            } label: {
-                                Text(store.ui("待填密钥", "API key needed"))
-                                    .font(ConnType.pill)
-                                    .fontWeight(.semibold)
-                                    .foregroundStyle(ConnType.warn)
-                            }
-                            .buttonStyle(.plain)
-                            .help(store.ui("点击粘贴密钥", "Click to paste the API key"))
-                        }
-                        HStack(alignment: .center, spacing: 0) {
+                    HStack(spacing: 8) {
+                        credentialStatusControl(profile)
+                        HStack(spacing: 0) {
                             webSearchBadge(profile)
                             probeButton(profile)
                         }
                     }
                 }
             }
-
-            if keyEditProfileID == profile.id {
-                keyEditor(profile)
-            }
-            if showsSubscriptionDetail(profile) {
-                subscriptionDetail(profile)
-            }
+            if ui.keyEditProfileID == profile.id { keyEditor(profile) }
+            if showSub { subscriptionDetail(profile) }
             if let error = oauthService.lastError, profile.id == store.activeAgentProfileID {
-                Text(store.ui(error.chinese, error.english))
-                    .font(ConnType.detail)
-                    .foregroundStyle(WeiBeiTheme.failure)
+                Text(store.ui(error.chinese, error.english)).font(.system(size: 12)).foregroundStyle(WeiBeiTheme.failure)
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
+        .padding(.horizontal, 18).padding(.vertical, 16)
     }
 
-    /// 未选中卡:整卡降灰,单行。
     private func briefBody(_ profile: AgentCredentialProfile) -> some View {
-        HStack(alignment: .center, spacing: 14) {
+        let status = method(for: profile) != .subscription ? (keyTail(profile) ?? store.ui("待填密钥", "API key needed"))
+            : store.agentAuthenticationStatus.requiresLogin(for: profile.provider) ? store.ui("需要重新登录", "Sign in again")
+            : (oauthService.isLinked(profile.provider) ? store.ui("已连接", "Linked") : store.ui("待登录", "Sign-in needed"))
+        return HStack(spacing: 14) {
             ProviderLogo(provider: profile.provider, dimmed: true)
-
-            Text(profile.provider.label(language: store.interfaceLanguage))
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(WeiBeiTheme.secondaryInk)
-                .lineLimit(1)
-
+            Text(profile.provider.label(language: store.interfaceLanguage)).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(1)
             Spacer(minLength: 12)
-
-            Text(briefStatus(profile))
-                .font(ConnType.detail)
-                .foregroundStyle(WeiBeiTheme.tertiaryInk)
-                .lineLimit(1)
+            Text(status).font(.system(size: 12)).foregroundStyle(WeiBeiTheme.tertiaryInk).lineLimit(1)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 13)
+        .padding(.horizontal, 20).padding(.vertical, 13)
     }
 
-    /// 密钥尾号副行按钮:点击钻入更换。
-    private func keyTailButton(_ profile: AgentCredentialProfile) -> some View {
-        Button {
-            keyDraft = ""
-            keyEditProfileID = keyEditProfileID == profile.id ? nil : profile.id
-        } label: {
-            HStack(spacing: 5) {
-                Text(keyTail(profile) ?? "sk-••••")
-                    .font(ConnType.detail)
-                    .foregroundStyle(WeiBeiTheme.secondaryInk)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(WeiBeiTheme.tertiaryInk)
-                    .rotationEffect(.degrees(keyEditProfileID == profile.id ? 90 : 0))
-            }
-        }
-        .buttonStyle(.plain)
-        .help(store.ui("更换密钥", "Replace the API key"))
-    }
-
-    /// 密钥钻入行:输入框 + 保存/取消,只在编辑时出现。
-    @ViewBuilder
-    private func keyEditor(_ profile: AgentCredentialProfile) -> some View {
-        HStack(spacing: 12) {
-            SecureField(
-                "",
-                text: $keyDraft,
-                prompt: Text(store.ui("粘贴新密钥", "Paste a new API key"))
-                    .foregroundStyle(WeiBeiTheme.placeholderInk)
-            )
-            .textFieldStyle(.plain)
-            .weiBeiText(13)
-            .foregroundColor(WeiBeiTheme.ink)
-            .weibeiInputSurface(active: true, height: 36)
-            .frame(maxWidth: 320)
-
-            Button(store.ui("保存", "Save")) {
-                saveKey(for: profile)
-            }
-            .buttonStyle(WeiBeiTextActionButtonStyle(active: !oauthService.isLoggingIn))
-            .disabled(oauthService.isLoggingIn || keyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            Button(store.ui("取消", "Cancel")) {
-                keyEditProfileID = nil
-                keyDraft = ""
-            }
-            .buttonStyle(WeiBeiTextActionButtonStyle())
-
-            if oauthService.isLoggingIn {
-                ProgressView()
-                    .controlSize(.small)
-            }
-            if authTypes(for: profile.provider).contains(.oauth) {
-                Button(store.ui("改用账号登录", "Use account sign-in")) {
-                    keyEditProfileID = nil
-                    keyDraft = ""
-                    beginSubscriptionLogin(profile)
-                }
-                .buttonStyle(WeiBeiTextActionButtonStyle(active: !oauthService.isLoggingIn))
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    /// 订阅副行:已连接可展开重新登录/断开;未登录直接走浏览器。
-    private func subscriptionStatusButton(_ profile: AgentCredentialProfile) -> some View {
-        let linked = oauthService.isLinked(profile.provider)
-        let needsLogin = store.agentAuthenticationStatus.requiresLogin(for: profile.provider)
-        let title: String = {
-            if oauthService.isLoggingIn, profile.id == store.activeAgentProfileID {
-                return store.ui("登录中…", "Signing in…")
-            }
-            if needsLogin { return store.ui("需要重新登录", "Sign in again") }
-            if linked { return store.ui("已连接", "Linked") }
-            return store.ui("浏览器登录", "Sign in with browser")
-        }()
-        let quiet = linked && !needsLogin && !oauthService.isLoggingIn
-        return Button {
-            if quiet {
-                subscriptionDetailProfileID = subscriptionDetailProfileID == profile.id ? nil : profile.id
-            } else {
-                beginSubscriptionLogin(profile)
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Text(title)
-                    .font(ConnType.pill)
-                    .fontWeight(quiet ? .regular : .semibold)
-                    .foregroundStyle(quiet ? WeiBeiTheme.secondaryInk : ConnType.warn)
-                if quiet {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(WeiBeiTheme.tertiaryInk)
-                        .rotationEffect(.degrees(subscriptionDetailProfileID == profile.id ? 90 : 0))
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .help(store.ui(
-            "用浏览器授权这个服务的账号",
-            "Authorize this service's account in the browser"
-        ))
-    }
-
-    @ViewBuilder
-    private func subscriptionDetail(_ profile: AgentCredentialProfile) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Button(store.ui(
-                    oauthService.isLinked(profile.provider) ? "重新登录" : "浏览器登录",
-                    oauthService.isLinked(profile.provider) ? "Sign in again" : "Sign in with browser"
-                )) {
-                    beginSubscriptionLogin(profile)
-                }
-                .buttonStyle(WeiBeiTextActionButtonStyle(active: !oauthService.isLoggingIn))
-                .disabled(oauthService.isLoggingIn)
-
-                if oauthService.isLinked(profile.provider) {
-                    Button(store.ui("断开", "Disconnect")) {
-                        if profile.id != store.activeAgentProfileID {
-                            store.selectAgentCredentialProfile(profile.id)
-                        }
-                        oauthService.logout(profile.provider)
-                        subscriptionDetailProfileID = nil
-                    }
-                    .buttonStyle(WeiBeiTextActionButtonStyle())
-                }
-                if oauthService.isLoggingIn {
-                    Button(store.ui("取消", "Cancel")) { oauthService.cancelLogin() }
-                        .buttonStyle(WeiBeiTextActionButtonStyle())
-                }
-                if authTypes(for: profile.provider).contains(.apiKey) {
-                    Button(store.ui("改用 API 密钥", "Use an API key")) {
-                        if profile.id != store.activeAgentProfileID {
-                            store.selectAgentCredentialProfile(profile.id)
-                        }
-                        subscriptionDetailProfileID = nil
-                        keyDraft = ""
-                        keyEditProfileID = profile.id
-                    }
-                    .buttonStyle(WeiBeiTextActionButtonStyle())
-                    .disabled(oauthService.isLoggingIn)
-                }
-            }
-
-            if oauthService.isLoggingIn, let code = oauthService.authorizationCode {
-                HStack(spacing: 12) {
-                    Text(code)
-                        .font(.system(.title3, design: .monospaced))
-                        .textSelection(.enabled)
-                    if let url = oauthService.authorizationURL {
-                        Link(store.ui("打开授权页", "Open authorization page"), destination: url)
-                    }
-                }
-            }
-            if oauthService.isLoggingIn, let progress = oauthService.statusMessage {
-                Text(store.ui(progress.chinese, progress.english))
-                    .font(ConnType.detail)
-                    .foregroundStyle(WeiBeiTheme.secondaryInk)
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    /// 和配置卡同一栏宽。点开后就地展开，不盖遮罩，不另开小窗。
-    @ViewBuilder
-    private var addTile: some View {
-        if addingCard {
-            AgentConnectionSetupView(onConnected: { addingCard = false }, onCancel: { addingCard = false })
+    private func credentialStatusControl(_ profile: AgentCredentialProfile) -> some View {
+        let cfg: (title: String, quiet: Bool, chevron: Bool?, help: String, action: () -> Void)
+        if method(for: profile) == .subscription {
+            let linked = oauthService.isLinked(profile.provider), needsLogin = store.agentAuthenticationStatus.requiresLogin(for: profile.provider)
+            let loggingIn = oauthService.isLoggingIn && profile.id == store.activeAgentProfileID
+            let quiet = linked && !needsLogin && !oauthService.isLoggingIn
+            let title = loggingIn ? store.ui("登录中…", "Signing in…")
+                : needsLogin ? store.ui("需要重新登录", "Sign in again")
+                : linked ? store.ui("已连接", "Linked") : store.ui("浏览器登录", "Sign in with browser")
+            cfg = (title, quiet, quiet ? (ui.subscriptionDetailProfileID == profile.id) : nil,
+                   store.ui("用浏览器授权这个服务的账号", "Authorize this service's account in the browser"), {
+                if quiet { ui.subscriptionDetailProfileID = ui.subscriptionDetailProfileID == profile.id ? nil : profile.id } else { beginSubscriptionLogin(profile) }
+            })
+        } else if oauthService.connectionAPIKey(provider: profile.provider, baseURL: profile.baseURL)?.isEmpty == false {
+            cfg = (keyTail(profile) ?? "sk-••••", true, ui.keyEditProfileID == profile.id, store.ui("更换密钥", "Replace the API key"), {
+                (ui.keyDraft, ui.keyEditProfileID) = ("", ui.keyEditProfileID == profile.id ? nil : profile.id)
+            })
         } else {
-            Button {
-                addingCard = true
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(store.ui("添加连接", "Add Connection"))
-                        .font(.system(size: 13, weight: .medium))
+            cfg = (store.ui("待填密钥", "API key needed"), false, nil, store.ui("点击粘贴密钥", "Click to paste the API key"), {
+                (ui.keyDraft, ui.keyEditProfileID, ui.subscriptionDetailProfileID) = ("", profile.id, nil)
+            })
+        }
+        return Button(action: cfg.action) {
+            HStack(spacing: 5) {
+                Text(cfg.title).font(.system(size: 12, weight: cfg.quiet ? .regular : .semibold)).foregroundStyle(cfg.quiet ? WeiBeiTheme.secondaryInk : Self.warnColor)
+                if let chevron = cfg.chevron {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(WeiBeiTheme.tertiaryInk).rotationEffect(.degrees(chevron ? 90 : 0))
                 }
-                .foregroundStyle(WeiBeiTheme.tertiaryInk)
-                .frame(maxWidth: .infinity)
-                .frame(height: 52)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(WeiBeiTheme.hairline.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            )
         }
+        .buttonStyle(.plain).help(cfg.help)
     }
 
-    // MARK: 片段
-
-    private func probeRing(for profile: AgentCredentialProfile) -> ConnProbeRing {
-        guard profile.id == store.activeAgentProfileID else { return .none }
-        if probingProfileID == profile.id { return .running }
-        switch probeState.marks[profile.id]?.ok {
-        case true: return .alive
-        case false: return .dead
-        case nil: return .none
+    private func keyEditor(_ profile: AgentCredentialProfile) -> some View {
+        let busy = oauthService.isLoggingIn
+        return HStack(spacing: 12) {
+            SecureField("", text: $ui.keyDraft, prompt: Text(store.ui("粘贴新密钥", "Paste a new API key")).foregroundStyle(WeiBeiTheme.placeholderInk))
+                .textFieldStyle(.plain).weiBeiText(13).foregroundColor(WeiBeiTheme.ink).weibeiInputSurface(active: true, height: 36).frame(maxWidth: 320)
+            actionButton(store.ui("保存", "Save"), active: !busy, disabled: busy || ui.keyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                guard store.agentCredentialProfiles.contains(where: { $0.id == profile.id }),
+                      oauthService.startAPIKeyLogin(ui.keyDraft, provider: profile.provider, baseURL: profile.baseURL) else { return }
+                ensureSelected(profile)
+                ui.probeState.invalidate(profile.id)
+                store.setAgentAuthMethod(.apiKey)
+                (ui.keyEditProfileID, ui.keyDraft) = (nil, "")
+            }
+            actionButton(store.ui("取消", "Cancel")) { (ui.keyEditProfileID, ui.keyDraft) = (nil, "") }
+            if busy { ProgressView().controlSize(.small) }
+            if oauthService.authTypes(for: profile.provider).contains(.oauth) {
+                actionButton(store.ui("改用账号登录", "Use account sign-in"), active: !busy) {
+                    (ui.keyEditProfileID, ui.keyDraft) = (nil, "")
+                    beginSubscriptionLogin(profile)
+                }
+            }
         }
+        .padding(.top, 2)
     }
 
-    /// 失败才写在这张卡上，而且只留到离开这张卡。成功不写字，说明在悬停里。
-    private func statusNote(for profile: AgentCredentialProfile) -> String? {
-        if let mark = probeState.marks[profile.id], !mark.ok {
-            return mark.text
+    private func subscriptionDetail(_ profile: AgentCredentialProfile) -> some View {
+        let linked = oauthService.isLinked(profile.provider), busy = oauthService.isLoggingIn
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                actionButton(store.ui(linked ? "重新登录" : "浏览器登录", linked ? "Sign in again" : "Sign in with browser"), active: !busy, disabled: busy) {
+                    beginSubscriptionLogin(profile)
+                }
+                if linked {
+                    actionButton(store.ui("断开", "Disconnect")) {
+                        ensureSelected(profile)
+                        oauthService.logout(profile.provider)
+                        ui.subscriptionDetailProfileID = nil
+                    }
+                }
+                if busy { actionButton(store.ui("取消", "Cancel")) { oauthService.cancelLogin() } }
+                if oauthService.authTypes(for: profile.provider).contains(.apiKey) {
+                    actionButton(store.ui("改用 API 密钥", "Use an API key"), disabled: busy) {
+                        ensureSelected(profile)
+                        (ui.subscriptionDetailProfileID, ui.keyDraft, ui.keyEditProfileID) = (nil, "", profile.id)
+                    }
+                }
+            }
+            if busy, let code = oauthService.authorizationCode {
+                HStack(spacing: 12) {
+                    Text(code).font(.system(.title3, design: .monospaced)).textSelection(.enabled)
+                    if let url = oauthService.authorizationURL { Link(store.ui("打开授权页", "Open authorization page"), destination: url) }
+                }
+            }
+            if busy, let progress = oauthService.statusMessage {
+                Text(store.ui(progress.chinese, progress.english)).font(.system(size: 12)).foregroundStyle(WeiBeiTheme.secondaryInk)
+            }
         }
-        guard profile.id == store.activeAgentProfileID, probingProfileID == nil else { return nil }
-        if let failure = oauthService.modelListFailure, failure != .superseded {
-            return modelListFailureText(failure)
-        }
-        if let message = oauthService.modelListMessage {
-            return store.ui(message.chinese, message.english)
-        }
-        return nil
-    }
-
-    private func probeHelp(for profile: AgentCredentialProfile) -> String {
-        if probingProfileID == profile.id {
-            return store.ui("正在确认这组凭据", "Checking this credential")
-        }
-        if let mark = probeState.marks[profile.id] {
-            return mark.text
-        }
-        return store.ui("确认这组凭据是否还能连通", "Check whether this credential still connects")
+        .padding(.top, 2)
     }
 
     private func probeButton(_ profile: AgentCredentialProfile) -> some View {
-        Button {
+        let help = probingProfileID == profile.id
+            ? store.ui("正在确认这组凭据", "Checking this credential")
+            : (ui.probeState.marks[profile.id]?.text ?? store.ui("确认这组凭据是否还能连通", "Check whether this credential still connects"))
+        return Button {
             guard probingProfileID == nil else { return }
-            let requestID = probeState.begin(profile.id)
-            let provider = profile.provider
-            let baseURL = profile.baseURL
-            let authMethod = method(for: profile)
+            let requestID = ui.probeState.begin(profile.id), authMethod = method(for: profile)
             Task {
-                await runProbe(
-                    profileID: profile.id,
-                    requestID: requestID,
-                    provider: provider,
-                    baseURL: baseURL,
-                    authMethod: authMethod
-                )
+                let started = Date()
+                let result = await oauthService.probeConnection(provider: profile.provider, baseURL: profile.baseURL, authMethod: authMethod)
+                let elapsed = Date().timeIntervalSince(started)
+                if elapsed < 1.2, profile.id == store.activeAgentProfileID { try? await Task.sleep(nanoseconds: UInt64((1.2 - elapsed) * 1_000_000_000)) }
+                guard ui.probeState.isCurrent(profile.id, requestID: requestID) else { return }
+                guard profile.id == store.activeAgentProfileID else { return ui.probeState.invalidate(profile.id) }
+                switch result {
+                case .success(let count):
+                    ui.probeState.complete(profile.id, requestID: requestID, mark: .init(text: store.ui("凭据可用，\(count) 个模型", "Credential works, \(count) models"), ok: true))
+                case .failure(.superseded): ui.probeState.invalidate(profile.id)
+                case .failure(let failure):
+                    ui.probeState.complete(profile.id, requestID: requestID, mark: .init(text: modelListFailureText(failure), ok: false))
+                }
             }
         } label: {
-            // 图标只表示「测一次」。进行中和结果都在卡片边缘，不把按钮改成转圈、对勾或感叹号。
-            Image(systemName: "waveform.path.ecg")
-                .font(.system(size: 12))
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(WeiBeiTheme.secondaryInk)
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
+            Image(systemName: "waveform.path.ecg").font(.system(size: 12)).symbolRenderingMode(.monochrome)
+                .foregroundStyle(WeiBeiTheme.secondaryInk).frame(width: 22, height: 22).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .help(probeHelp(for: profile))
-    }
-
-    private func runProbe(
-        profileID: UUID,
-        requestID: UUID,
-        provider: AgentProviderID,
-        baseURL: String,
-        authMethod: AgentAuthMethod
-    ) async {
-        let started = Date()
-        let result = await oauthService.probeConnection(
-            provider: provider,
-            baseURL: baseURL,
-            authMethod: authMethod
-        )
-        let elapsed = Date().timeIntervalSince(started)
-        if elapsed < 1.2, profileID == store.activeAgentProfileID {
-            let rest = UInt64((1.2 - elapsed) * 1_000_000_000)
-            try? await Task.sleep(nanoseconds: rest)
-        }
-        guard probeState.isCurrent(profileID, requestID: requestID) else { return }
-        guard profileID == store.activeAgentProfileID else {
-            probeState.invalidate(profileID)
-            return
-        }
-        switch result {
-        case .success(let count):
-            probeState.complete(profileID, requestID: requestID, mark: .init(
-                text: store.ui("凭据可用，\(count) 个模型", "Credential works, \(count) models"),
-                ok: true
-            ))
-        case .failure(let failure):
-            guard failure != .superseded else { probeState.invalidate(profileID); return }
-            probeState.complete(profileID, requestID: requestID, mark: .init(text: modelListFailureText(failure), ok: false))
-        }
+        .buttonStyle(.plain).help(help)
     }
 
     private func modelListFailureText(_ failure: AgentAccountService.ModelListFailure) -> String {
         switch failure {
-        case .missingCredential:
-            return store.ui("没有密钥或登录", "No key or sign-in")
-        case .missingBaseURL:
-            return store.ui("缺少服务地址", "Missing service address")
-        case .rejected:
-            return store.ui("服务商拒绝了这组凭据", "The provider rejected this credential")
-        case .signInExpired:
-            return store.ui("登录已失效", "Sign-in expired")
-        case .superseded:
-            return ""
-        case .http(let status):
-            return store.ui("服务商返回 \(status)", "The provider returned \(status)")
-        case .offline:
-            return store.ui("网络没有连上", "The network did not connect")
-        case .unreadable:
-            return store.ui("连上了，但没有读到模型名单", "Connected, but the model list was unreadable")
+        case .missingCredential: store.ui("没有密钥或登录", "No key or sign-in")
+        case .missingBaseURL: store.ui("缺少服务地址", "Missing service address")
+        case .rejected: store.ui("服务商拒绝了这组凭据", "The provider rejected this credential")
+        case .signInExpired: store.ui("登录已失效", "Sign-in expired")
+        case .superseded: ""
+        case .http(let status): store.ui("服务商返回 \(status)", "The provider returned \(status)")
+        case .offline: store.ui("网络没有连上", "The network did not connect")
+        case .unreadable: store.ui("连上了，但没有读到模型名单", "Connected, but the model list was unreadable")
         }
     }
 
     private func webSearchBadge(_ profile: AgentCredentialProfile) -> some View {
         let supported = NativeProviderRouting.offersWebSearch(provider: profile.provider, model: store.modelName)
-        let tip = webSearchTip(provider: profile.provider, supported: supported)
         let color = supported ? WeiBeiTheme.link : WeiBeiTheme.secondaryInk
+        let tip = trimmedModelName.isEmpty ? store.ui("联网搜索：先选定模型", "Web search: choose a model first")
+            : supported ? store.ui("联网搜索：这个模型支持，需要时由服务商联网", "Web search: this model can search when it needs to")
+            : NativeProviderRouting.route(profile.provider).webSearch == .none
+                ? store.ui("联网搜索：该服务不提供", "Web search: this service does not offer it")
+                : store.ui("联网搜索：这个模型不提供", "Web search: this model does not offer it")
         return ZStack {
-            Image(systemName: "globe")
-                .font(.system(size: 12))
-                .symbolRenderingMode(.monochrome)
-                .foregroundStyle(color)
-            if !supported {
-                Capsule()
-                    .fill(color)
-                    .frame(width: 1.4, height: 15)
-                    .rotationEffect(.degrees(-48))
-            }
+            Image(systemName: "globe").font(.system(size: 12)).symbolRenderingMode(.monochrome).foregroundStyle(color)
+            if !supported { Capsule().fill(color).frame(width: 1.4, height: 15).rotationEffect(.degrees(-48)) }
         }
-        .frame(width: 22, height: 22)
-        .contentShape(Rectangle())
-        .onHover { webSearchHover = $0 }
+        .frame(width: 22, height: 22).contentShape(Rectangle()).onHover { ui.webSearchHover = $0 }
         .overlay(alignment: .top) {
-            if webSearchHover {
-                connHoverTip(tip)
+            if ui.webSearchHover {
+                Text(tip).font(.system(size: 11)).foregroundStyle(Color(red: 0.976, green: 0.945, blue: 0.871))
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WeiBeiTheme.chrome))
+                    .fixedSize().offset(y: -36).allowsHitTesting(false)
             }
         }
-        .zIndex(webSearchHover ? 2 : 0)
-    }
-
-    private func webSearchTip(provider: AgentProviderID, supported: Bool) -> String {
-        let model = store.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if model.isEmpty {
-            return store.ui("联网搜索：先选定模型", "Web search: choose a model first")
-        }
-        if supported {
-            return store.ui("联网搜索：这个模型支持，需要时由服务商联网", "Web search: this model can search when it needs to")
-        }
-        if NativeProviderRouting.route(provider).webSearch == .none {
-            return store.ui("联网搜索：该服务不提供", "Web search: this service does not offer it")
-        }
-        return store.ui("联网搜索：这个模型不提供", "Web search: this model does not offer it")
-    }
-
-    /// Mac Catalyst 上 SwiftUI 的 help 不会弹出。说明画在图标上方，不参与布局，也不带动卡片上的其他动画。
-    private func connHoverTip(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11))
-            .foregroundStyle(Color(red: 0.976, green: 0.945, blue: 0.871))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(WeiBeiTheme.chrome))
-            .fixedSize()
-            .offset(y: -36)
-            .allowsHitTesting(false)
+        .zIndex(ui.webSearchHover ? 2 : 0)
     }
 
     private func keyTail(_ profile: AgentCredentialProfile) -> String? {
-        guard let key = oauthService.connectionAPIKey(provider: profile.provider, baseURL: profile.baseURL),
-              key.count > 4 else { return nil }
+        guard let key = oauthService.connectionAPIKey(provider: profile.provider, baseURL: profile.baseURL), key.count > 4 else { return nil }
         return String(key.prefix(7)) + "••••••••"
-    }
-
-    private func saveKey(for profile: AgentCredentialProfile) {
-        guard store.agentCredentialProfiles.contains(where: { $0.id == profile.id }),
-              oauthService.startAPIKeyLogin(keyDraft, provider: profile.provider, baseURL: profile.baseURL) else { return }
-        if profile.id != store.activeAgentProfileID {
-            store.selectAgentCredentialProfile(profile.id)
-        }
-        probeState.invalidate(profile.id)
-        store.setAgentAuthMethod(.apiKey)
-        keyEditProfileID = nil
-        keyDraft = ""
     }
 
     private func beginSubscriptionLogin(_ profile: AgentCredentialProfile) {
         guard !oauthService.isLoggingIn else { return }
-        if profile.id != store.activeAgentProfileID {
-            store.selectAgentCredentialProfile(profile.id)
+        ensureSelected(profile)
+        ui.probeState.invalidate(profile.id)
+        (ui.keyEditProfileID, ui.subscriptionDetailProfileID) = (nil, profile.id)
+        oauthService.startLogin(profile.provider, language: store.interfaceLanguage, targetProfileID: profile.id) { [store] p, id in
+            store.completeAgentSubscriptionLogin(provider: p, profileID: id)
         }
-        probeState.invalidate(profile.id)
-        keyEditProfileID = nil
-        subscriptionDetailProfileID = profile.id
-        startSubscriptionLogin(profile.provider, profileID: profile.id)
-    }
-
-    private func startSubscriptionLogin(_ provider: AgentProviderID, profileID: UUID) {
-        oauthService.startLogin(
-            provider,
-            language: store.interfaceLanguage,
-            targetProfileID: profileID
-        ) { [store] completedProvider, completedProfileID in
-            store.completeAgentSubscriptionLogin(
-                provider: completedProvider,
-                profileID: completedProfileID
-            )
-        }
-    }
-
-    private func authTypes(for provider: AgentProviderID) -> [AgentCredentialType] {
-        oauthService.authTypes(for: provider)
-    }
-
-    private func supportsBothAuthMethods(_ provider: AgentProviderID) -> Bool {
-        let types = authTypes(for: provider)
-        return types.contains(.oauth) && types.contains(.apiKey)
     }
 
     private func method(for profile: AgentCredentialProfile) -> AgentAuthMethod {
-        let types = authTypes(for: profile.provider)
-        if supportsBothAuthMethods(profile.provider) { return profile.authMethod }
-        return types.contains(.oauth) ? .subscription : .apiKey
+        let types = oauthService.authTypes(for: profile.provider)
+        return types.contains(.oauth) && types.contains(.apiKey) ? profile.authMethod : (types.contains(.oauth) ? .subscription : .apiKey)
     }
 
-    private func refreshActiveModels() {
-        guard !store.agentCredentialProfiles.isEmpty else { return }
-        oauthService.refreshModels(
-            provider: store.agentProviderID,
-            baseURL: store.agentBaseURL,
-            authMethod: store.agentAuthMethod
-        )
-    }
-
-    private var activeModelRequestID: String {
-        store.activeAgentProfileID.uuidString
-            + store.agentProviderID.rawValue
-            + store.agentBaseURL
-            + store.agentAuthMethod.rawValue
-    }
-
-    private func hasAPIKey(_ profile: AgentCredentialProfile) -> Bool {
-        oauthService.connectionAPIKey(provider: profile.provider, baseURL: profile.baseURL)?.isEmpty == false
-    }
-
-    private func showsSubscriptionDetail(_ profile: AgentCredentialProfile) -> Bool {
-        if oauthService.isLoggingIn, oauthService.loginTargetProfileID == profile.id { return true }
-        guard method(for: profile) == .subscription else { return false }
-        if subscriptionDetailProfileID == profile.id { return true }
-        return oauthService.isLoggingIn && profile.id == store.activeAgentProfileID
-    }
-
-    private func briefStatus(_ profile: AgentCredentialProfile) -> String {
-        switch method(for: profile) {
-        case .subscription:
-            if store.agentAuthenticationStatus.requiresLogin(for: profile.provider) {
-                return store.ui("需要重新登录", "Sign in again")
+    private func modelMenuButton(_ profile: AgentCredentialProfile) -> some View {
+        Menu {
+            let listed = oauthService.models(provider: profile.provider), current = trimmedModelName
+            Section(store.ui("可用模型", "Available models")) {
+                ForEach(listed, id: \.self) { m in Button(m == current ? "✓ " + m : "   " + m) { store.updateModelName(m) } }
             }
-            if oauthService.isLinked(profile.provider) {
-                return store.ui("已连接", "Linked")
+            if !current.isEmpty, !listed.contains(current) {
+                Section(store.ui("当前选择", "Current choice")) { Button("✓ " + current) {}.disabled(true) }
             }
-            return store.ui("待登录", "Sign-in needed")
-        case .apiKey:
-            if hasAPIKey(profile), let tail = keyTail(profile) {
-                return tail
+            Section {
+                Button(store.ui("手动输入模型 ID…", "Enter model ID…")) { (ui.sheetDraft, ui.sheetError, ui.activeSheet) = (store.modelName, nil, .manualModel) }
+                    .accessibilityIdentifier("connection-manual-model-menu")
+                Button {
+                    oauthService.refreshModels(provider: profile.provider, baseURL: profile.baseURL, authMethod: method(for: profile))
+                    ui.probeState.invalidate(profile.id)
+                } label: { Label(store.ui("刷新模型名单", "Refresh model list"), systemImage: "arrow.clockwise") }
             }
-            return store.ui("待填密钥", "API key needed")
+        } label: {
+            HStack(spacing: 6) {
+                Text(store.modelName.isEmpty ? store.ui("选择模型…", "Select model…") : store.modelName)
+                    .font(.system(size: 16.5, weight: .semibold)).foregroundStyle(WeiBeiTheme.ink).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(WeiBeiTheme.tertiaryInk)
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain).help(store.ui("更换模型;菜单内可刷新名单", "Change model; refresh the list from the menu"))
     }
 
-    private func deleteConnection(_ profile: AgentCredentialProfile) {
-        probeState.invalidate(profile.id)
-        if store.activeAgentProfileID != profile.id {
-            store.selectAgentCredentialProfile(profile.id)
-        }
-        store.deleteActiveAgentCredentialProfile()
+    private static let warnColor = Color(red: 0.788, green: 0.561, blue: 0.176)
+    private enum ConnProbeRing {
+        case none, running, alive, dead
+        var isSettled: Bool { self == .alive || self == .dead }
     }
 
-// MARK: - 本地片段
+    private struct ConnCardShell<Content: View>: View {
+        @Environment(\.weibeiReduceMotion) private var reduceMotion
+        var selected: Bool, ring: ConnProbeRing
+        var onSelect: () -> Void
+        @ViewBuilder var content: () -> Content
+        @State private var hovered = false
 
-/// 模型标题菜单:可用模型列表 + 头部行刷新图标。
-@ViewBuilder
-private func modelMenuButton(_ profile: AgentCredentialProfile) -> some View {
-    Menu {
-        let listed = oauthService.models(provider: profile.provider)
-        let current = store.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
-        Section(store.ui("可用模型", "Available models")) {
-            ForEach(listed, id: \.self) { model in
-                Button(model == current ? "✓ " + model : "   " + model) {
-                    store.updateModelName(model)
-                }
-            }
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            let borderOpacity: Double = ring.isSettled ? 0 : (selected ? 0.42 : (hovered ? 0.62 : 0.28))
+            let face = content().frame(maxWidth: .infinity, alignment: .leading)
+                .background(shape.fill(selected ? WeiBeiTheme.paperRaised : Color.clear))
+                .overlay(shape.strokeBorder(WeiBeiTheme.hairline.opacity(borderOpacity), lineWidth: 1)
+                    .animation(borderOpacity == 0 ? WeiBeiMotion.visibility(false) : (selected ? WeiBeiMotion.feedback : WeiBeiMotion.hover), value: borderOpacity))
+                .clipShape(shape)
+                .overlay { probeRingOverlay(shape: shape) }
+                .animation(WeiBeiMotion.feedback, value: selected)
+                .shadow(color: Color.black.opacity(hovered && !selected ? 0.28 : 0), radius: 22, y: 10)
+                .onHover { hovered = $0 }.animation(WeiBeiMotion.hover, value: hovered)
+            if selected { face } else { face.contentShape(shape).onTapGesture(perform: onSelect) }
         }
-        if !current.isEmpty, !listed.contains(current) {
-            Section(store.ui("当前选择", "Current choice")) {
-                Button("✓ " + current) {}
-                    .disabled(true)
-            }
-        }
-        Section {
-            Button(store.ui("手动输入模型 ID…", "Enter model ID…")) {
-                manualModelDraft = store.modelName
-                showsManualModel = true
-            }
-            .accessibilityIdentifier("connection-manual-model-menu")
-            Button {
-                oauthService.refreshModels(
-                    provider: profile.provider,
-                    baseURL: profile.baseURL,
-                    authMethod: method(for: profile)
-                )
-                probeState.invalidate(profile.id)
-            } label: {
-                Label(store.ui("刷新模型名单", "Refresh model list"), systemImage: "arrow.clockwise")
-            }
-        }
-    } label: {
-        HStack(spacing: 6) {
-            Text(store.modelName.isEmpty ? store.ui("选择模型…", "Select model…") : store.modelName)
-                .font(.system(size: 16.5, weight: .semibold))
-                .foregroundStyle(WeiBeiTheme.ink)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(WeiBeiTheme.tertiaryInk)
-        }
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .help(store.ui("更换模型;菜单内可刷新名单", "Change model; refresh the list from the menu"))
-}
 
-private func connCompactMenu(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-    Menu {
-        content()
-    } label: {
-        HStack(spacing: 5) {
-            Text(title)
-                .font(ConnType.menu)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .bold))
-        }
-        .foregroundStyle(WeiBeiTheme.ink)
-        .padding(.horizontal, 9)
-        .frame(height: 26)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(WeiBeiTheme.paperRaised.opacity(0.6))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(WeiBeiTheme.hairline.opacity(0.48), lineWidth: 1)
-        )
-    }
-    .buttonStyle(.plain)
-    .fixedSize()
-}
-
-/// 选中与未选中同一栏宽。整张卡片可点；悬停或选中时抬起阴影。阴影画在裁切之外，才不会被圆角切掉。
-private enum ConnProbeRing {
-    case none
-    case running
-    case alive
-    case dead
-}
-
-private struct ConnCardShell<Content: View>: View {
-    var selected: Bool
-    var ring: ConnProbeRing = .none
-    var onSelect: () -> Void
-    @ViewBuilder var content: () -> Content
-    @State private var hovered = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let borderOpacity: Double = {
-            switch ring {
-            case .alive, .dead:
-                return 0
-            case .running, .none:
-                return selected ? 0.42 : (hovered ? 0.62 : 0.28)
-            }
-        }()
-        let face = content()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(selected ? WeiBeiTheme.paperRaised : Color.clear))
-            .overlay(
-                shape.strokeBorder(
-                    WeiBeiTheme.hairline.opacity(borderOpacity),
-                    lineWidth: 1
-                )
-                .animation(borderOpacity == 0 ? WeiBeiMotion.visibility(false) : (selected ? WeiBeiMotion.feedback : WeiBeiMotion.hover), value: borderOpacity)
-            )
-            .clipShape(shape)
-            .overlay { ConnProbeRingView(ring: ring) }
-            .animation(WeiBeiMotion.feedback, value: selected)
-            // 阴影半径保持不变，只变透明度，避免模糊半径插值把卡片拖重。
-            .shadow(color: Color.black.opacity(hovered && !selected ? 0.28 : 0), radius: 22, y: 10)
-            .onHover { hovered = $0 }
-            .animation(WeiBeiMotion.hover, value: hovered)
-
-        if selected {
-            // 选中卡里有菜单和确认图标，不能再铺一层整卡点击，否则点图标没有反应。
-            face
-        } else {
-            face
-                .contentShape(shape)
-                .onTapGesture(perform: onSelect)
-        }
-    }
-}
-
-/// 一道光贴着整张卡片的边走。结果出来时，这道光淡出，整圈青或朱淡入。不接点击。
-private struct ConnProbeRingView: View {
-    @Environment(\.weibeiReduceMotion) private var reduceMotion
-    var ring: ConnProbeRing
-    private let corner: CGFloat = 14
-    @State private var cometOpacity: Double = 1
-    @State private var settledOpacity: Double = 0
-
-    var body: some View {
-        ZStack {
-            if ring == .running || cometOpacity > 0.02 {
-                Group {
-                    if reduceMotion {
-                        comet(progress: 0)
-                    } else {
-                        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                            let cycle = timeline.date.timeIntervalSinceReferenceDate / 3.4
-                            comet(progress: cycle - floor(cycle))
+        private func probeRingOverlay(shape: RoundedRectangle) -> some View {
+            ZStack {
+                if ring == .running {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { t in
+                        let c = reduceMotion ? 0 : t.date.timeIntervalSinceReferenceDate / 3.4
+                        ZStack {
+                            shape.strokeBorder(Color(red: 0.48, green: 0.58, blue: 0.96).opacity(0.24), lineWidth: 1.4)
+                            PerimeterComet(progress: c - floor(c), tail: 0.26, corner: 14)
+                                .stroke(Color(red: 0.62, green: 0.78, blue: 1).opacity(0.92), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                                .shadow(color: Color(red: 0.42, green: 0.64, blue: 1).opacity(0.75), radius: 5)
                         }
-                        .transaction { $0.animation = nil }
                     }
+                    .transaction { $0.animation = nil }
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(reduceMotion ? WeiBeiMotion.fade : WeiBeiMotion.visibility(false))))
                 }
-                .transition(.asymmetric(
-                    insertion: .identity,
-                    removal: .opacity.animation(reduceMotion ? WeiBeiMotion.fade : WeiBeiMotion.visibility(false))
-                ))
+                if ring.isSettled {
+                    let color = ring == .alive ? Color(red: 0.20, green: 0.64, blue: 0.42) : WeiBeiTheme.accent
+                    shape.strokeBorder(color.opacity(0.92), lineWidth: 1.6).shadow(color: color.opacity(0.55), radius: 5).transition(.opacity)
+                }
             }
-            if ring == .alive || ring == .dead {
-                settled(ring == .alive
-                    ? Color(red: 0.20, green: 0.64, blue: 0.42)
-                    : WeiBeiTheme.accent)
-                    .opacity(settledOpacity)
-                    .animation(WeiBeiMotion.visibility(true), value: settledOpacity)
-                    .weiBeiFadeWhenReducingMotion(settledOpacity)
-            }
-        }
-        .allowsHitTesting(false)
-        .onAppear { apply(ring, animated: false) }
-        .weiBeiFadeWhenReducingMotion(cometOpacity)
-        .onChange(of: ring) { _, new in
-            apply(new, animated: new == .alive || new == .dead)
+            .allowsHitTesting(false).animation(WeiBeiMotion.visibility(true), value: ring).weiBeiFadeWhenReducingMotion(ring)
         }
     }
 
-    private func apply(_ ring: ConnProbeRing, animated: Bool) {
-        let change = {
-            switch ring {
-            case .running:
-                cometOpacity = 1
-                settledOpacity = 0
-            case .alive, .dead:
-                cometOpacity = 0
-                settledOpacity = 1
-            case .none:
-                cometOpacity = 0
-                settledOpacity = 0
-            }
-        }
-        if animated {
-            withAnimation(WeiBeiMotion.visibility(true)) { change() }
-        } else {
-            change()
+    private struct PerimeterComet: Shape {
+        var progress, tail: Double
+        var corner: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            let base = RoundedRectangle(cornerRadius: max(0, corner - 0.6), style: .continuous).path(in: rect.insetBy(dx: 0.6, dy: 0.6))
+            let start = progress - floor(progress), end = start + tail
+            guard end > 1 else { return base.trimmedPath(from: start, to: end) }
+            var wrapped = base.trimmedPath(from: start, to: 1)
+            wrapped.addPath(base.trimmedPath(from: 0, to: end - 1))
+            return wrapped
         }
     }
-
-    private func comet(progress: Double) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .strokeBorder(Color(red: 0.48, green: 0.58, blue: 0.96).opacity(0.20), lineWidth: 2)
-                .blur(radius: 3)
-            glow(progress: progress, tail: 0.38, color: Color(red: 0.58, green: 0.46, blue: 0.96).opacity(0.34), width: 10, blur: 8)
-            glow(progress: progress, tail: 0.22, color: Color(red: 0.42, green: 0.64, blue: 1).opacity(0.50), width: 6, blur: 4.5)
-            glow(progress: progress, tail: 0.12, color: Color(red: 0.74, green: 0.88, blue: 1).opacity(0.72), width: 3.2, blur: 2.2)
-            glow(progress: progress, tail: 0.055, color: Color(red: 0.90, green: 0.96, blue: 1).opacity(0.92), width: 1.8, blur: 1.1)
-        }
-        .compositingGroup()
-        .allowsHitTesting(false)
-    }
-
-    private func glow(progress: Double, tail: Double, color: Color, width: CGFloat, blur: CGFloat) -> some View {
-        PerimeterComet(progress: progress, tail: tail, corner: corner)
-            .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
-            .blur(radius: blur)
-    }
-
-    private func settled(_ color: Color) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .strokeBorder(color.opacity(0.42), lineWidth: 7)
-                .blur(radius: 6)
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .strokeBorder(color.opacity(0.92), lineWidth: 1.5)
-                .blur(radius: 0.4)
-        }
-        .compositingGroup()
-        .allowsHitTesting(false)
-    }
-}
-
-/// 卡片圆角边上的一段。跟着真实圆角走，而不是在边上放一个光点。
-private struct PerimeterComet: Shape {
-    var progress: Double
-    var tail: Double
-    var corner: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let line: CGFloat = 0.6
-        let inset = rect.insetBy(dx: line, dy: line)
-        let base = RoundedRectangle(cornerRadius: max(0, corner - line), style: .continuous).path(in: inset)
-        let start = progress - floor(progress)
-        let end = start + tail
-        if end <= 1 {
-            return base.trimmedPath(from: start, to: end)
-        }
-        var wrapped = base.trimmedPath(from: start, to: 1)
-        wrapped.addPath(base.trimmedPath(from: 0, to: end - 1))
-        return wrapped
-    }
-}
-
-private enum ConnType {
-    static var rowTitle: Font { .system(size: 13, weight: .semibold) }
-    static var detail: Font { .system(size: 12, weight: .regular) }
-    static var pill: Font { .system(size: 12, weight: .medium) }
-    static var menu: Font { .system(size: 13, weight: .semibold) }
-    /// 原型里的异常色，不用系统橙。
-    static var warn: Color { Color(red: 0.788, green: 0.561, blue: 0.176) }
-}
 }

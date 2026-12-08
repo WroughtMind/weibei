@@ -12,16 +12,9 @@ struct CourseImmersiveDrawerView: View {
             .frame(width: Self.width)
             .frame(maxHeight: .infinity, alignment: .top)
             .overlay(alignment: .trailing) {
-                Rectangle().fill(WeiBeiTheme.hairline.opacity(0.65))
-                    .frame(width: 0.5).allowsHitTesting(false)
+                Rectangle().fill(WeiBeiTheme.hairline.opacity(0.65)).frame(width: 0.5).allowsHitTesting(false)
             }
-            .background {
-                EscapeKeyBridge(onEscape: handleEscape)
-            }
-            .accessibilityAction(.escape, handleEscape)
-    }
-
-    private func handleEscape() {
-        model.handleEscape(dismiss: dismiss)
+            .background { EscapeKeyBridge { model.handleEscape(dismiss: dismiss) } }
+            .accessibilityAction(.escape) { model.handleEscape(dismiss: dismiss) }
     }
 }

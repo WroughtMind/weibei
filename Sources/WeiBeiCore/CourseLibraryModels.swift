@@ -1,28 +1,13 @@
 import Foundation
 
 public enum CourseLibraryLayout {
-    public static let defaultFolderName = "魏碑资料库"
-    public static let commonMaterialsDirectoryName = "通用资料"
-    public static let commonNotesDirectoryName = "通用笔记"
-    public static let courseMaterialsDirectoryName = "文稿"
-    public static let courseNotesDirectoryName = "笔记"
+    public static let defaultFolderName = "魏碑资料库", commonMaterialsDirectoryName = "通用资料", commonNotesDirectoryName = "通用笔记", courseMaterialsDirectoryName = "文稿", courseNotesDirectoryName = "笔记"
 
-    public static func defaultRootURL(
-        workspaceDirectory: String? = ProcessInfo.processInfo.environment["WEIBEI_WORKSPACE_DIR"]
-    ) -> URL {
+    public static func defaultRootURL(workspaceDirectory: String? = ProcessInfo.processInfo.environment["WEIBEI_WORKSPACE_DIR"]) -> URL {
         let override = workspaceDirectory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !override.isEmpty {
-            let workspace = URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
-            // Library roots must not overlap the workspace's internal state directory.
-            return workspace.deletingLastPathComponent()
-                .appendingPathComponent(workspace.lastPathComponent + "-" + defaultFolderName, isDirectory: true)
-        }
-        // 默认库放在主目录（~/魏碑资料库），不再放进「文稿」：macOS 的
-        // ~/Documents 常被 iCloud「桌面与文稿」同步接管，占位符与同步冲突
-        // 会直接干扰课程文件。仅影响从未配置过资料库的新安装；已配置的
-        // 用户靠 workspace.json 里的 courseLibraryRootPath 原样重连。
-        return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-            .appendingPathComponent(defaultFolderName, isDirectory: true)
+        guard !override.isEmpty else { return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(defaultFolderName, isDirectory: true) }
+        let workspace = URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
+        return workspace.deletingLastPathComponent().appendingPathComponent("\(workspace.lastPathComponent)-\(defaultFolderName)", isDirectory: true)
     }
 }
 
@@ -32,139 +17,67 @@ public struct Course: Identifiable, Codable, Hashable, Sendable {
     public var colorIndex: Int
     public var sourceRootRelativePath: String?
     public var sourceRootIdentity: ImportedFileIdentity?
-    public var createdAt: Date
-    public var updatedAt: Date
-
-    public init(
-        id: UUID = UUID(),
-        title: String,
-        colorIndex: Int = 0,
-        sourceRootRelativePath: String? = nil,
-        sourceRootIdentity: ImportedFileIdentity? = nil,
-        createdAt: Date = Date(),
-        updatedAt: Date = Date()
-    ) {
-        self.id = id
-        self.title = title
-        self.colorIndex = colorIndex
-        self.sourceRootRelativePath = sourceRootRelativePath
-        self.sourceRootIdentity = sourceRootIdentity
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
+    public var createdAt, updatedAt: Date
+    public init(id: UUID = UUID(), title: String, colorIndex: Int = 0, sourceRootRelativePath: String? = nil, sourceRootIdentity: ImportedFileIdentity? = nil, createdAt: Date = Date(), updatedAt: Date = Date()) {
+        (self.id, self.title, self.colorIndex, self.sourceRootRelativePath, self.sourceRootIdentity, self.createdAt, self.updatedAt) = (id, title, colorIndex, sourceRootRelativePath, sourceRootIdentity, createdAt, updatedAt)
     }
 }
 
 public struct CourseItemMembership: Identifiable, Codable, Hashable, Sendable {
-    public var id: UUID
-    public var courseID: UUID
+    public var id, courseID: UUID
     public var itemID: String
-    /// Entry path relative to this course root. Shared documents can have a different entry in each course.
     public var courseRelativePath: String?
-    /// Identity of the course entry itself (including a future shared-document link), not the document identity.
     public var entryIdentity: ImportedFileIdentity?
-    /// Volume-scoped filesystem document identifier when supported, independent of file identity.
     public var documentIdentifier: UInt64?
     public var createdAt: Date
-
-    public init(
-        id: UUID = UUID(),
-        courseID: UUID,
-        itemID: String,
-        courseRelativePath: String? = nil,
-        entryIdentity: ImportedFileIdentity? = nil,
-        documentIdentifier: UInt64? = nil,
-        createdAt: Date = Date()
-    ) {
-        self.id = id
-        self.courseID = courseID
-        self.itemID = itemID
-        self.courseRelativePath = courseRelativePath
-        self.entryIdentity = entryIdentity
-        self.documentIdentifier = documentIdentifier
-        self.createdAt = createdAt
+    public init(id: UUID = UUID(), courseID: UUID, itemID: String, courseRelativePath: String? = nil, entryIdentity: ImportedFileIdentity? = nil, documentIdentifier: UInt64? = nil, createdAt: Date = Date()) {
+        (self.id, self.courseID, self.itemID, self.courseRelativePath, self.entryIdentity, self.documentIdentifier, self.createdAt) = (id, courseID, itemID, courseRelativePath, entryIdentity, documentIdentifier, createdAt)
     }
 }
 
 public struct CourseItemMemberships: Sendable {
+    private struct PairKey: Hashable {
+        let courseID: UUID
+        let itemID: String
+    }
     public private(set) var values: [CourseItemMembership]
+    public init(values: [CourseItemMembership] = []) { self.values = Self.normalized(values) }
+    public func courseIDs(for itemID: String) -> [UUID] { values.lazy.filter { $0.itemID == itemID }.map(\.courseID) }
+    public func itemIDs(in courseID: UUID) -> [String] { values.lazy.filter { $0.courseID == courseID }.map(\.itemID) }
+    public mutating func removeCourse(_ courseID: UUID) { values.removeAll { $0.courseID == courseID } }
+    public mutating func removeItem(_ itemID: String) { values.removeAll { $0.itemID == itemID } }
 
-    public init(values: [CourseItemMembership] = []) {
-        self.values = Self.normalized(values)
-    }
-
-    public func courseIDs(for itemID: String) -> [UUID] {
-        values
-            .lazy
-            .filter { $0.itemID == itemID }
-            .map(\.courseID)
-    }
-
-    public func itemIDs(in courseID: UUID) -> [String] {
-        values
-            .lazy
-            .filter { $0.courseID == courseID }
-            .map(\.itemID)
-    }
-
-    public mutating func assign(itemIDs: Set<String>, to courseID: UUID) {
-        let existingItemIDs = Set(values.lazy.filter { $0.courseID == courseID }.map(\.itemID))
-        for itemID in itemIDs.subtracting(existingItemIDs).sorted() {
-            values.append(CourseItemMembership(courseID: courseID, itemID: itemID))
-        }
-        values = Self.normalized(values)
-    }
-
+    public mutating func assign(itemIDs: Set<String>, to courseID: UUID) { appendSorted(itemIDs.subtracting(self.itemIDs(in: courseID)).sorted().map { .init(courseID: courseID, itemID: $0) }) }
     public mutating func replaceCourses(for itemID: String, courseIDs: Set<UUID>) {
-        let retained = values.filter { $0.itemID != itemID || courseIDs.contains($0.courseID) }
-        let existingCourseIDs = Set(retained.lazy.filter { $0.itemID == itemID }.map(\.courseID))
-        let additions = courseIDs.subtracting(existingCourseIDs).sorted { $0.uuidString < $1.uuidString }.map {
-            CourseItemMembership(courseID: $0, itemID: itemID)
-        }
-        values = Self.normalized(retained + additions)
+        values.removeAll { $0.itemID == itemID && !courseIDs.contains($0.courseID) }
+        appendSorted(courseIDs.subtracting(self.courseIDs(for: itemID)).sorted { $0.uuidString < $1.uuidString }.map { .init(courseID: $0, itemID: itemID) })
     }
-
-    public mutating func removeCourse(_ courseID: UUID) {
-        values.removeAll { $0.courseID == courseID }
-    }
-
-    public mutating func removeItem(_ itemID: String) {
-        values.removeAll { $0.itemID == itemID }
-    }
-
     @discardableResult
     public mutating func sanitize(validCourseIDs: Set<UUID>, validItemIDs: Set<String>) -> Bool {
-        let next = Self.normalized(values.filter {
-            validCourseIDs.contains($0.courseID) && validItemIDs.contains($0.itemID)
-        })
-        guard next != values else { return false }
-        values = next
-        return true
+        let before = values.count
+        values.removeAll { !validCourseIDs.contains($0.courseID) || !validItemIDs.contains($0.itemID) }
+        return values.count != before
     }
 
+    private mutating func appendSorted(_ additions: [CourseItemMembership]) {
+        guard !additions.isEmpty else { return }
+        values.append(contentsOf: additions)
+        values.sort(by: Self.isOrderedBefore)
+    }
+    private static func isOrderedBefore(_ lhs: CourseItemMembership, _ rhs: CourseItemMembership) -> Bool { lhs.createdAt != rhs.createdAt ? lhs.createdAt < rhs.createdAt : lhs.id.uuidString < rhs.id.uuidString }
+    private static func singleDistinct<T: Equatable>(_ values: [T]) -> (ok: Bool, first: T?) { values.first.map { first in (values.allSatisfy { $0 == first }, first) } ?? (true, nil) }
     private static func normalized(_ values: [CourseItemMembership]) -> [CourseItemMembership] {
-        var valuesByPair: [String: [CourseItemMembership]] = [:]
-        for value in values {
-            let key = "\(value.courseID.uuidString)|\(value.itemID)"
-            valuesByPair[key, default: []].append(value)
+        guard values.count > 1 else { return values }
+        let sorted = values.sorted(by: isOrderedBefore)
+        let groups = Dictionary(grouping: sorted.indices) { PairKey(courseID: sorted[$0].courseID, itemID: sorted[$0].itemID) }
+        guard groups.count < sorted.count else { return sorted }
+        var (kept, drop) = (sorted, Set<Int>())
+        for indices in groups.values where indices.count > 1 {
+            let path = singleDistinct(indices.compactMap { sorted[$0].courseRelativePath }), identity = singleDistinct(indices.compactMap { sorted[$0].entryIdentity }), docID = singleDistinct(indices.compactMap { sorted[$0].documentIdentifier })
+            guard path.ok, identity.ok, docID.ok else { continue }
+            (kept[indices[0]].courseRelativePath, kept[indices[0]].entryIdentity, kept[indices[0]].documentIdentifier) = (path.first, identity.first, docID.first)
+            drop.formUnion(indices.dropFirst())
         }
-        return valuesByPair.values.flatMap { group -> [CourseItemMembership] in
-            let sorted = group.sorted {
-                if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
-                return $0.id.uuidString < $1.id.uuidString
-            }
-            guard Set(sorted.compactMap(\.courseRelativePath)).count <= 1,
-                  Set(sorted.compactMap(\.entryIdentity)).count <= 1,
-                  Set(sorted.compactMap(\.documentIdentifier)).count <= 1,
-                  var merged = sorted.first else {
-                return sorted
-            }
-            merged.courseRelativePath = sorted.compactMap(\.courseRelativePath).first
-            merged.entryIdentity = sorted.compactMap(\.entryIdentity).first
-            merged.documentIdentifier = sorted.compactMap(\.documentIdentifier).first
-            return [merged]
-        }.sorted {
-            if $0.createdAt != $1.createdAt { return $0.createdAt < $1.createdAt }
-            return $0.id.uuidString < $1.id.uuidString
-        }
+        return kept.enumerated().compactMap { drop.contains($0.offset) ? nil : $0.element }
     }
 }

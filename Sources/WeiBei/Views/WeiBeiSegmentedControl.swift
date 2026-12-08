@@ -1,12 +1,14 @@
 import SwiftUI
 import WeiBeiCore
 
-/// Reading toolbar controls share an outline symbol, a fixed hit region, and
-/// a accent selected symbol with a neutral fill. Segments also share their moving hover pill.
+private func topBarPill(width: CGFloat, height: CGFloat, opacity: Double, visible: Bool) -> some View {
+    Capsule(style: .continuous).fill(WeiBeiTheme.ink.opacity(opacity))
+        .frame(width: width, height: height).opacity(visible ? 1 : 0)
+        .allowsHitTesting(false).accessibilityHidden(true)
+}
+
 struct WeiBeiTopBarButton: View {
-    static let width: CGFloat = 34
-    static let height: CGFloat = 28
-    static let hoverInset: CGFloat = 2
+    static let width: CGFloat = 34, height: CGFloat = 28, hoverInset: CGFloat = 2
 
     let id: String
     let systemImage: String
@@ -26,163 +28,99 @@ struct WeiBeiTopBarButton: View {
     private var isHovered: Bool { isEnabled && (usesGroupHover ? isGroupHovered : hovering) }
 
     var body: some View {
+        let pillW = (Self.width - Self.hoverInset * 2) * textScale, pillH = (Self.height - Self.hoverInset * 2) * textScale
+        let isDark = colorScheme == .dark
         Button {
             WeiBeiLog.workspace.notice("code=toolbar_action control=\(id, privacy: .public) source=button")
             action()
         } label: {
-            Image(systemName: systemImage)
-                .symbolRenderingMode(.monochrome)
-                .symbolVariant(.none)
-                .weiBeiText(14, weight: .medium)
-                .foregroundStyle(iconColor)
-                .frame(width: Self.width * textScale, height: Self.height * textScale)
-                .contentShape(Rectangle())
+            Image(systemName: systemImage).symbolRenderingMode(.monochrome).symbolVariant(.none)
+                .weiBeiText(14, weight: .medium).foregroundStyle(iconColor)
+                .frame(width: Self.width * textScale, height: Self.height * textScale).contentShape(Rectangle())
         }
         .buttonStyle(WeiBeiTopBarPressStyle(reduceMotion: reduceMotion))
         .background {
-            Capsule()
-                .fill(WeiBeiTheme.ink.opacity(colorScheme == .dark ? 0.16 : 0.09))
-                .frame(width: (Self.width - Self.hoverInset * 2) * textScale,
-                       height: (Self.height - Self.hoverInset * 2) * textScale)
-                .opacity(isSelected && isEnabled ? 1 : 0)
+            topBarPill(width: pillW, height: pillH, opacity: isDark ? 0.16 : 0.09, visible: isSelected && isEnabled)
                 .animation(reduceMotion ? nil : WeiBeiMotion.feedback, value: isSelected)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             if !usesGroupHover {
-                RoundedRectangle(cornerRadius: (Self.height - Self.hoverInset * 2) * textScale / 2,
-                                 style: .continuous)
-                    .fill(WeiBeiTheme.ink.opacity(colorScheme == .dark ? 0.10 : 0.06))
-                    .frame(width: (Self.width - Self.hoverInset * 2) * textScale,
-                           height: (Self.height - Self.hoverInset * 2) * textScale)
-                    .opacity(isHovered ? 1 : 0)
+                topBarPill(width: pillW, height: pillH, opacity: isDark ? 0.10 : 0.06, visible: isHovered)
                     .animation(reduceMotion ? nil : WeiBeiMotion.hover, value: isHovered)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
             }
         }
-        .onHover { value in
-            let next = isEnabled && value
+        .onHover {
+            let next = isEnabled && $0
             hovering = next
             onHoverChanged?(next)
         }
         .onChange(of: isEnabled) { _, enabled in
-            if !enabled {
-                hovering = false
-                onHoverChanged?(false)
-            }
+            guard !enabled else { return }
+            hovering = false
+            onHoverChanged?(false)
         }
-        .help(help)
-        .accessibilityLabel(Text(help))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .help(help).accessibilityLabel(Text(help)).accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var iconColor: Color {
         if !isEnabled { return WeiBeiTheme.secondaryInk.opacity(0.4) }
-        if isSelected { return WeiBeiTheme.accent }
-        return isHovered ? WeiBeiTheme.ink : WeiBeiTheme.ink.opacity(0.85)
+        return isSelected ? WeiBeiTheme.accent : WeiBeiTheme.ink.opacity(isHovered ? 1 : 0.85)
     }
 }
 
-/// A quiet group outline, sized by the existing controls so grouping does not
-/// change their hit regions or the native toolbar's overflow measurements.
 struct WeiBeiToolbarGroupBackground: View {
     @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        Capsule()
-            .fill(WeiBeiTheme.paperRaised.opacity(colorScheme == .dark ? 0.65 : 0.55))
-            .overlay {
-                Capsule()
-                    .strokeBorder(WeiBeiTheme.ink.opacity(colorScheme == .dark ? 0.18 : 0.10), lineWidth: 0.5)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        let isDark = colorScheme == .dark
+        Capsule().fill(WeiBeiTheme.paperRaised.opacity(isDark ? 0.65 : 0.55))
+            .overlay { Capsule().strokeBorder(WeiBeiTheme.ink.opacity(isDark ? 0.18 : 0.10), lineWidth: 0.5) }
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
-/// Independent pane switches share a reading-toolbar capsule. Each open pane
-/// keeps its own selected fill; the moving hover highlight is only transient.
 struct WeiBeiSegmentedControl: View {
     struct Segment: Identifiable {
-        let id: String
-        let systemImage: String
-        let help: String
+        let id, systemImage, help: String
         let isSelected: Bool
         let action: () -> Void
     }
 
     let segments: [Segment]
-
     @State private var hoveredIndex: Int?
-    /// Where the hover pill rests while fading out, so leaving the capsule
-    /// fades the pill in place instead of sliding it back to segment zero.
-    @State private var restingIndex: Int = 0
-
+    @State private var restingIndex = 0
     @Environment(\.weiBeiTextScale) private var textScale
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
-    private var segmentWidth: CGFloat { WeiBeiTopBarButton.width * textScale }
-    private var height: CGFloat { WeiBeiTopBarButton.height * textScale }
-    private var pillInset: CGFloat { WeiBeiTopBarButton.hoverInset * textScale }
-
     var body: some View {
+        let segW = WeiBeiTopBarButton.width * textScale, h = WeiBeiTopBarButton.height * textScale
+        let inset = WeiBeiTopBarButton.hoverInset * textScale
         HStack(spacing: 0) {
             ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                segmentButton(segment, index: index)
+                WeiBeiTopBarButton(
+                    id: segment.id, systemImage: segment.systemImage, help: segment.help,
+                    isSelected: segment.isSelected, usesGroupHover: true, isGroupHovered: hoveredIndex == index,
+                    onHoverChanged: { hovering in
+                        if hovering { (hoveredIndex, restingIndex) = (index, index) }
+                        else if hoveredIndex == index { hoveredIndex = nil }
+                    },
+                    action: segment.action
+                )
             }
         }
-        .frame(height: height)
-        .background(alignment: .leading) { hoverPill }
+        .frame(height: h)
+        .background(alignment: .leading) {
+            topBarPill(width: segW - inset * 2, height: h - inset * 2, opacity: colorScheme == .dark ? 0.10 : 0.06, visible: hoveredIndex != nil)
+                .offset(x: inset + CGFloat(hoveredIndex ?? restingIndex) * segW)
+                .animation(reduceMotion ? nil : WeiBeiMotion.hover, value: hoveredIndex)
+        }
         .background { WeiBeiToolbarGroupBackground() }
         .accessibilityElement(children: .contain)
-    }
-
-    @ViewBuilder
-    private var hoverPill: some View {
-        let target = hoveredIndex ?? restingIndex
-        pillShape
-            .fill(WeiBeiTheme.ink.opacity(colorScheme == .dark ? 0.10 : 0.06))
-            .frame(width: pillWidth, height: pillHeight)
-            .offset(x: pillInset + CGFloat(target) * segmentWidth)
-            .opacity(hoveredIndex == nil ? 0 : 1)
-            .animation(reduceMotion ? nil : WeiBeiMotion.hover, value: hoveredIndex)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    private var pillShape: RoundedRectangle {
-        RoundedRectangle(
-            cornerRadius: (height - pillInset * 2) / 2,
-            style: .continuous
-        )
-    }
-
-    private var pillWidth: CGFloat { segmentWidth - pillInset * 2 }
-    private var pillHeight: CGFloat { height - pillInset * 2 }
-
-    // MARK: Segments
-
-    private func segmentButton(_ segment: Segment, index: Int) -> some View {
-        WeiBeiTopBarButton(id: segment.id, systemImage: segment.systemImage, help: segment.help,
-            isSelected: segment.isSelected, usesGroupHover: true, isGroupHovered: hoveredIndex == index,
-            onHoverChanged: { hovering in
-                if hovering {
-                    hoveredIndex = index
-                    restingIndex = index
-                } else if hoveredIndex == index {
-                    hoveredIndex = nil
-                }
-            }, action: segment.action)
     }
 }
 
 private struct WeiBeiTopBarPressStyle: ButtonStyle {
     let reduceMotion: Bool
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+        configuration.label.scaleEffect(configuration.isPressed ? 0.92 : 1)
             .animation(reduceMotion ? nil : WeiBeiMotion.press, value: configuration.isPressed)
     }
 }

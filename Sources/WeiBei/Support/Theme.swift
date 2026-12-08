@@ -3,11 +3,19 @@ import UIKit
 typealias WeiBeiPlatformColor = UIColor
 typealias WeiBeiPlatformImage = UIImage
 typealias WeiBeiPlatformFont = UIFont
+func weiBeiColor(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) -> WeiBeiPlatformColor { UIColor(red: red, green: green, blue: blue, alpha: alpha) }
+func weiBeiColor(white: CGFloat, alpha: CGFloat) -> WeiBeiPlatformColor { UIColor(white: white, alpha: alpha) }
+extension Color { init(weiBeiNativeColor: WeiBeiPlatformColor) { self.init(uiColor: weiBeiNativeColor) } }
+extension Image { init(weiBeiNativeImage: WeiBeiPlatformImage) { self.init(uiImage: weiBeiNativeImage) } }
 #else
 import AppKit
 typealias WeiBeiPlatformColor = NSColor
 typealias WeiBeiPlatformImage = NSImage
 typealias WeiBeiPlatformFont = NSFont
+func weiBeiColor(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) -> WeiBeiPlatformColor { NSColor(calibratedRed: red, green: green, blue: blue, alpha: alpha) }
+func weiBeiColor(white: CGFloat, alpha: CGFloat) -> WeiBeiPlatformColor { NSColor(calibratedWhite: white, alpha: alpha) }
+extension Color { init(weiBeiNativeColor: WeiBeiPlatformColor) { self.init(nsColor: weiBeiNativeColor) } }
+extension Image { init(weiBeiNativeImage: WeiBeiPlatformImage) { self.init(nsImage: weiBeiNativeImage) } }
 #endif
 import CoreText
 import Observation
@@ -15,258 +23,114 @@ import QuartzCore
 import SwiftUI
 import WeiBeiCore
 
-/// Eight surface themes: four paper/stone palettes plus two light/dark glass pairs.
-func weiBeiColor(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) -> WeiBeiPlatformColor {
-#if targetEnvironment(macCatalyst)
-    UIColor(red: red, green: green, blue: blue, alpha: alpha)
-#else
-    NSColor(calibratedRed: red, green: green, blue: blue, alpha: alpha)
-#endif
-}
+private let weiBeiSRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
-func weiBeiColor(white: CGFloat, alpha: CGFloat) -> WeiBeiPlatformColor {
-#if targetEnvironment(macCatalyst)
-    UIColor(white: white, alpha: alpha)
-#else
-    NSColor(calibratedWhite: white, alpha: alpha)
-#endif
-}
-
-extension Color {
-    init(weiBeiNativeColor: WeiBeiPlatformColor) {
-#if targetEnvironment(macCatalyst)
-        self.init(uiColor: weiBeiNativeColor)
-#else
-        self.init(nsColor: weiBeiNativeColor)
-#endif
-    }
-}
-
-/// A device-independent, opaque sRGB color shared by native and web surfaces.
-struct WeiBeiAccentColor: RawRepresentable, Equatable {
+/// Device-independent opaque sRGB accent color shared by native and web surfaces.
+struct WeiBeiAccentColor: RawRepresentable, Equatable, Hashable {
     let rawValue: UInt32
+    var hex: String { String(format: "#%06X", rawValue) }
 
     init?(rawValue: UInt32) {
         guard rawValue <= 0xFFFFFF else { return nil }
         self.rawValue = rawValue
     }
-
-    var hex: String { String(format: "#%06X", rawValue) }
-
     init?(platformColor: WeiBeiPlatformColor) {
-        guard let rgb = platformColor.cgColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!,
-            intent: .defaultIntent, options: nil)?.components else { return nil }
+        guard let rgb = platformColor.cgColor.converted(to: weiBeiSRGBColorSpace, intent: .defaultIntent, options: nil)?.components else { return nil }
         self.init(red: rgb[0], green: rgb[1], blue: rgb[2])
     }
-
     private init(red: CGFloat, green: CGFloat, blue: CGFloat) {
-        let channels = [red, green, blue].map { UInt32((min(1, max(0, $0)) * 255).rounded()) }
-        rawValue = (channels[0] << 16) | (channels[1] << 8) | channels[2]
+        let ch: (CGFloat) -> UInt32 = { UInt32((min(1, max(0, $0)) * 255).rounded()) }
+        rawValue = (ch(red) << 16) | (ch(green) << 8) | ch(blue)
     }
 
-    private var rgb: (red: CGFloat, green: CGFloat, blue: CGFloat) {
+    private var rgb: (CGFloat, CGFloat, CGFloat) {
         (CGFloat(rawValue >> 16) / 255, CGFloat((rawValue >> 8) & 255) / 255, CGFloat(rawValue & 255) / 255)
     }
-
     var platformColor: WeiBeiPlatformColor {
-        let (red, green, blue) = rgb
+        let (r, g, b) = rgb
 #if targetEnvironment(macCatalyst)
-        return UIColor(red: red, green: green, blue: blue, alpha: 1)
+        return UIColor(red: r, green: g, blue: b, alpha: 1)
 #else
-        return NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
 #endif
     }
-
     var contrastingForeground: WeiBeiPlatformColor {
-        func linear(_ value: CGFloat) -> CGFloat {
-            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-        }
-        let (red, green, blue) = rgb
-        let luminance = 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
-        let whiteContrast = 1.05 / (luminance + 0.05)
-        let blackContrast = (luminance + 0.05) / 0.05
-        return blackContrast >= whiteContrast ? .black : .white
+        let lin: (CGFloat) -> CGFloat = { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+        let (r, g, b) = rgb
+        let lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        return ((lum + 0.05) / 0.05) >= (1.05 / (lum + 0.05)) ? .black : .white
     }
-
     func adjustedBrightness(_ value: Double, for mode: WeiBeiAppearanceMode) -> Self {
-        let fraction = CGFloat(min(1, max(-1, value)))
-        let darkens = fraction < 0
-        // Preserve contrast near the background, with more room in the other direction.
-        let movesTowardBackground = darkens == mode.isDark
-        let blend = abs(fraction) * (movesTowardBackground ? 0.07 : 0.32)
-        let target: CGFloat = darkens ? 0 : 1
-        let (red, green, blue) = rgb
-        return Self(
-            red: red + (target - red) * blend,
-            green: green + (target - green) * blend,
-            blue: blue + (target - blue) * blend
-        )
+        let f = CGFloat(min(1, max(-1, value))), darkens = f < 0
+        let blend = abs(f) * ((darkens == mode.isDark) ? 0.07 : 0.32), target: CGFloat = darkens ? 0 : 1
+        let (r, g, b) = rgb
+        return Self(red: r + (target - r) * blend, green: g + (target - g) * blend, blue: b + (target - b) * blend)
     }
 }
 
 enum WeiBeiAccentDirection: String, CaseIterable, Codable {
     case cinnabar, amber, pine, teal, indigo, violet, rose, graphite
-
-    func label(ui: (String, String) -> String) -> String {
+    private var meta: (cn: String, en: String, light: UInt32, dark: UInt32) {
         switch self {
-        case .cinnabar: ui("朱砂", "Cinnabar")
-        case .amber: ui("琥珀", "Amber")
-        case .pine: ui("松绿", "Pine")
-        case .teal: ui("青绿", "Teal")
-        case .indigo: ui("靛蓝", "Indigo")
-        case .violet: ui("墨紫", "Violet")
-        case .rose: ui("玫红", "Rose")
-        case .graphite: ui("石墨", "Graphite")
+        case .cinnabar: return ("朱砂", "Cinnabar", 0, 0)
+        case .amber: return ("琥珀", "Amber", 0x8A5021, 0xD6AF80)
+        case .pine: return ("松绿", "Pine", 0x376641, 0x9DBB9E)
+        case .teal: return ("青绿", "Teal", 0x176962, 0x7EBFB5)
+        case .indigo: return ("靛蓝", "Indigo", 0x285AB5, 0x9CB5F0)
+        case .violet: return ("墨紫", "Violet", 0x734994, 0xBDACDF)
+        case .rose: return ("玫红", "Rose", 0x963D65, 0xDAA3BC)
+        case .graphite: return ("石墨", "Graphite", 0x4E5865, 0xADB5C0)
         }
     }
-
+    func label(ui: (String, String) -> String) -> String { ui(meta.cn, meta.en) }
     func color(for mode: WeiBeiAppearanceMode) -> WeiBeiAccentColor {
-        let colors: (light: UInt32, dark: UInt32)
-        switch self {
-        case .cinnabar:
-            return WeiBeiAccentColor(platformColor: WeiBeiNativePalette.defaultAccent(for: mode))!
-        case .amber: colors = (0x8A5021, 0xD6AF80)
-        case .pine: colors = (0x376641, 0x9DBB9E)
-        case .teal: colors = (0x176962, 0x7EBFB5)
-        case .indigo: colors = (0x285AB5, 0x9CB5F0)
-        case .violet: colors = (0x734994, 0xBDACDF)
-        case .rose: colors = (0x963D65, 0xDAA3BC)
-        case .graphite: colors = (0x4E5865, 0xADB5C0)
-        }
-        return WeiBeiAccentColor(rawValue: mode.isDark ? colors.dark : colors.light)!
+        self == .cinnabar ? WeiBeiNativePalette.defaultAccentColor(for: mode) : WeiBeiAccentColor(rawValue: mode.isDark ? meta.dark : meta.light)!
     }
 }
 
-struct WeiBeiAccentPreference: Codable, Equatable {
+struct WeiBeiAccentPreference: Codable, Equatable, Hashable {
     var direction: WeiBeiAccentDirection
     var brightness: Double = 0
-
     static let themeDefault = Self(direction: .cinnabar)
-
     func customColor(for mode: WeiBeiAppearanceMode) -> WeiBeiAccentColor? {
-        guard self != Self.themeDefault else { return nil }
-        return direction.color(for: mode).adjustedBrightness(brightness, for: mode)
+        self == .themeDefault ? nil : direction.color(for: mode).adjustedBrightness(brightness, for: mode)
     }
 }
 
 func weiBeiCSSColor(_ color: WeiBeiPlatformColor) -> String {
-    let rgb = color.cgColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil)!
-    let components = rgb.components!
-    return String(format: "rgba(%.0f,%.0f,%.0f,%.4f)",
-                  components[0] * 255, components[1] * 255, components[2] * 255, components[3])
+    let c = color.cgColor.converted(to: weiBeiSRGBColorSpace, intent: .defaultIntent, options: nil)!.components!
+    return String(format: "rgba(%.0f,%.0f,%.0f,%.4f)", c[0] * 255, c[1] * 255, c[2] * 255, c[3])
 }
 
+/// Eight surface themes: four paper/stone palettes plus two light/dark glass pairs.
 enum WeiBeiAppearanceMode: String, CaseIterable, Identifiable {
-    case paper
-    case xuan
-    case inkstone
-    case stele
-    case glassLight
-    case glassDark
-    case glassMist
-    case glassSlate
-
+    case paper, xuan, inkstone, stele, glassLight, glassDark, glassMist, glassSlate
+    private var meta: (isDark: Bool, isGlass: Bool, partner: Self, cn: String, en: String) {
+        switch self {
+        case .paper: return (false, false, .inkstone, "暖色产品纸面", "Warm product paper")
+        case .xuan: return (false, false, .stele, "素净宣纸白", "Cool fibrous xuan white")
+        case .inkstone: return (true, false, .paper, "暖黑墨石", "Warm near-black ink")
+        case .stele: return (true, false, .xuan, "冷灰碑面", "Cool carved stone")
+        case .glassLight: return (false, true, .glassDark, "明亮液态磨砂玻璃", "Bright liquid frosted glass")
+        case .glassDark: return (true, true, .glassLight, "深色液态磨砂玻璃", "Dark liquid frosted glass")
+        case .glassMist: return (false, true, .glassSlate, "雾白磨砂玻璃", "Mist-white frosted glass")
+        case .glassSlate: return (true, true, .glassMist, "烟灰磨砂玻璃", "Smoke-gray frosted glass")
+        }
+    }
     var id: String { rawValue }
-
-    /// Prefer this over checking individual dark palettes.
-    var isDark: Bool {
-        switch self {
-        case .paper, .xuan, .glassLight, .glassMist: return false
-        case .inkstone, .stele, .glassDark, .glassSlate: return true
-        }
-    }
-
-    var isGlass: Bool {
-        switch self {
-        case .glassLight, .glassDark, .glassMist, .glassSlate: return true
-        default: return false
-        }
-    }
-
-    func label(language: WeiBeiInterfaceLanguage) -> String {
-        WeiBeiAppearanceStyle.of(self).label { language.text($0, $1) }
-    }
-
-    func detail(language: WeiBeiInterfaceLanguage) -> String {
-        switch self {
-        case .paper:
-            return language.text("暖色产品纸面", "Warm product paper")
-        case .xuan:
-            return language.text("素净宣纸白", "Cool fibrous xuan white")
-        case .inkstone:
-            return language.text("暖黑墨石", "Warm near-black ink")
-        case .stele:
-            return language.text("冷灰碑面", "Cool carved stone")
-        case .glassLight:
-            return language.text("明亮液态磨砂玻璃", "Bright liquid frosted glass")
-        case .glassDark:
-            return language.text("深色液态磨砂玻璃", "Dark liquid frosted glass")
-        case .glassMist:
-            return language.text("雾白磨砂玻璃", "Mist-white frosted glass")
-        case .glassSlate:
-            return language.text("烟灰磨砂玻璃", "Smoke-gray frosted glass")
-        }
-    }
-
-    func actionLabel(language: WeiBeiInterfaceLanguage) -> String {
-        language.text("切换外观主题", "Switch appearance theme")
-    }
-
-    var colorScheme: ColorScheme {
-        isDark ? .dark : .light
-    }
-
-    var webThemeName: String {
-        rawValue
-    }
-
-    var windowBackground: WeiBeiPlatformColor {
-        WeiBeiNativePalette.paper(for: self)
-    }
-
-    /// Cycles all themes (used by legacy toggle API / shortcuts).
-    var toggled: WeiBeiAppearanceMode {
-        switch self {
-        case .paper: return .xuan
-        case .xuan: return .inkstone
-        case .inkstone: return .stele
-        case .stele: return .glassLight
-        case .glassLight: return .glassDark
-        case .glassDark: return .glassMist
-        case .glassMist: return .glassSlate
-        case .glassSlate: return .paper
-        }
-    }
-
-    /// Next theme in the light↔dark pair, or full cycle when no pair preference.
-    var oppositeFamily: WeiBeiAppearanceMode {
-        switch self {
-        case .glassLight: return .glassDark
-        case .glassDark: return .glassLight
-        case .glassMist: return .glassSlate
-        case .glassSlate: return .glassMist
-        default: return isDark ? .paper : .inkstone
-        }
-    }
-
-    /// 对称深浅配对（跟随系统用）：纸面↔砚黑、宣纸↔碑石、玻璃亮↔玻璃暗、薄雾↔石板。
-    var lightDarkPartner: WeiBeiAppearanceMode {
-        switch self {
-        case .paper: return .inkstone
-        case .inkstone: return .paper
-        case .xuan: return .stele
-        case .stele: return .xuan
-        case .glassLight: return .glassDark
-        case .glassDark: return .glassLight
-        case .glassMist: return .glassSlate
-        case .glassSlate: return .glassMist
-        }
-    }
+    var isDark: Bool { meta.isDark }
+    var isGlass: Bool { meta.isGlass }
+    var colorScheme: ColorScheme { isDark ? .dark : .light }
+    var webThemeName: String { rawValue }
+    var windowBackground: WeiBeiPlatformColor { WeiBeiNativePalette.paper(for: self) }
+    var lightDarkPartner: WeiBeiAppearanceMode { meta.partner }
+    var oppositeFamily: WeiBeiAppearanceMode { isGlass ? lightDarkPartner : (isDark ? .paper : .inkstone) }
+    var toggled: WeiBeiAppearanceMode { Self.allCases[(Self.allCases.firstIndex(of: self)! + 1) % Self.allCases.count] }
+    func label(language: WeiBeiInterfaceLanguage) -> String { WeiBeiAppearanceStyle.of(self).label { language.text($0, $1) } }
+    func detail(language: WeiBeiInterfaceLanguage) -> String { language.text(meta.cn, meta.en) }
+    func actionLabel(language: WeiBeiInterfaceLanguage) -> String { language.text("切换外观主题", "Switch appearance theme") }
 }
 
-/// Observation-backed storage for the live theme mode. SwiftUI views that
-/// resolve `WeiBeiTheme.*` inside an Observation tracking scope automatically
-/// register a dependency on `mode`, including same-color-scheme theme switches.
 @Observable
 private final class WeiBeiThemeObservationState {
     var mode: WeiBeiAppearanceMode = .paper
@@ -274,44 +138,21 @@ private final class WeiBeiThemeObservationState {
     var accentPreference: WeiBeiAccentPreference = .themeDefault
 }
 
-/// Live appearance used by theme colors. Always update **before** publishing
-/// `appearanceMode` so SwiftUI bodies that re-read `WeiBeiTheme.*` see the new palette.
+/// Live appearance used by theme colors. Update before publishing `appearanceMode`.
 enum WeiBeiThemeRuntime {
-    private static let observationState = WeiBeiThemeObservationState()
-
-    static var mode: WeiBeiAppearanceMode {
-        get { observationState.mode }
-        set { observationState.mode = newValue }
-    }
-
-    static var accentPreference: WeiBeiAccentPreference {
-        get { observationState.accentPreference }
-        set { observationState.accentPreference = newValue }
-    }
-
-    static var customAccent: WeiBeiAccentColor? { accentPreference.customColor(for: mode) }
-
-    /// Glass theme translucency 0–1, driven by the Settings slider; persisted in
-    /// defaults. Observable so SwiftUI sheets re-render, plus a notification so
-    /// AppKit material views can replay without a SwiftUI pass.
+    private static let state = WeiBeiThemeObservationState()
+    static var mode: WeiBeiAppearanceMode { get { state.mode } set { state.mode = newValue } }
+    static var accentPreference: WeiBeiAccentPreference { get { state.accentPreference } set { state.accentPreference = newValue } }
+    static var customAccent: WeiBeiAccentColor? { WeiBeiNativePalette.resolvedCustomAccent(for: mode)?.color }
     static var glassIntensity: Double {
-        get { observationState.glassIntensity }
+        get { state.glassIntensity }
         set {
-            guard observationState.glassIntensity != newValue else { return }
-            observationState.glassIntensity = newValue
+            guard state.glassIntensity != newValue else { return }
+            state.glassIntensity = newValue
             NotificationCenter.default.post(name: glassIntensityDidChangeNotification, object: nil)
         }
     }
-
-    /// Never let the glass fully vanish. macOS routes clicks on fully
-    /// transparent pixels of a non-opaque window straight through to whatever
-    /// is below, and alphas below 1/255 round to zero when composited — so the
-    /// floor must keep the weakest glass layer (0.30 × floor) above that step.
-    /// 2% lands at ~1.5/255: clicks stay in the window, invisible to the eye.
-    static var appliedGlassIntensity: CGFloat {
-        max(0.02, CGFloat(glassIntensity))
-    }
-    /// Posted after mode changes so AppKit views (PDF mask, splitters) can redraw.
+    static var appliedGlassIntensity: CGFloat { max(0.02, CGFloat(glassIntensity)) }
     static let didChangeNotification = Notification.Name("WeiBeiThemeRuntimeDidChange")
     static let glassIntensityDidChangeNotification = Notification.Name("WeiBeiGlassIntensityDidChange")
 }
@@ -320,292 +161,157 @@ enum WeiBeiTypography {
     static let englishDisplayFontName = "WeiBeiStele-Regular"
     static let englishMonoFontName = "WeiBeiSteleMono-Regular"
 
-    /// App-side text size tiers. The multiplier applies to every token-driven
-    /// font so SwiftUI chrome and the Milkdown web runtime scale together.
-    /// The ladder steps 5% from 90% to 160%; the five launch tiers keep their
-    /// raw values so persisted workspace snapshots stay decodable.
     enum TextScale: String, CaseIterable, Identifiable {
-        case compact
-        case scale95
-        case standard
-        case scale105
-        case scale110
-        case large
-        case scale120
-        case scale125
-        case scale130
-        case extraLarge
-        case scale140
-        case scale145
-        case scale150
-        case scale155
-        case maximum
-
+        case compact, scale95, standard, scale105, scale110, large, scale120, scale125
+        case scale130, extraLarge, scale140, scale145, scale150, scale155, maximum
+        private static let multipliers: [CGFloat] = [0.9, 0.95, 1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.35, 1.4, 1.45, 1.5, 1.55, 1.6]
         var id: String { rawValue }
-
-        var multiplier: CGFloat {
-            switch self {
-            case .compact: return 0.9
-            case .scale95: return 0.95
-            case .standard: return 1.0
-            case .scale105: return 1.05
-            case .scale110: return 1.1
-            case .large: return 1.15
-            case .scale120: return 1.2
-            case .scale125: return 1.25
-            case .scale130: return 1.3
-            case .extraLarge: return 1.35
-            case .scale140: return 1.4
-            case .scale145: return 1.45
-            case .scale150: return 1.5
-            case .scale155: return 1.55
-            case .maximum: return 1.6
-            }
-        }
-
+        var multiplier: CGFloat { Self.multipliers[Self.allCases.firstIndex(of: self)!] }
+        var nextLarger: TextScale? { stepped(by: 1) }
+        var nextSmaller: TextScale? { stepped(by: -1) }
         func label(language: WeiBeiInterfaceLanguage) -> String {
             switch self {
-            case .compact:
-                return language.text("紧凑", "Compact")
-            case .standard:
-                return language.text("标准", "Standard")
-            case .large:
-                return language.text("大", "Large")
-            case .extraLarge:
-                return language.text("特大", "Extra Large")
-            case .maximum:
-                return language.text("最大", "Maximum")
-            default:
-                return "\(Int((multiplier * 100).rounded()))%"
+            case .compact: return language.text("紧凑", "Compact")
+            case .standard: return language.text("标准", "Standard")
+            case .large: return language.text("大", "Large")
+            case .extraLarge: return language.text("特大", "Extra Large")
+            case .maximum: return language.text("最大", "Maximum")
+            default: return "\(Int((multiplier * 100).rounded()))%"
             }
         }
-
-        /// Adjacent tiers for keyboard stepping; nil at either end of the ladder.
-        var nextLarger: TextScale? {
-            guard let index = Self.allCases.firstIndex(of: self),
-                  Self.allCases.indices.contains(index + 1) else { return nil }
-            return Self.allCases[index + 1]
-        }
-
-        var nextSmaller: TextScale? {
-            guard let index = Self.allCases.firstIndex(of: self),
-                  Self.allCases.indices.contains(index - 1) else { return nil }
-            return Self.allCases[index - 1]
+        private func stepped(by delta: Int) -> TextScale? {
+            guard let i = Self.allCases.firstIndex(of: self), Self.allCases.indices.contains(i + delta) else { return nil }
+            return Self.allCases[i + delta]
         }
     }
 
     private static var didRegisterBundledFonts = false
-
     static func registerBundledFonts() {
         guard !didRegisterBundledFonts else { return }
         didRegisterBundledFonts = true
-        ["WeiBeiStele", "WeiBeiSteleMono"].forEach { name in
-            guard let url = WeiBeiResources.bundle.url(forResource: name, withExtension: "ttf")
-                ?? WeiBeiResources.bundle.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts")
-            else { return }
-            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        for name in ["WeiBeiStele", "WeiBeiSteleMono"] {
+            if let url = WeiBeiResources.bundle.url(forResource: name, withExtension: "ttf")
+                ?? WeiBeiResources.bundle.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts") {
+                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            }
         }
     }
-
     static func brandFont(language: WeiBeiInterfaceLanguage, size: CGFloat, weight: Font.Weight = .semibold) -> Font {
-        switch language {
-        case .chinese:
-            return .system(size: size, weight: weight, design: .serif)
-        case .english:
-            registerBundledFonts()
-            return .custom(englishDisplayFontName, size: size).weight(weight)
-        }
+        language == .chinese ? .system(size: size, weight: weight, design: .serif) : englishBrandFont(size: size, weight: weight)
     }
-
     static func englishBrandFont(size: CGFloat, weight: Font.Weight = .semibold) -> Font {
         registerBundledFonts()
         return .custom(englishDisplayFontName, size: size).weight(weight)
     }
-
     static func monoFont(language: WeiBeiInterfaceLanguage, size: CGFloat) -> Font {
-        switch language {
-        case .chinese:
-            return .system(size: size, design: .monospaced)
-        case .english:
-            registerBundledFonts()
-            return .custom(englishMonoFontName, size: size)
-        }
+        guard language == .english else { return .system(size: size, design: .monospaced) }
+        registerBundledFonts()
+        return .custom(englishMonoFontName, size: size)
     }
 }
 
-private struct WeiBeiTextScaleKey: EnvironmentKey {
-    static let defaultValue: CGFloat = 1
-}
-
+private struct WeiBeiTextScaleKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
+private struct WeiBeiReduceMotionKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
-    /// Multiplier applied by the weiBei* font modifiers; injected at the app root.
-    var weiBeiTextScale: CGFloat {
-        get { self[WeiBeiTextScaleKey.self] }
-        set { self[WeiBeiTextScaleKey.self] = newValue }
-    }
+    var weiBeiTextScale: CGFloat { get { self[WeiBeiTextScaleKey.self] } set { self[WeiBeiTextScaleKey.self] = newValue } }
+    var weibeiReduceMotion: Bool { get { self[WeiBeiReduceMotionKey.self] } set { self[WeiBeiReduceMotionKey.self] = newValue } }
 }
 
-private struct WeiBeiScaledTextModifier: ViewModifier {
+private struct WeiBeiScaledFontModifier: ViewModifier {
+    enum Kind { case system(Font.Weight, Font.Design), brand(WeiBeiInterfaceLanguage, Font.Weight), mono(WeiBeiInterfaceLanguage) }
     @Environment(\.weiBeiTextScale) private var scale
     let size: CGFloat
-    let weight: Font.Weight
-    let design: Font.Design
-
+    let kind: Kind
     func body(content: Content) -> some View {
-        content.font(.system(size: size * scale, weight: weight, design: design))
-    }
-}
-
-private struct WeiBeiScaledBrandTextModifier: ViewModifier {
-    @Environment(\.weiBeiTextScale) private var scale
-    let language: WeiBeiInterfaceLanguage
-    let size: CGFloat
-    let weight: Font.Weight
-
-    func body(content: Content) -> some View {
-        content.font(WeiBeiTypography.brandFont(language: language, size: size * scale, weight: weight))
-    }
-}
-
-private struct WeiBeiScaledMonoTextModifier: ViewModifier {
-    @Environment(\.weiBeiTextScale) private var scale
-    let language: WeiBeiInterfaceLanguage
-    let size: CGFloat
-
-    func body(content: Content) -> some View {
-        content.font(WeiBeiTypography.monoFont(language: language, size: size * scale))
-    }
-}
-
-extension View {
-    /// Token-driven fixed-size text that scales with the user's text tier.
-    func weiBeiText(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
-        modifier(WeiBeiScaledTextModifier(size: size, weight: weight, design: design))
-    }
-
-    func weiBeiBrandFont(language: WeiBeiInterfaceLanguage, size: CGFloat, weight: Font.Weight = .semibold) -> some View {
-        modifier(WeiBeiScaledBrandTextModifier(language: language, size: size, weight: weight))
-    }
-
-    func weiBeiEnglishBrandFont(size: CGFloat, weight: Font.Weight = .semibold) -> some View {
-        modifier(WeiBeiScaledBrandTextModifier(language: .english, size: size, weight: weight))
-    }
-
-    func weiBeiMonoFont(language: WeiBeiInterfaceLanguage, size: CGFloat) -> some View {
-        modifier(WeiBeiScaledMonoTextModifier(language: language, size: size))
+        let s = size * scale
+        switch kind {
+        case let .system(w, d): content.font(.system(size: s, weight: w, design: d))
+        case let .brand(lang, w): content.font(WeiBeiTypography.brandFont(language: lang, size: s, weight: w))
+        case let .mono(lang): content.font(WeiBeiTypography.monoFont(language: lang, size: s))
+        }
     }
 }
 
 enum WeiBeiTheme {
-    // Computed colors — resolved from the current mode on every access.
-    // Static `Color(weiBeiNativeColor:)` only re-queries on system appearance change, so
-    // paper↔xuan / inkstone↔stele switches would otherwise look "stuck".
-    // Observation-backed runtime mode invalidates SwiftUI call sites that resolve these tokens.
-
-    static var paper: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.paper()) }
-    static var paperRaised: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised()) }
-    static var paperInset: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.paperInset()) }
-    static var searchPanelFill: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.searchPanelFill()) }
-    static var searchFieldFill: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.searchFieldFill()) }
-    static var chrome: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.chrome()) }
-    static var ink: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.ink()) }
-    static var secondaryInk: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.secondaryInk()) }
-    static var tertiaryInk: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.tertiaryInk()) }
-    static var placeholderInk: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.placeholderInk()) }
-    static var hairline: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.hairline()) }
-    static var accent: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.accent()) }
-    static var accentSoft: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.accentSoft()) }
-    static var onAccent: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.onAccent()) }
-    static var failure: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.defaultAccent()) }
-    static var failureSoft: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.defaultAccentSoft()) }
-    static var link: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.link()) }
-    static var moss: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.moss()) }
-    static var codePaper: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.codePaper()) }
-    static var glassTint: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.glassTint()) }
-    static var glassHighlight: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.glassHighlight()) }
+    private static func native(_ color: WeiBeiPlatformColor) -> Color { Color(weiBeiNativeColor: color) }
+    static var paper: Color { native(WeiBeiNativePalette.paper()) }
+    static var paperRaised: Color { native(WeiBeiNativePalette.paperRaised()) }
+    static var paperInset: Color { native(WeiBeiNativePalette.paperInset()) }
+    static var searchPanelFill: Color { native(WeiBeiNativePalette.searchPanelFill()) }
+    static var searchFieldFill: Color { native(WeiBeiNativePalette.searchFieldFill()) }
+    static var chrome: Color { native(WeiBeiNativePalette.chrome()) }
+    static var ink: Color { native(WeiBeiNativePalette.ink()) }
+    static var secondaryInk: Color { native(WeiBeiNativePalette.secondaryInk()) }
+    static var tertiaryInk: Color { native(WeiBeiNativePalette.tertiaryInk()) }
+    static var placeholderInk: Color { native(WeiBeiNativePalette.placeholderInk()) }
+    static var hairline: Color { native(WeiBeiNativePalette.hairline()) }
+    static var accent: Color { native(WeiBeiNativePalette.accent()) }
+    static var accentSoft: Color { native(WeiBeiNativePalette.accentSoft()) }
+    static var onAccent: Color { native(WeiBeiNativePalette.onAccent()) }
+    static var failure: Color { native(WeiBeiNativePalette.defaultAccent()) }
+    static var failureSoft: Color { native(WeiBeiNativePalette.defaultAccentSoft()) }
+    static var link: Color { native(WeiBeiNativePalette.link()) }
+    static var moss: Color { native(WeiBeiNativePalette.moss()) }
+    static var codePaper: Color { native(WeiBeiNativePalette.codePaper()) }
+    static var glassTint: Color { native(WeiBeiNativePalette.glassTint()) }
+    static var glassHighlight: Color { native(WeiBeiNativePalette.glassHighlight()) }
     static var stone: Color { secondaryInk }
 }
 
-/// Clear glass keeps its top-bar gradient. Frosted glass uses only the native
-/// backdrop material, without a second full-window paint layer.
 struct WeiBeiGlassForegroundSheet: View {
     let mode: WeiBeiAppearanceMode
-
     var body: some View {
         Group {
-            switch mode {
-            case .glassLight, .glassDark:
-                clearPairGradient
-                    .opacity(WeiBeiThemeRuntime.appliedGlassIntensity)
-            default:
-                Color.clear
-            }
-        }
-        .allowsHitTesting(false)
-    }
-
-    /// Clear pairs: legible band behind the top bar fading to near-bare glass.
-    private var clearPairGradient: some View {
-        // Strip the palette alpha — the gradient owns opacity here.
-        let base = Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised(for: mode).withAlphaComponent(1))
-        let head: Double = mode == .glassLight ? 0.32 : 0.22
-        let body: Double = mode == .glassLight ? 0.18 : 0.13
-        return LinearGradient(
-            colors: [base.opacity(head), base.opacity(body)],
-            startPoint: .top,
-            endPoint: UnitPoint(x: 0.5, y: 0.12)
-        )
+            if mode == .glassLight || mode == .glassDark {
+                let base = Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised(for: mode).withAlphaComponent(1))
+                LinearGradient(
+                    colors: [base.opacity(mode == .glassLight ? 0.32 : 0.22), base.opacity(mode == .glassLight ? 0.18 : 0.13)],
+                    startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.12)
+                ).opacity(WeiBeiThemeRuntime.appliedGlassIntensity)
+            } else { Color.clear }
+        }.allowsHitTesting(false)
     }
 }
 
-/// One native behind-window material layer for each glass window.
 struct WeiBeiThemeBackdrop: View {
     let mode: WeiBeiAppearanceMode
     var isFullScreen = false
-
     @ViewBuilder
     var body: some View {
         if mode.isGlass {
             ZStack {
-                WeiBeiBehindWindowMaterial(
-                    mode: mode,
-                    isFullScreen: isFullScreen
-                )
-                // 浓度调整轻微调色，不降低磨砂材质的 alpha，以免混回清晰背景。
+                WeiBeiBehindWindowMaterial(mode: mode, isFullScreen: isFullScreen)
                 Color(weiBeiNativeColor: WeiBeiNativePalette.glassBaseTint(for: mode))
-                    .opacity(mode == .glassMist || mode == .glassSlate
-                        ? 1 : max(0.35, WeiBeiThemeRuntime.appliedGlassIntensity))
+                    .opacity(mode == .glassMist || mode == .glassSlate ? 1 : max(0.35, WeiBeiThemeRuntime.appliedGlassIntensity))
             }
-        } else {
-            Color(weiBeiNativeColor: WeiBeiNativePalette.paper(for: mode))
-        }
+        } else { Color(weiBeiNativeColor: WeiBeiNativePalette.paper(for: mode)) }
     }
+}
+
+private final class GlassIntensityObserver {
+    var apply: (() -> Void)?
+    private var observer: NSObjectProtocol?
+    func start() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: WeiBeiThemeRuntime.glassIntensityDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.apply?() }
+    }
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 }
 
 #if targetEnvironment(macCatalyst)
 private struct WeiBeiBehindWindowMaterial: UIViewRepresentable {
     let mode: WeiBeiAppearanceMode
     let isFullScreen: Bool
-
-    final class Coordinator {
-        var observer: NSObjectProtocol?
-        var apply: (() -> Void)?
-        deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
+    func makeCoordinator() -> GlassIntensityObserver { GlassIntensityObserver() }
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.isUserInteractionEnabled = false
-        context.coordinator.observer = NotificationCenter.default.addObserver(
-            forName: WeiBeiThemeRuntime.glassIntensityDidChangeNotification,
-            object: nil, queue: .main
-        ) { [weak coordinator = context.coordinator] _ in coordinator?.apply?() }
+        context.coordinator.start()
         updateUIView(view, context: context)
         return view
     }
-
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.apply = { CatalystDesktopWindow.configure(mode: mode) }
         context.coordinator.apply?()
@@ -615,652 +321,245 @@ private struct WeiBeiBehindWindowMaterial: UIViewRepresentable {
 private struct WeiBeiBehindWindowMaterial: NSViewRepresentable {
     let mode: WeiBeiAppearanceMode
     let isFullScreen: Bool
-
-    final class Coordinator {
-        var apply: (() -> Void)?
-        private var observer: NSObjectProtocol?
-
-        func startObserving() {
-            guard observer == nil else { return }
-            observer = NotificationCenter.default.addObserver(
-                forName: WeiBeiThemeRuntime.glassIntensityDidChangeNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                self?.apply?()
-            }
-        }
-
-        deinit {
-            if let observer {
-                NotificationCenter.default.removeObserver(observer)
-            }
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
+    func makeCoordinator() -> GlassIntensityObserver { GlassIntensityObserver() }
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.blendingMode = .behindWindow
         view.state = .active
-        context.coordinator.startObserving()
-        configure(view)
-        context.coordinator.apply = applyClosure(for: view)
+        context.coordinator.start()
+        updateNSView(view, context: context)
         return view
     }
-
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        configure(view)
-        context.coordinator.apply = applyClosure(for: view)
-    }
-
-    /// 捕获当前 mode / isFullScreen 与实时玻璃浓度的应用闭包；滑杆变化时由
-    /// Coordinator 重放，SwiftUI 不重渲染主窗口也能生效。
-    /// 磨砂使用系统浮层材质的完整背景采样；不以视图透明度模拟模糊强度。
-    private func applyClosure(for view: NSVisualEffectView?) -> () -> Void {
-        { [weak view] in
+        let apply = { [weak view] in
             guard let view else { return }
-            switch mode {
-            case .glassLight:
-                view.material = isFullScreen ? .windowBackground : .underWindowBackground
-                view.alphaValue = (isFullScreen ? 0.88 : 0.38) * WeiBeiThemeRuntime.appliedGlassIntensity
-            case .glassDark:
-                view.material = .hudWindow
-                view.alphaValue = 0.58 * WeiBeiThemeRuntime.appliedGlassIntensity
-            case .glassMist, .glassSlate:
-                view.material = mode == .glassMist ? .popover : .hudWindow
-                view.alphaValue = 1
-            default:
-                view.material = .hudWindow
-                view.alphaValue = 0
+            let intensity = WeiBeiThemeRuntime.appliedGlassIntensity
+            let spec: (NSVisualEffectView.Material, CGFloat) = switch mode {
+            case .glassLight: (isFullScreen ? .windowBackground : .underWindowBackground, (isFullScreen ? 0.88 : 0.38) * intensity)
+            case .glassDark: (.hudWindow, 0.58 * intensity)
+            case .glassMist: (.popover, 1)
+            case .glassSlate: (.hudWindow, 1)
+            default: (.hudWindow, 0)
             }
+            view.material = spec.0
+            view.alphaValue = spec.1
         }
-    }
-
-    private func configure(_ view: NSVisualEffectView) {
-        applyClosure(for: view)()
+        context.coordinator.apply = apply
+        apply()
     }
 }
-
 #endif
 
-/// UIKit / AppKit / WebKit palette — single source of truth for all eight themes.
-/// Prefer these over hard-coded paper/inkstone RGB pairs in native views.
+/// Single source of truth for all eight palettes, backed by an 8-row static table and custom accent cache.
 enum WeiBeiNativePalette {
-    /// Current mode used by AppKit code that cannot take an explicit mode parameter.
     static var current: WeiBeiAppearanceMode { WeiBeiThemeRuntime.mode }
 
-    static func paper(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.955, green: 0.918, blue: 0.835, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.972, green: 0.962, blue: 0.942, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.059, green: 0.059, blue: 0.059, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.086, green: 0.094, blue: 0.110, alpha: 1.0)
-        case .glassLight, .glassDark, .glassMist, .glassSlate:
-            return .clear
+    fileprivate struct ResolvedAccent {
+        let color: WeiBeiAccentColor
+        let platform, soft, onAccent, selectionFill: WeiBeiPlatformColor
+        let css, selectionCSS: String
+    }
+
+    private struct PaletteTokens {
+        let surfaces: (paper: WeiBeiPlatformColor, raised: WeiBeiPlatformColor, inset: WeiBeiPlatformColor, searchField: WeiBeiPlatformColor?, drawer: WeiBeiPlatformColor?)
+        let inks: (primary: WeiBeiPlatformColor, secondary: WeiBeiPlatformColor, tertiary: WeiBeiPlatformColor, placeholder: WeiBeiPlatformColor, selected: WeiBeiPlatformColor?)
+        let accents: (accent: WeiBeiPlatformColor, soft: WeiBeiPlatformColor, onAccent: WeiBeiPlatformColor, link: WeiBeiPlatformColor, moss: WeiBeiPlatformColor)
+        let chrome: (bar: WeiBeiPlatformColor, hairline: WeiBeiPlatformColor, divider: WeiBeiPlatformColor, code: WeiBeiPlatformColor, tint: WeiBeiPlatformColor, highlight: WeiBeiPlatformColor, mask: WeiBeiPlatformColor?)
+        let selectionAlpha: CGFloat
+        let css: (paper: String, raised: String, ink: String, muted: String, link: String)
+    }
+
+    private struct ResolvedMode {
+        let t: PaletteTokens
+        let searchPanelFill, searchFieldFill, searchFieldStroke, drawerSurface: WeiBeiPlatformColor
+        let documentMaskFill, dividerFill, selectedText, defaultSelectionFill: WeiBeiPlatformColor
+        let defaultAccentColor: WeiBeiAccentColor
+        let defaultAccentCSS, defaultSelectionCSS: String
+
+        init(_ mode: WeiBeiAppearanceMode, _ t: PaletteTokens) {
+            self.t = t
+            searchPanelFill = mode.isGlass ? t.chrome.tint : t.surfaces.raised
+            searchFieldFill = t.surfaces.searchField ?? t.surfaces.inset
+            searchFieldStroke = t.chrome.hairline.withAlphaComponent(mode.isDark ? 0.58 : 0.42)
+            drawerSurface = t.surfaces.drawer ?? t.surfaces.paper
+            documentMaskFill = t.chrome.mask ?? t.surfaces.paper
+            dividerFill = mode.isGlass ? t.surfaces.paper : t.surfaces.paper.withAlphaComponent(0.96)
+            selectedText = t.inks.selected ?? t.inks.primary
+            defaultAccentColor = WeiBeiAccentColor(platformColor: t.accents.accent)!
+            defaultSelectionFill = t.accents.accent.withAlphaComponent(t.selectionAlpha)
+            defaultAccentCSS = weiBeiCSSColor(t.accents.accent)
+            defaultSelectionCSS = weiBeiCSSColor(defaultSelectionFill)
         }
     }
 
-    static func paperRaised(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.976, green: 0.944, blue: 0.872, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.992, green: 0.988, blue: 0.978, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.082, green: 0.082, blue: 0.082, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.118, green: 0.133, blue: 0.157, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.965, green: 0.980, blue: 1.000, alpha: 0.30)
-        case .glassDark:
-            return weiBeiColor(red: 0.105, green: 0.135, blue: 0.185, alpha: 0.16)
+    private static func c(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> WeiBeiPlatformColor { weiBeiColor(red: r, green: g, blue: b, alpha: a) }
+    private static func w(_ white: CGFloat, _ a: CGFloat = 1) -> WeiBeiPlatformColor { weiBeiColor(white: white, alpha: a) }
+    private static let glassOnAccent = c(0.975, 0.985, 1.000)
+    private static let clearGlassLightBaseTint = c(0.94, 0.98, 1.00, 0.02)
+    private static let clearGlassDarkBaseTint = c(0.025, 0.040, 0.065, 0.28)
+
+    private static let table: [WeiBeiAppearanceMode: ResolvedMode] = {
+        let xuan = PaletteTokens(
+            surfaces: (c(0.972, 0.962, 0.942), c(0.992, 0.988, 0.978), c(0.930, 0.918, 0.892), nil, nil),
+            inks: (c(0.145, 0.140, 0.128), c(0.360, 0.345, 0.320), c(0.500, 0.480, 0.450), c(0.430, 0.410, 0.380), nil),
+            accents: (c(0.540, 0.145, 0.110), c(0.540, 0.145, 0.110, 0.09), c(0.969, 0.949, 0.918), c(0.200, 0.320, 0.390), c(0.250, 0.380, 0.310)),
+            chrome: (c(0.140, 0.138, 0.132), c(0.420, 0.400, 0.360, 0.22), c(0.420, 0.400, 0.360, 0.14), c(0.160, 0.150, 0.130, 0.050), c(0.988, 0.984, 0.974), c(0.995, 0.992, 0.986), nil),
+            selectionAlpha: 0.18, css: ("#f8f5f0", "#fdfcf9", "#25231f", "rgba(90,86,78,.74)", "#335266")
+        )
+        let stele = PaletteTokens(
+            surfaces: (c(0.086, 0.094, 0.110), c(0.118, 0.133, 0.157), c(0.145, 0.165, 0.196), nil, nil),
+            inks: (c(0.824, 0.839, 0.863), c(0.604, 0.631, 0.671), c(0.430, 0.460, 0.510), c(0.659, 0.686, 0.722), c(0.930, 0.940, 0.955)),
+            accents: (c(0.690, 0.250, 0.200), c(0.353, 0.165, 0.157, 0.58), c(0.910, 0.925, 0.941), c(0.722, 0.769, 0.816), c(0.561, 0.627, 0.416)),
+            chrome: (c(0.063, 0.071, 0.090), c(0.227, 0.255, 0.298, 0.78), c(0.220, 0.250, 0.300, 0.28), c(0.102, 0.118, 0.141, 0.94), c(0.110, 0.125, 0.149), c(0.243, 0.275, 0.322), c(0.58, 0.60, 0.64)),
+            selectionAlpha: 0.32, css: ("#16181c", "#1e2228", "#d2d6dc", "rgba(154,161,171,.88)", "#b8c4d0")
+        )
+        let rows: [WeiBeiAppearanceMode: PaletteTokens] = [
+            .paper: PaletteTokens(
+                surfaces: (c(0.955, 0.918, 0.835), c(0.976, 0.944, 0.872), c(0.908, 0.858, 0.748), nil, nil),
+                inks: (c(0.115, 0.095, 0.080), c(0.335, 0.285, 0.245), c(0.490, 0.430, 0.365), c(0.405, 0.345, 0.290), nil),
+                accents: (c(0.570, 0.150, 0.105), c(0.570, 0.150, 0.105, 0.10), c(0.973, 0.918, 0.831), c(0.190, 0.330, 0.410), c(0.230, 0.385, 0.300)),
+                chrome: (c(0.155, 0.145, 0.130), c(0.500, 0.380, 0.260, 0.24), c(0.500, 0.380, 0.260, 0.13), c(0.180, 0.145, 0.115, 0.055), c(0.982, 0.948, 0.875), c(0.992, 0.970, 0.918), nil),
+                selectionAlpha: 0.20, css: ("#f4ead5", "#f9f1de", "#1d1814", "rgba(58,46,38,.72)", "#31566b")
+            ),
+            .xuan: xuan,
+            .inkstone: PaletteTokens(
+                surfaces: (c(0.059, 0.059, 0.059), c(0.082, 0.082, 0.082), c(0.110, 0.110, 0.110), nil, nil),
+                inks: (c(0.843, 0.796, 0.690), c(0.608, 0.569, 0.471), c(0.435, 0.400, 0.333), c(0.686, 0.643, 0.549), c(0.961, 0.906, 0.784)),
+                accents: (c(0.651, 0.212, 0.169), c(0.361, 0.149, 0.129, 0.62), c(0.953, 0.871, 0.761), c(0.784, 0.725, 0.541), c(0.722, 0.541, 0.259)),
+                chrome: (c(0.043, 0.043, 0.043), c(0.227, 0.200, 0.157, 0.72), c(0.230, 0.200, 0.155, 0.24), c(0.090, 0.090, 0.090, 0.92), c(0.102, 0.094, 0.078), c(0.227, 0.200, 0.157), c(0.66, 0.61, 0.50)),
+                selectionAlpha: 0.35, css: ("#0f0f0f", "#151515", "#d7cbb0", "rgba(155,145,120,.88)", "#c8b98a")
+            ),
+            .stele: stele,
+            .glassLight: PaletteTokens(
+                surfaces: (.clear, c(0.965, 0.980, 1.000, 0.30), c(0.700, 0.760, 0.830, 0.24), c(0.93, 0.96, 1.00, 0.72), c(0.94, 0.97, 1.00, 0.30)),
+                inks: (c(0.090, 0.115, 0.150, 0.96), c(0.275, 0.315, 0.370, 0.92), c(0.430, 0.480, 0.550, 0.82), c(0.390, 0.440, 0.510, 0.88), nil),
+                accents: (c(0.610, 0.155, 0.115), c(0.610, 0.155, 0.115, 0.11), glassOnAccent, c(0.120, 0.355, 0.540), c(0.190, 0.420, 0.335)),
+                chrome: (c(0.090, 0.115, 0.150), c(0.280, 0.350, 0.440, 0.24), c(0.250, 0.340, 0.440, 0.18), w(0.150, 0.055), c(0.820, 0.910, 1.000), w(1.000), c(0.82, 0.86, 0.91)),
+                selectionAlpha: 0.20, css: ("rgba(230,240,250,.52)", "rgba(248,251,255,.60)", "#171d26", "rgba(62,74,90,.78)", "#1f5a89")
+            ),
+            .glassDark: PaletteTokens(
+                surfaces: (.clear, c(0.105, 0.135, 0.185, 0.16), c(0.180, 0.230, 0.310, 0.16), c(0.07, 0.10, 0.15, 0.78), c(0.055, 0.075, 0.105, 0.22)),
+                inks: (c(0.910, 0.935, 0.975, 0.98), c(0.680, 0.730, 0.800, 0.94), c(0.480, 0.550, 0.640, 0.86), c(0.600, 0.665, 0.750, 0.90), c(0.955, 0.975, 1.000)),
+                accents: (c(0.920, 0.335, 0.275), c(0.620, 0.190, 0.165, 0.42), glassOnAccent, c(0.490, 0.745, 0.960), c(0.520, 0.750, 0.565)),
+                chrome: (c(0.025, 0.035, 0.055, 0.92), c(0.790, 0.860, 0.950, 0.26), c(0.700, 0.820, 0.950, 0.19), w(0.020, 0.42), c(0.150, 0.210, 0.300), c(0.720, 0.840, 0.970), c(0.56, 0.60, 0.67)),
+                selectionAlpha: 0.34, css: ("rgba(12,16,24,.36)", "rgba(27,35,48,.40)", "#e8eef9", "rgba(174,186,204,.88)", "#7dbeF5")
+            ),
+            .glassMist: PaletteTokens(
+                surfaces: (.clear, c(0.965, 0.961, 0.949, 0.55), c(0.700, 0.690, 0.660, 0.16), c(0.99, 0.98, 0.96, 0.78), c(0.965, 0.961, 0.949, 0.42)),
+                inks: xuan.inks, accents: (xuan.accents.accent, xuan.accents.soft, glassOnAccent, xuan.accents.link, xuan.accents.moss),
+                chrome: (xuan.chrome.bar, c(0.360, 0.350, 0.320, 0.18), c(0.360, 0.350, 0.320, 0.14), w(0.150, 0.050), c(0.965, 0.961, 0.949), w(1.000), c(0.89, 0.88, 0.85)),
+                selectionAlpha: 0.18, css: ("rgba(246,245,242,.38)", "rgba(246,245,242,.55)", xuan.css.ink, xuan.css.muted, xuan.css.link)
+            ),
+            .glassSlate: PaletteTokens(
+                surfaces: (.clear, c(0.157, 0.157, 0.149, 0.55), c(0.240, 0.240, 0.225, 0.20), c(0.09, 0.09, 0.085, 0.78), c(0.157, 0.157, 0.149, 0.44)),
+                inks: (c(0.914, 0.902, 0.867), c(0.722, 0.710, 0.675), c(0.580, 0.573, 0.549), c(0.722, 0.710, 0.675), c(0.955, 0.975, 1.000)),
+                accents: (stele.accents.accent, stele.accents.soft, glassOnAccent, c(0.800, 0.784, 0.714), stele.accents.moss),
+                chrome: (c(0.110, 0.110, 0.102), c(0.780, 0.769, 0.729, 0.14), c(0.780, 0.769, 0.729, 0.14), c(0.125, 0.125, 0.118, 0.72), c(0.157, 0.157, 0.149), c(0.780, 0.769, 0.729), c(0.62, 0.61, 0.58)),
+                selectionAlpha: 0.32, css: ("rgba(40,40,38,.40)", "rgba(40,40,38,.55)", "#e9e6dd", "rgba(184,181,172,.88)", "#ccc8b6")
+            ),
+        ]
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0.key, ResolvedMode($0.key, $0.value)) })
+    }()
+
+    private static let accentCacheLock = NSLock()
+    private static var cachedPreference: WeiBeiAccentPreference?
+    private static var cachedAccents: [WeiBeiAppearanceMode: ResolvedAccent] = [:]
+
+    private static func mode(_ m: WeiBeiAppearanceMode) -> ResolvedMode { table[m]! }
+    fileprivate static func defaultAccentColor(for m: WeiBeiAppearanceMode) -> WeiBeiAccentColor { mode(m).defaultAccentColor }
+
+    fileprivate static func resolvedCustomAccent(for m: WeiBeiAppearanceMode) -> ResolvedAccent? {
+        let preference = WeiBeiThemeRuntime.accentPreference
+        guard preference != .themeDefault else { return nil }
+        accentCacheLock.lock()
+        defer { accentCacheLock.unlock() }
+        if cachedPreference != preference {
+            cachedPreference = preference
+            cachedAccents.removeAll(keepingCapacity: true)
+        }
+        if let hit = cachedAccents[m] { return hit }
+        guard let color = preference.customColor(for: m) else { return nil }
+        let platform = color.platformColor, selectionFill = platform.withAlphaComponent(mode(m).t.selectionAlpha)
+        let resolved = ResolvedAccent(
+            color: color, platform: platform, soft: platform.withAlphaComponent(m.isDark ? 0.25 : 0.10),
+            onAccent: color.contrastingForeground, selectionFill: selectionFill,
+            css: weiBeiCSSColor(platform), selectionCSS: weiBeiCSSColor(selectionFill)
+        )
+        cachedAccents[m] = resolved
+        return resolved
+    }
+
+    static func paper(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.surfaces.paper }
+    static func paperRaised(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.surfaces.raised }
+    static func paperInset(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.surfaces.inset }
+    static func searchPanelFill(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).searchPanelFill }
+    static func searchFieldFill(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).searchFieldFill }
+    static func searchFieldStroke(for m: WeiBeiAppearanceMode = current, active: Bool = false) -> WeiBeiPlatformColor { mode(m).searchFieldStroke }
+    static func drawerSurface(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).drawerSurface }
+    static func foregroundWorkspaceSurface(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.surfaces.paper }
+    static func ink(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.inks.primary }
+    static func secondaryInk(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.inks.secondary }
+    static func tertiaryInk(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.inks.tertiary }
+    static func placeholderInk(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.inks.placeholder }
+    static func hairline(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.chrome.hairline }
+    static func defaultAccent(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.accents.accent }
+    static func defaultAccentSoft(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.accents.soft }
+    static func link(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.accents.link }
+    static func chrome(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.chrome.bar }
+    static func moss(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.accents.moss }
+    static func codePaper(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.chrome.code }
+    static func glassTint(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.chrome.tint }
+    static func glassHighlight(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.chrome.highlight }
+    static func documentMaskFill(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).documentMaskFill }
+    static func dividerFill(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).dividerFill }
+    static func dividerLine(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).t.chrome.divider }
+    static func selectedText(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { mode(m).selectedText }
+    static func accent(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { resolvedCustomAccent(for: m)?.platform ?? mode(m).t.accents.accent }
+    static func accentSoft(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { resolvedCustomAccent(for: m)?.soft ?? mode(m).t.accents.soft }
+    static func onAccent(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { resolvedCustomAccent(for: m)?.onAccent ?? mode(m).t.accents.onAccent }
+    static func selectionFill(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor { resolvedCustomAccent(for: m)?.selectionFill ?? mode(m).defaultSelectionFill }
+    static func glassBaseTint(for m: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
+        switch m {
+        case .glassLight: return clearGlassLightBaseTint
+        case .glassDark: return clearGlassDarkBaseTint
         case .glassMist:
-            return weiBeiColor(red: 0.965, green: 0.961, blue: 0.949, alpha: 0.55)
+            let i = WeiBeiThemeRuntime.glassIntensity
+            return c(0.965, 0.961, 0.949, 0.20 * i * i)
         case .glassSlate:
-            return weiBeiColor(red: 0.157, green: 0.157, blue: 0.149, alpha: 0.55)
+            let i = WeiBeiThemeRuntime.glassIntensity
+            return c(0.157, 0.157, 0.149, 0.25 * i * i)
+        default: return .clear
         }
     }
-
-    /// Find panel card. Glass `paperRaised` is a thin tint; forcing that RGB
-    /// opaque makes the search card a flat color that does not match the theme.
-    static func searchPanelFill(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        mode.isGlass ? glassTint(for: mode) : paperRaised(for: mode)
-    }
-
-    /// Inset well for a standalone find field. Glass uses its own tint, not the
-    /// gray `paperInset` wash that read as a system search box.
-    static func searchFieldFill(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper, .xuan, .inkstone, .stele:
-            return paperInset(for: mode)
-        case .glassLight:
-            return weiBeiColor(red: 0.93, green: 0.96, blue: 1.00, alpha: 0.72)
-        case .glassDark:
-            return weiBeiColor(red: 0.07, green: 0.10, blue: 0.15, alpha: 0.78)
-        case .glassMist:
-            return weiBeiColor(red: 0.99, green: 0.98, blue: 0.96, alpha: 0.78)
-        case .glassSlate:
-            return weiBeiColor(red: 0.09, green: 0.09, blue: 0.085, alpha: 0.78)
-        }
-    }
-
-    /// Field outline. Focus stays on the caret; the box keeps the theme hairline.
-    static func searchFieldStroke(for mode: WeiBeiAppearanceMode = current, active: Bool = false) -> WeiBeiPlatformColor {
-        _ = active
-        return hairline(for: mode).withAlphaComponent(mode.isDark ? 0.58 : 0.42)
-    }
-
-    static func paperInset(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.908, green: 0.858, blue: 0.748, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.930, green: 0.918, blue: 0.892, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.110, green: 0.110, blue: 0.110, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.145, green: 0.165, blue: 0.196, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.700, green: 0.760, blue: 0.830, alpha: 0.24)
-        case .glassDark:
-            return weiBeiColor(red: 0.180, green: 0.230, blue: 0.310, alpha: 0.16)
-        case .glassMist:
-            return weiBeiColor(red: 0.700, green: 0.690, blue: 0.660, alpha: 0.16)
-        case .glassSlate:
-            return weiBeiColor(red: 0.240, green: 0.240, blue: 0.225, alpha: 0.20)
-        }
-    }
-
-    // 磨砂保留约 40% 浓度的轻染，向两端连续展开；系统模糊层始终完整。
-    static func glassBaseTint(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .glassLight:
-            return weiBeiColor(red: 0.94, green: 0.98, blue: 1.00, alpha: 0.02)
-        case .glassDark:
-            return weiBeiColor(red: 0.025, green: 0.040, blue: 0.065, alpha: 0.28)
-        case .glassMist:
-            return weiBeiColor(red: 0.965, green: 0.961, blue: 0.949, alpha: 0.20 * pow(WeiBeiThemeRuntime.glassIntensity, 2))
-        case .glassSlate:
-            return weiBeiColor(red: 0.157, green: 0.157, blue: 0.149, alpha: 0.25 * pow(WeiBeiThemeRuntime.glassIntensity, 2))
-        default:
-            return .clear
-        }
-    }
-
-    /// Raised drawer surface. Glass themes keep one window blur and use only a
-    /// translucent tint here so foreground navigation stays legible.
-    static func drawerSurface(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .glassLight:
-            return weiBeiColor(red: 0.94, green: 0.97, blue: 1.00, alpha: 0.30)
-        case .glassDark:
-            return weiBeiColor(red: 0.055, green: 0.075, blue: 0.105, alpha: 0.22)
-        case .glassMist:
-            return weiBeiColor(red: 0.965, green: 0.961, blue: 0.949, alpha: 0.42)
-        case .glassSlate:
-            return weiBeiColor(red: 0.157, green: 0.157, blue: 0.149, alpha: 0.44)
-        default:
-            return paper(for: mode)
-        }
-    }
-
-    /// Full-window foreground workspace surface. Glass paints nothing here —
-    /// the single full-window sheet at the ContentView ZStack root owns glass
-    /// legibility; a second sheet would double-stack the tint.
-    static func foregroundWorkspaceSurface(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        mode.isGlass ? .clear : paper(for: mode)
-    }
-
-    static func ink(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.115, green: 0.095, blue: 0.080, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.145, green: 0.140, blue: 0.128, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.843, green: 0.796, blue: 0.690, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.824, green: 0.839, blue: 0.863, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.090, green: 0.115, blue: 0.150, alpha: 0.96)
-        case .glassDark:
-            return weiBeiColor(red: 0.910, green: 0.935, blue: 0.975, alpha: 0.98)
-        case .glassMist:
-            return weiBeiColor(red: 0.145, green: 0.140, blue: 0.128, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.914, green: 0.902, blue: 0.867, alpha: 1.0)
-        }
-    }
-
-    static func secondaryInk(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.335, green: 0.285, blue: 0.245, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.360, green: 0.345, blue: 0.320, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.608, green: 0.569, blue: 0.471, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.604, green: 0.631, blue: 0.671, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.275, green: 0.315, blue: 0.370, alpha: 0.92)
-        case .glassDark:
-            return weiBeiColor(red: 0.680, green: 0.730, blue: 0.800, alpha: 0.94)
-        case .glassMist:
-            return weiBeiColor(red: 0.360, green: 0.345, blue: 0.320, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.722, green: 0.710, blue: 0.675, alpha: 1.0)
-        }
-    }
-
-    static func tertiaryInk(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.490, green: 0.430, blue: 0.365, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.500, green: 0.480, blue: 0.450, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.435, green: 0.400, blue: 0.333, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.430, green: 0.460, blue: 0.510, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.430, green: 0.480, blue: 0.550, alpha: 0.82)
-        case .glassDark:
-            return weiBeiColor(red: 0.480, green: 0.550, blue: 0.640, alpha: 0.86)
-        case .glassMist:
-            return weiBeiColor(red: 0.500, green: 0.480, blue: 0.450, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.580, green: 0.573, blue: 0.549, alpha: 1.0)
-        }
-    }
-
-    static func hairline(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.500, green: 0.380, blue: 0.260, alpha: 0.24)
-        case .xuan:
-            return weiBeiColor(red: 0.420, green: 0.400, blue: 0.360, alpha: 0.22)
-        case .inkstone:
-            return weiBeiColor(red: 0.227, green: 0.200, blue: 0.157, alpha: 0.72)
-        case .stele:
-            return weiBeiColor(red: 0.227, green: 0.255, blue: 0.298, alpha: 0.78)
-        case .glassLight:
-            return weiBeiColor(red: 0.280, green: 0.350, blue: 0.440, alpha: 0.24)
-        case .glassDark:
-            return weiBeiColor(red: 0.790, green: 0.860, blue: 0.950, alpha: 0.26)
-        case .glassMist:
-            return weiBeiColor(red: 0.360, green: 0.350, blue: 0.320, alpha: 0.18)
-        case .glassSlate:
-            return weiBeiColor(red: 0.780, green: 0.769, blue: 0.729, alpha: 0.14)
-        }
-    }
-
-    static func accent(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        WeiBeiThemeRuntime.accentPreference.customColor(for: mode)?.platformColor ?? defaultAccent(for: mode)
-    }
-
-    static func defaultAccent(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.570, green: 0.150, blue: 0.105, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.540, green: 0.145, blue: 0.110, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.651, green: 0.212, blue: 0.169, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.690, green: 0.250, blue: 0.200, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.610, green: 0.155, blue: 0.115, alpha: 1.0)
-        case .glassDark:
-            return weiBeiColor(red: 0.920, green: 0.335, blue: 0.275, alpha: 1.0)
-        case .glassMist:
-            return weiBeiColor(red: 0.540, green: 0.145, blue: 0.110, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.690, green: 0.250, blue: 0.200, alpha: 1.0)
-        }
-    }
-
-    static func link(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.190, green: 0.330, blue: 0.410, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.200, green: 0.320, blue: 0.390, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.784, green: 0.725, blue: 0.541, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.722, green: 0.769, blue: 0.816, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.120, green: 0.355, blue: 0.540, alpha: 1.0)
-        case .glassDark:
-            return weiBeiColor(red: 0.490, green: 0.745, blue: 0.960, alpha: 1.0)
-        case .glassMist:
-            return weiBeiColor(red: 0.200, green: 0.320, blue: 0.390, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.800, green: 0.784, blue: 0.714, alpha: 1.0)
-        }
-    }
-
-    static func chrome(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.155, green: 0.145, blue: 0.130, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.140, green: 0.138, blue: 0.132, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.043, green: 0.043, blue: 0.043, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.063, green: 0.071, blue: 0.090, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.090, green: 0.115, blue: 0.150, alpha: 1.0)
-        case .glassDark:
-            return weiBeiColor(red: 0.025, green: 0.035, blue: 0.055, alpha: 0.92)
-        case .glassMist:
-            return weiBeiColor(red: 0.140, green: 0.138, blue: 0.132, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.110, green: 0.110, blue: 0.102, alpha: 1.0)
-        }
-    }
-
-    static func placeholderInk(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.405, green: 0.345, blue: 0.290, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.430, green: 0.410, blue: 0.380, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.686, green: 0.643, blue: 0.549, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.659, green: 0.686, blue: 0.722, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.390, green: 0.440, blue: 0.510, alpha: 0.88)
-        case .glassDark:
-            return weiBeiColor(red: 0.600, green: 0.665, blue: 0.750, alpha: 0.90)
-        case .glassMist:
-            return weiBeiColor(red: 0.430, green: 0.410, blue: 0.380, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.722, green: 0.710, blue: 0.675, alpha: 1.0)
-        }
-    }
-
-    static func accentSoft(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        if let customAccent = WeiBeiThemeRuntime.accentPreference.customColor(for: mode) {
-            return customAccent.platformColor.withAlphaComponent(mode.isDark ? 0.25 : 0.10)
-        }
-        return defaultAccentSoft(for: mode)
-    }
-
-    static func defaultAccentSoft(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.570, green: 0.150, blue: 0.105, alpha: 0.10)
-        case .xuan:
-            return weiBeiColor(red: 0.540, green: 0.145, blue: 0.110, alpha: 0.09)
-        case .inkstone:
-            return weiBeiColor(red: 0.361, green: 0.149, blue: 0.129, alpha: 0.62)
-        case .stele:
-            return weiBeiColor(red: 0.353, green: 0.165, blue: 0.157, alpha: 0.58)
-        case .glassLight:
-            return weiBeiColor(red: 0.610, green: 0.155, blue: 0.115, alpha: 0.11)
-        case .glassDark:
-            return weiBeiColor(red: 0.620, green: 0.190, blue: 0.165, alpha: 0.42)
-        case .glassMist:
-            return weiBeiColor(red: 0.540, green: 0.145, blue: 0.110, alpha: 0.09)
-        case .glassSlate:
-            return weiBeiColor(red: 0.353, green: 0.165, blue: 0.157, alpha: 0.58)
-        }
-    }
-
-    static func onAccent(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        if let customAccent = WeiBeiThemeRuntime.accentPreference.customColor(for: mode) {
-            return customAccent.contrastingForeground
-        }
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.973, green: 0.918, blue: 0.831, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.969, green: 0.949, blue: 0.918, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.953, green: 0.871, blue: 0.761, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.910, green: 0.925, blue: 0.941, alpha: 1.0)
-        case .glassLight, .glassDark, .glassMist, .glassSlate:
-            return weiBeiColor(red: 0.975, green: 0.985, blue: 1.000, alpha: 1.0)
-        }
-    }
-
-    static func moss(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.230, green: 0.385, blue: 0.300, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.250, green: 0.380, blue: 0.310, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.722, green: 0.541, blue: 0.259, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.561, green: 0.627, blue: 0.416, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.190, green: 0.420, blue: 0.335, alpha: 1.0)
-        case .glassDark:
-            return weiBeiColor(red: 0.520, green: 0.750, blue: 0.565, alpha: 1.0)
-        case .glassMist:
-            return weiBeiColor(red: 0.250, green: 0.380, blue: 0.310, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.561, green: 0.627, blue: 0.416, alpha: 1.0)
-        }
-    }
-
-    static func codePaper(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.180, green: 0.145, blue: 0.115, alpha: 0.055)
-        case .xuan:
-            return weiBeiColor(red: 0.160, green: 0.150, blue: 0.130, alpha: 0.050)
-        case .inkstone:
-            return weiBeiColor(red: 0.090, green: 0.090, blue: 0.090, alpha: 0.92)
-        case .stele:
-            return weiBeiColor(red: 0.102, green: 0.118, blue: 0.141, alpha: 0.94)
-        case .glassLight:
-            return weiBeiColor(white: 0.150, alpha: 0.055)
-        case .glassDark:
-            return weiBeiColor(white: 0.020, alpha: 0.42)
-        case .glassMist:
-            return weiBeiColor(white: 0.150, alpha: 0.050)
-        case .glassSlate:
-            return weiBeiColor(red: 0.125, green: 0.125, blue: 0.118, alpha: 0.72)
-        }
-    }
-
-    static func glassTint(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.982, green: 0.948, blue: 0.875, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.988, green: 0.984, blue: 0.974, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.102, green: 0.094, blue: 0.078, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.110, green: 0.125, blue: 0.149, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.820, green: 0.910, blue: 1.000, alpha: 1.0)
-        case .glassDark:
-            return weiBeiColor(red: 0.150, green: 0.210, blue: 0.300, alpha: 1.0)
-        case .glassMist:
-            return weiBeiColor(red: 0.965, green: 0.961, blue: 0.949, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.157, green: 0.157, blue: 0.149, alpha: 1.0)
-        }
-    }
-
-    static func glassHighlight(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.992, green: 0.970, blue: 0.918, alpha: 1.0)
-        case .xuan:
-            return weiBeiColor(red: 0.995, green: 0.992, blue: 0.986, alpha: 1.0)
-        case .inkstone:
-            return weiBeiColor(red: 0.227, green: 0.200, blue: 0.157, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.243, green: 0.275, blue: 0.322, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(white: 1.000, alpha: 1.0)
-        case .glassDark:
-            return weiBeiColor(red: 0.720, green: 0.840, blue: 0.970, alpha: 1.0)
-        case .glassMist:
-            return weiBeiColor(white: 1.000, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.780, green: 0.769, blue: 0.729, alpha: 1.0)
-        }
-    }
-
-    /// PDF/imported-document color mask fill under `.multiply` page draw.
-    /// Light themes use the paper surface; dark themes use a mid-tone wash so ink stays readable.
-    static func documentMaskFill(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return paper(for: .paper)
-        case .xuan:
-            return paper(for: .xuan)
-        case .inkstone:
-            // Warm parchment mid-tone so multiply darkens white page into inkstone paper.
-            return weiBeiColor(red: 0.66, green: 0.61, blue: 0.50, alpha: 1.0)
-        case .stele:
-            // Cool stone mid-tone for 石碑.
-            return weiBeiColor(red: 0.58, green: 0.60, blue: 0.64, alpha: 1.0)
-        case .glassLight:
-            return weiBeiColor(red: 0.82, green: 0.86, blue: 0.91, alpha: 1.0)
-        case .glassDark:
-            return weiBeiColor(red: 0.56, green: 0.60, blue: 0.67, alpha: 1.0)
-        case .glassMist:
-            return weiBeiColor(red: 0.89, green: 0.88, blue: 0.85, alpha: 1.0)
-        case .glassSlate:
-            return weiBeiColor(red: 0.62, green: 0.61, blue: 0.58, alpha: 1.0)
-        }
-    }
-
-    /// Split-view divider fill — glass themes keep their transparency.
-    static func dividerFill(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        mode.isGlass ? paper(for: mode) : paper(for: mode).withAlphaComponent(0.96)
-    }
-
-    /// Split-view hairline on the divider.
-    static func dividerLine(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper:
-            return weiBeiColor(red: 0.500, green: 0.380, blue: 0.260, alpha: 0.13)
-        case .xuan:
-            return weiBeiColor(red: 0.420, green: 0.400, blue: 0.360, alpha: 0.14)
-        case .inkstone:
-            return weiBeiColor(red: 0.230, green: 0.200, blue: 0.155, alpha: 0.24)
-        case .stele:
-            return weiBeiColor(red: 0.220, green: 0.250, blue: 0.300, alpha: 0.28)
-        case .glassLight:
-            return weiBeiColor(red: 0.250, green: 0.340, blue: 0.440, alpha: 0.18)
-        case .glassDark:
-            return weiBeiColor(red: 0.700, green: 0.820, blue: 0.950, alpha: 0.19)
-        case .glassMist:
-            return weiBeiColor(red: 0.360, green: 0.350, blue: 0.320, alpha: 0.14)
-        case .glassSlate:
-            return weiBeiColor(red: 0.780, green: 0.769, blue: 0.729, alpha: 0.14)
-        }
-    }
-
-    static func selectedText(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        switch mode {
-        case .paper, .xuan, .glassLight, .glassMist:
-            return ink(for: mode)
-        case .inkstone:
-            return weiBeiColor(red: 0.961, green: 0.906, blue: 0.784, alpha: 1.0)
-        case .stele:
-            return weiBeiColor(red: 0.930, green: 0.940, blue: 0.955, alpha: 1.0)
-        case .glassDark, .glassSlate:
-            return weiBeiColor(red: 0.955, green: 0.975, blue: 1.000, alpha: 1.0)
-        }
-    }
-
-    static func selectionFill(for mode: WeiBeiAppearanceMode = current) -> WeiBeiPlatformColor {
-        let alpha: CGFloat
-        switch mode {
-        case .paper, .glassLight: alpha = 0.20
-        case .xuan, .glassMist: alpha = 0.18
-        case .inkstone: alpha = 0.35
-        case .stele, .glassSlate: alpha = 0.32
-        case .glassDark: alpha = 0.34
-        }
-        return accent(for: mode).withAlphaComponent(alpha)
-    }
-
-    /// CSS tokens for the WebKit reader.
-    static func cssHex(for mode: WeiBeiAppearanceMode = current) -> (
-        paper: String, paperRaised: String, ink: String, muted: String,
-        accent: String, link: String, selection: String
+    static func cssHex(for m: WeiBeiAppearanceMode = current) -> (
+        paper: String, paperRaised: String, ink: String, muted: String, accent: String, link: String, selection: String
     ) {
-        let accent = weiBeiCSSColor(accent(for: mode))
-        let selection = weiBeiCSSColor(selectionFill(for: mode))
-        switch mode {
-        case .paper:
-            return ("#f4ead5", "#f9f1de", "#1d1814", "rgba(58,46,38,.72)", accent, "#31566b", selection)
-        case .xuan:
-            return ("#f8f5f0", "#fdfcf9", "#25231f", "rgba(90,86,78,.74)", accent, "#335266", selection)
-        case .inkstone:
-            return ("#0f0f0f", "#151515", "#d7cbb0", "rgba(155,145,120,.88)", accent, "#c8b98a", selection)
-        case .stele:
-            return ("#16181c", "#1e2228", "#d2d6dc", "rgba(154,161,171,.88)", accent, "#b8c4d0", selection)
-        case .glassLight:
-            return ("rgba(230,240,250,.52)", "rgba(248,251,255,.60)", "#171d26", "rgba(62,74,90,.78)", accent, "#1f5a89", selection)
-        case .glassDark:
-            return ("rgba(12,16,24,.36)", "rgba(27,35,48,.40)", "#e8eef9", "rgba(174,186,204,.88)", accent, "#7dbeF5", selection)
-        case .glassMist:
-            return ("rgba(246,245,242,.38)", "rgba(246,245,242,.55)", "#25231f", "rgba(90,86,78,.74)", accent, "#335266", selection)
-        case .glassSlate:
-            return ("rgba(40,40,38,.40)", "rgba(40,40,38,.55)", "#e9e6dd", "rgba(184,181,172,.88)", accent, "#ccc8b6", selection)
-        }
+        let r = mode(m), custom = resolvedCustomAccent(for: m)
+        return (r.t.css.paper, r.t.css.raised, r.t.css.ink, r.t.css.muted,
+                custom?.css ?? r.defaultAccentCSS, r.t.css.link, custom?.selectionCSS ?? r.defaultSelectionCSS)
     }
 }
 
 enum WeiBeiMetric {
-    static let iconButton: CGFloat = 26
-    static let inputHeight: CGFloat = 30
-    static let controlRadius: CGFloat = 8
-    static let topBarHeight: CGFloat = 36
+    static let iconButton: CGFloat = 26, inputHeight: CGFloat = 30, controlRadius: CGFloat = 8
+    static let topBarHeight: CGFloat = 36, courseDrawerWidth: CGFloat = 252, minimumWorkspaceWidth: CGFloat = 520
 }
 
 extension WeiBeiMotionTokens.Cubic {
-    func animation(_ duration: TimeInterval) -> Animation {
-        .timingCurve(x1, y1, x2, y2, duration: duration)
-    }
-
-    var mediaTiming: CAMediaTimingFunction {
-        CAMediaTimingFunction(controlPoints: Float(x1), Float(y1), Float(x2), Float(y2))
-    }
-
-    var cssTiming: String {
-        "cubic-bezier(\(x1), \(y1), \(x2), \(y2))"
-    }
-
+    func animation(_ duration: TimeInterval) -> Animation { .timingCurve(x1, y1, x2, y2, duration: duration) }
+    var mediaTiming: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: Float(x1), Float(y1), Float(x2), Float(y2)) }
+    var cssTiming: String { "cubic-bezier(\(x1), \(y1), \(x2), \(y2))" }
     func progress(_ fraction: Double) -> Double {
         guard fraction > 0 else { return 0 }
         guard fraction < 1 else { return 1 }
-        func sample(_ first: Double, _ second: Double, at t: Double) -> Double {
-            let remaining = 1 - t
-            return 3 * remaining * remaining * t * first + 3 * remaining * t * t * second + t * t * t
+        func sample(_ a: Double, _ b: Double, at t: Double) -> Double {
+            let u = 1 - t
+            return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t
         }
-        // The x axis is elapsed time. Find the corresponding Bézier parameter
-        // before sampling y, which is distance or opacity.
-        var low = 0.0
-        var high = 1.0
+        var low = 0.0, high = 1.0
         for _ in 0..<12 {
-            let midpoint = (low + high) / 2
-            if sample(x1, x2, at: midpoint) < fraction { low = midpoint }
-            else { high = midpoint }
+            let mid = (low + high) / 2
+            if sample(x1, x2, at: mid) < fraction { low = mid } else { high = mid }
         }
         return sample(y1, y2, at: (low + high) / 2)
     }
@@ -1268,509 +567,228 @@ extension WeiBeiMotionTokens.Cubic {
 
 enum WeiBeiMotion {
     enum Size { case small, medium, large }
-
     static let press = WeiBeiMotionTokens.easeOut.animation(WeiBeiMotionTokens.durationControl)
-    static let hover = press
+    static let hover = press, tabUnderline = layout
     static let feedback = WeiBeiMotionTokens.easeOutStrong.animation(WeiBeiMotionTokens.durationSmExit)
-    static let layoutDuration = WeiBeiMotionTokens.durationMdExit
+    static let layoutDuration = WeiBeiMotionTokens.durationMdExit, settleDuration = layoutDuration * 1.5
     static let layout = WeiBeiMotionTokens.easeInOut.animation(layoutDuration)
     static let appearance = WeiBeiMotionTokens.easeInOut.animation(WeiBeiMotionTokens.durationControl)
     static let fade = WeiBeiMotionTokens.easeOut.animation(WeiBeiMotionTokens.durationSmExit)
-    static let tabUnderline = layout
-    static let settleDuration = layoutDuration * 1.5
-
     static let reorderSettle = Animation.interpolatingSpring(duration: settleDuration, bounce: 0.12)
-
     static func visibilityDuration(_ visible: Bool, size: Size = .small) -> TimeInterval {
         switch size {
-        case .small: visible ? WeiBeiMotionTokens.durationSm : WeiBeiMotionTokens.durationSmExit
-        case .medium: visible ? WeiBeiMotionTokens.durationMd : WeiBeiMotionTokens.durationMdExit
-        case .large: visible ? WeiBeiMotionTokens.durationLg : WeiBeiMotionTokens.durationLgExit
+        case .small: return visible ? WeiBeiMotionTokens.durationSm : WeiBeiMotionTokens.durationSmExit
+        case .medium: return visible ? WeiBeiMotionTokens.durationMd : WeiBeiMotionTokens.durationMdExit
+        case .large: return visible ? WeiBeiMotionTokens.durationLg : WeiBeiMotionTokens.durationLgExit
         }
     }
-
     static func visibility(_ visible: Bool, size: Size = .small) -> Animation {
-        let curve = visible ? WeiBeiMotionTokens.easeOut : WeiBeiMotionTokens.easeIn
-        return curve.animation(visibilityDuration(visible, size: size))
+        (visible ? WeiBeiMotionTokens.easeOut : WeiBeiMotionTokens.easeIn).animation(visibilityDuration(visible, size: size))
     }
 }
 
-private struct WeiBeiReduceMotionKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-extension EnvironmentValues {
-    /// WeiBei's resolved reduce-motion result. Native surfaces read this instead of
-    /// `accessibilityReduceMotion` so the "完整动态效果" preference can override the
-    /// macOS switch and "减少动态效果" can force it off app-wide.
-    var weibeiReduceMotion: Bool {
-        get { self[WeiBeiReduceMotionKey.self] }
-        set { self[WeiBeiReduceMotionKey.self] = newValue }
-    }
-}
-
-/// Single motion scope for the whole app: resolves the three-way preference against
-/// the macOS switch, publishes the boolean into WeiBei's own environment, and — when
-/// motion is reduced — strips inherited animations. Opacity owners can opt into a short fade.
 private struct WeiBeiParameterizedMotionScope: ViewModifier {
     let preference: WeiBeiMotionPreference
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-
     func body(content: Content) -> some View {
-        let reduceMotion = preference.resolvesReduceMotion(
-            systemReduceMotion: systemReduceMotion
-        )
-        content
-            .environment(\.weibeiReduceMotion, reduceMotion)
-            .transaction { transaction in
-                guard reduceMotion else { return }
-                transaction.animation = nil
-                transaction.disablesAnimations = true
-            }
+        let reduce = preference.resolvesReduceMotion(systemReduceMotion: systemReduceMotion)
+        content.environment(\.weibeiReduceMotion, reduce).transaction { t in
+            guard reduce else { return }
+            t.animation = nil
+            t.disablesAnimations = true
+        }
     }
 }
 
-/// Store-backed variant for trees that carry the workspace store in their
-/// environment (window scenes, pane hosts).
 private struct WeiBeiStoreMotionScope: ViewModifier {
     @EnvironmentObject private var store: WorkspaceStore
-
-    func body(content: Content) -> some View {
-        content.modifier(WeiBeiParameterizedMotionScope(preference: store.motionPreference))
-    }
-}
-
-extension View {
-    /// Applies the app motion scope. Long-lived manually hosted `NSHostingView` roots
-    /// (pane hosts, course drawer, floating previews) must call this — they do not
-    /// inherit the window scene's SwiftUI environment. Use the parameterized variant
-    /// for roots without the store in their environment.
-    func weiBeiMotionScoped() -> some View {
-        modifier(WeiBeiStoreMotionScope())
-    }
-
-    func weiBeiMotionScoped(preference: WeiBeiMotionPreference) -> some View {
-        modifier(WeiBeiParameterizedMotionScope(preference: preference))
-    }
-
-    /// Apply this at the opacity owner once spatial effects are neutralized.
-    func weiBeiFadeWhenReducingMotion<Value: Equatable>(_ value: Value) -> some View {
-        modifier(WeiBeiReducedFade(value: value))
-    }
+    func body(content: Content) -> some View { content.modifier(WeiBeiParameterizedMotionScope(preference: store.motionPreference)) }
 }
 
 private struct WeiBeiReducedFade<Value: Equatable>: ViewModifier {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     let value: Value
-
-    func body(content: Content) -> some View {
-        content.transaction(value: value) { transaction in
-            if reduceMotion { transaction.animation = WeiBeiMotion.fade }
-        }
-    }
+    func body(content: Content) -> some View { content.transaction(value: value) { if reduceMotion { $0.animation = WeiBeiMotion.fade } } }
 }
 
-// MARK: - Theme layout preview (real WeiBei chrome, not a chat-shell mock)
 struct WeiBeiThemeLayoutPreview: View {
     let mode: WeiBeiAppearanceMode
-
-    private var paper: Color { Color(weiBeiNativeColor: previewSurface(for: mode)) }
-    private var raised: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised(for: mode)) }
-    private var inset: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.paperInset(for: mode)) }
-    private var ink: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.ink(for: mode)) }
-    private var hairline: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.hairline(for: mode)) }
-    private var accent: Color { Color(weiBeiNativeColor: WeiBeiNativePalette.accent(for: mode)) }
-
     var body: some View {
+        let col: (WeiBeiPlatformColor) -> Color = { Color(weiBeiNativeColor: $0) }
+        let paper = col(mode.isGlass ? WeiBeiNativePalette.drawerSurface(for: mode) : WeiBeiNativePalette.paper(for: mode))
+        let raised = col(WeiBeiNativePalette.paperRaised(for: mode)), inset = col(WeiBeiNativePalette.paperInset(for: mode))
+        let ink = col(WeiBeiNativePalette.ink(for: mode)), hairline = col(WeiBeiNativePalette.hairline(for: mode))
+        let accent = col(WeiBeiNativePalette.accent(for: mode))
         VStack(spacing: 0) {
-            topBar
-            hairlineDivider
             HStack(spacing: 0) {
-                readerPane
-                hairlineDividerVertical
-                agentPane
-                hairlineDividerVertical
-                notesPane
-            }
-            .frame(maxHeight: .infinity)
-        }
-        .background(paper)
-        .allowsHitTesting(false)
+                dots(3, ink.opacity(0.22)).frame(width: 28, alignment: .leading)
+                Spacer(minLength: 2)
+                dots(3, accent.opacity(0.85)).padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(inset.opacity(0.85)))
+                Spacer(minLength: 2)
+                dots(2, ink.opacity(0.22)).frame(width: 22, alignment: .trailing)
+            }.padding(.horizontal, 6).frame(height: 11).background(paper)
+            Rectangle().fill(hairline.opacity(0.55)).frame(height: 1)
+            HStack(spacing: 0) {
+                pane(5, paper) {
+                    Capsule().fill(ink.opacity(0.42)).frame(width: 28, height: 3)
+                    Capsule().fill(accent.opacity(0.75)).frame(width: 12, height: 1.5).padding(.bottom, 1)
+                    lines([0.95, 0.88, 0.92], ink)
+                    RoundedRectangle(cornerRadius: 2, style: .continuous).fill(ink.opacity(mode.isDark ? 0.22 : 0.10)).frame(height: 16).padding(.vertical, 1)
+                    lines([0.78, 0.65], ink)
+                }
+                Rectangle().fill(hairline.opacity(0.50)).frame(width: 1)
+                pane(4, raised.opacity(0.55)) {
+                    Capsule().fill(ink.opacity(0.22)).frame(width: 14, height: 2)
+                    bubble(.trailing, accent.opacity(mode.isDark ? 0.35 : 0.22), 0.72)
+                    bubble(.leading, inset.opacity(0.95), 0.88)
+                    bubble(.leading, inset.opacity(0.80), 0.64)
+                    Spacer(minLength: 0)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(hairline.opacity(0.55), lineWidth: 1)
+                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(raised.opacity(0.55))).frame(height: 8)
+                }
+                Rectangle().fill(hairline.opacity(0.50)).frame(width: 1)
+                pane(4, raised.opacity(0.40)) {
+                    Capsule().fill(ink.opacity(0.28)).frame(width: 16, height: 2)
+                    lines([0.90, 0.75, 0.82, 0.55], ink)
+                }
+            }.frame(maxHeight: .infinity)
+        }.background(paper).allowsHitTesting(false)
     }
 
-    /// Slim UnifiedTopBar: left chrome · center pane-toggle cluster · right tools.
-    private var topBar: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 3) {
-                iconDot(active: false)
-                iconDot(active: false)
-                iconDot(active: false)
-            }
-            .frame(width: 28, alignment: .leading)
-
-            Spacer(minLength: 2)
-
-            // Reader / Chat / Notes toggles — centered like the real top bar.
-            HStack(spacing: 3) {
-                iconDot(active: true)
-                iconDot(active: true)
-                iconDot(active: true)
-            }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(inset.opacity(0.85))
-            )
-
-            Spacer(minLength: 2)
-
-            HStack(spacing: 3) {
-                iconDot(active: false)
-                iconDot(active: false)
-            }
-            .frame(width: 22, alignment: .trailing)
-        }
-        .padding(.horizontal, 6)
-        .frame(height: 11)
-        .background(paper)
-    }
-
-    /// Wide reading column — primary surface in WeiBei.
-    private var readerPane: some View {
+    private func pane<C: View>(_ h: CGFloat, _ fill: Color, @ViewBuilder content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            // Title + accent underline (reading hierarchy)
-            Capsule()
-                .fill(ink.opacity(0.42))
-                .frame(width: 28, height: 3)
-            Capsule()
-                .fill(accent.opacity(0.75))
-                .frame(width: 12, height: 1.5)
-                .padding(.bottom, 1)
-
-            bodyLine(fraction: 0.95)
-            bodyLine(fraction: 0.88)
-            bodyLine(fraction: 0.92)
-            // Rubbing / figure block (distinct from chat bubbles)
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(ink.opacity(mode.isDark ? 0.22 : 0.10))
-                .frame(height: 16)
-                .padding(.vertical, 1)
-            bodyLine(fraction: 0.78)
-            bodyLine(fraction: 0.65)
+            content()
             Spacer(minLength: 0)
+        }.padding(.horizontal, h).padding(.vertical, 5).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(fill)
+    }
+    private func dots(_ n: Int, _ fill: Color) -> some View {
+        HStack(spacing: 3) { ForEach(0..<n, id: \.self) { _ in RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(fill).frame(width: 5, height: 5) } }
+    }
+    private func lines(_ fractions: [CGFloat], _ ink: Color) -> some View {
+        ForEach(Array(fractions.enumerated()), id: \.offset) { _, f in
+            Capsule().fill(ink.opacity(0.16)).frame(maxWidth: .infinity, alignment: .leading).frame(height: 2).padding(.trailing, max(0, (1 - f) * 48))
         }
-        .padding(.horizontal, 5)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(paper)
     }
-
-    /// Chat column — bubbles + quiet composer, not the dominant pane.
-    private var agentPane: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Capsule()
-                .fill(ink.opacity(0.22))
-                .frame(width: 14, height: 2)
-            chatBubble(alignment: .trailing, fill: accent.opacity(mode.isDark ? 0.35 : 0.22), width: 0.72)
-            chatBubble(alignment: .leading, fill: inset.opacity(0.95), width: 0.88)
-            chatBubble(alignment: .leading, fill: inset.opacity(0.80), width: 0.64)
-            Spacer(minLength: 0)
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(hairline.opacity(0.55), lineWidth: 1)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(raised.opacity(0.55))
-                )
-                .frame(height: 8)
-        }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(raised.opacity(0.55))
-    }
-
-    /// Notes column — markdown lines, quieter than chat.
-    private var notesPane: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Capsule()
-                .fill(ink.opacity(0.28))
-                .frame(width: 16, height: 2)
-            bodyLine(fraction: 0.90)
-            bodyLine(fraction: 0.75)
-            bodyLine(fraction: 0.82)
-            bodyLine(fraction: 0.55)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(raised.opacity(0.40))
-    }
-
-    private var hairlineDivider: some View {
-        Rectangle()
-            .fill(hairline.opacity(0.55))
-            .frame(height: 1)
-    }
-
-    private var hairlineDividerVertical: some View {
-        Rectangle()
-            .fill(hairline.opacity(0.50))
-            .frame(width: 1)
-    }
-
-    private func iconDot(active: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-            .fill(active ? accent.opacity(0.85) : ink.opacity(0.22))
-            .frame(width: 5, height: 5)
-    }
-
-    private func bodyLine(fraction: CGFloat) -> some View {
-        Capsule()
-            .fill(ink.opacity(0.16))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 2)
-            .padding(.trailing, max(0, (1 - fraction) * 48))
-    }
-
-    private func chatBubble(alignment: HorizontalAlignment, fill: Color, width fraction: CGFloat) -> some View {
+    private func bubble(_ align: HorizontalAlignment, _ fill: Color, _ width: CGFloat) -> some View {
         HStack {
-            if alignment == .trailing { Spacer(minLength: 0) }
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(fill)
-                .frame(height: 7)
-                .frame(maxWidth: .infinity)
-                .padding(alignment == .trailing ? .leading : .trailing, max(0, (1 - fraction) * 28))
-            if alignment == .leading { Spacer(minLength: 0) }
+            if align == .trailing { Spacer(minLength: 0) }
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(fill).frame(height: 7).frame(maxWidth: .infinity)
+                .padding(align == .trailing ? .leading : .trailing, max(0, (1 - width) * 28))
+            if align == .leading { Spacer(minLength: 0) }
         }
     }
-}
-
-private func previewSurface(for mode: WeiBeiAppearanceMode) -> WeiBeiPlatformColor {
-    mode.isGlass
-        ? WeiBeiNativePalette.drawerSurface(for: mode)
-        : WeiBeiNativePalette.paper(for: mode)
 }
 
 enum WeiBeiTransition {
-    // No blur: blur during large panel open forces offscreen raster of the whole workspace.
-    // Kept for call sites that still use transition insertion; ContentView uses offset slide.
-    static let sidePanel = AnyTransition.asymmetric(
-        insertion: .move(edge: .leading).combined(with: .opacity),
-        removal: .move(edge: .leading).combined(with: .opacity)
-    )
-
-    /// Command palette: the ONLY animation owner is the conditional insertion in
-    /// ContentView — every toggle site changes the flag plainly. Embedded per-side
-    /// animations run because the state change carries no transaction animation.
+    static let sidePanel = AnyTransition.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity))
     static let commandPalette = AnyTransition.asymmetric(
-        insertion: reveal(x: 0, y: -10, scale: 0.982, blur: 2, anchor: .top)
-            .animation(WeiBeiMotionTokens.easeOut.animation(WeiBeiMotionTokens.durationMdExit)),
-        removal: reveal(x: 0, y: -5, scale: 0.992, blur: 1, anchor: .top)
-            .animation(WeiBeiMotion.visibility(false))
+        insertion: reveal(0, -10, 0.982, 2, .top).animation(WeiBeiMotionTokens.easeOut.animation(WeiBeiMotionTokens.durationMdExit)),
+        removal: reveal(0, -5, 0.992, 1, .top).animation(WeiBeiMotion.visibility(false))
     )
-
-    static let floating = AnyTransition.asymmetric(
-        insertion: reveal(x: 0, y: 6, scale: 0.965, blur: 1.4, anchor: .center),
-        removal: reveal(x: 0, y: 3, scale: 0.985, blur: 0.8, anchor: .center)
-    )
-
-    static let drawer = AnyTransition.asymmetric(
-        insertion: reveal(x: 0, y: 18, scale: 0.988, blur: 1.4, anchor: .bottom),
-        removal: reveal(x: 0, y: 10, scale: 0.994, blur: 0.8, anchor: .bottom)
-    )
-
-    static let rightPanel = AnyTransition.asymmetric(
-        insertion: reveal(x: 16, y: 0, scale: 0.994, blur: 1.2, anchor: .trailing),
-        removal: reveal(x: 10, y: 0, scale: 0.996, blur: 0.8, anchor: .trailing)
-    )
-
-    // No blur on layout/rail — blur rasterizes whole pane hosts (reader/agent/notes) every frame.
-    static let layout = AnyTransition.asymmetric(
-        insertion: reveal(x: 0, y: 6, scale: 1.0, blur: 0, anchor: .center),
-        removal: reveal(x: 0, y: -2, scale: 1.0, blur: 0, anchor: .center)
-    )
-
-    static let rail = AnyTransition.asymmetric(
-        insertion: reveal(x: 0, y: 6, scale: 1.0, blur: 0, anchor: .top),
-        removal: reveal(x: 0, y: -2, scale: 1.0, blur: 0, anchor: .top)
-    )
-
-    // No blur: agent LazyVStack rows must not pay blur cost on insert/remove.
-    static let message = AnyTransition.asymmetric(
-        insertion: reveal(x: 0, y: 6, scale: 1.0, blur: 0, anchor: .bottom),
-        removal: reveal(x: 0, y: -3, scale: 1.0, blur: 0, anchor: .top)
-    )
-
-    private static func reveal(
-        x: CGFloat,
-        y: CGFloat,
-        scale: CGFloat,
-        blur: CGFloat,
-        anchor: UnitPoint
-    ) -> AnyTransition {
-        .modifier(
-            active: WeiBeiRevealModifier(opacity: 0, x: x, y: y, scale: scale, blur: blur, anchor: anchor),
-            identity: WeiBeiRevealModifier(opacity: 1, x: 0, y: 0, scale: 1, blur: 0, anchor: anchor)
-        )
+    static let floating = pair((0, 6, 0.965, 1.4, .center), (0, 3, 0.985, 0.8, .center))
+    static let drawer = pair((0, 18, 0.988, 1.4, .bottom), (0, 10, 0.994, 0.8, .bottom))
+    static let rightPanel = pair((16, 0, 0.994, 1.2, .trailing), (10, 0, 0.996, 0.8, .trailing))
+    static let layout = pair((0, 6, 1, 0, .center), (0, -2, 1, 0, .center))
+    static let rail = pair((0, 6, 1, 0, .top), (0, -2, 1, 0, .top))
+    static let message = pair((0, 6, 1, 0, .bottom), (0, -3, 1, 0, .top))
+    private typealias Spec = (CGFloat, CGFloat, CGFloat, CGFloat, UnitPoint)
+    private static func pair(_ ins: Spec, _ rem: Spec) -> AnyTransition {
+        .asymmetric(insertion: reveal(ins.0, ins.1, ins.2, ins.3, ins.4), removal: reveal(rem.0, rem.1, rem.2, rem.3, rem.4))
     }
-}
-
-struct WeiBeiGlassHeaderBackground: View {
-    var paperOpacity: Double = 0.72
-    var materialOpacity: Double = 0.14
-    /// Pass the live mode so SwiftUI re-renders on paper↔xuan / inkstone↔stele.
-    var appearanceMode: WeiBeiAppearanceMode = WeiBeiThemeRuntime.mode
-
-    private var isDark: Bool { appearanceMode.isDark }
-
-    var body: some View {
-        ZStack {
-            if appearanceMode.isGlass {
-                // Glass legibility is owned by the single full-window sheet at
-                // the ContentView root — headers must not paint a second layer.
-                Color.clear
-            } else if isDark {
-                // Match the page/window paper exactly — no paperRaised wash, no warm
-                // glassHighlight (those made 墨石/石碑 top bars look gray-brown).
-                Rectangle()
-                    .fill(WeiBeiTheme.paper)
-            } else {
-                Rectangle()
-                    .fill(.regularMaterial)
-                    .opacity(materialOpacity)
-                Rectangle()
-                    .fill(WeiBeiTheme.paperRaised.opacity(paperWashOpacity))
-                LinearGradient(
-                    colors: [
-                        WeiBeiTheme.glassHighlight.opacity(0.20),
-                        WeiBeiTheme.glassTint.opacity(0.24),
-                        WeiBeiTheme.paperRaised.opacity(0.13),
-                        WeiBeiTheme.paper.opacity(0.04)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                Rectangle()
-                    .fill(WeiBeiTheme.paperInset.opacity(0.018))
-            }
-        }
-    }
-
-    private var paperWashOpacity: Double {
-        min(0.48, max(0.20, paperOpacity * 0.42))
-    }
-}
-
-struct WeiBeiHeaderHandoffFade: View {
-    var height: CGFloat = 18
-    var opacity: Double = 1
-    var appearanceMode: WeiBeiAppearanceMode = WeiBeiThemeRuntime.mode
-
-    var body: some View {
-        // Dark: pure paper fade into content (no warm glassTint band under the bar).
-        // Light: keep the soft glass handoff.
-        let colors: [Color] = appearanceMode.isGlass
-            ? [.clear, .clear]
-            : appearanceMode.isDark ? [
-                WeiBeiTheme.paper.opacity(0.55 * opacity),
-                WeiBeiTheme.paper.opacity(0.22 * opacity),
-                .clear
-            ]
-            : [
-                WeiBeiTheme.glassTint.opacity(0.16 * opacity),
-                WeiBeiTheme.paperRaised.opacity(0.13 * opacity),
-                WeiBeiTheme.paper.opacity(0.08 * opacity),
-                .clear
-            ]
-        LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
-            .frame(height: height)
-            .allowsHitTesting(false)
+    private static func reveal(_ x: CGFloat, _ y: CGFloat, _ scale: CGFloat, _ blur: CGFloat, _ anchor: UnitPoint) -> AnyTransition {
+        .modifier(active: WeiBeiRevealModifier(opacity: 0, x: x, y: y, scale: scale, blur: blur, anchor: anchor),
+                  identity: WeiBeiRevealModifier(opacity: 1, x: 0, y: 0, scale: 1, blur: 0, anchor: anchor))
     }
 }
 
 private struct WeiBeiRevealModifier: ViewModifier {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     var opacity: Double
-    var x: CGFloat
-    var y: CGFloat
-    var scale: CGFloat
-    var blur: CGFloat
+    var x, y, scale, blur: CGFloat
     var anchor: UnitPoint
-
     func body(content: Content) -> some View {
-        content
-            .opacity(opacity)
-            .offset(x: reduceMotion ? 0 : x, y: reduceMotion ? 0 : y)
-            .scaleEffect(reduceMotion ? 1 : scale, anchor: anchor)
-            .blur(radius: reduceMotion ? 0 : blur)
+        content.opacity(opacity).offset(x: reduceMotion ? 0 : x, y: reduceMotion ? 0 : y)
+            .scaleEffect(reduceMotion ? 1 : scale, anchor: anchor).blur(radius: reduceMotion ? 0 : blur)
     }
 }
 
-/// The single texture primitive behind hover pills, selected rows, and small
-/// control chrome: base fill + top inner sheen + bottom inner shade + hairline
-/// frame, over any insettable shape. Render nothing when invisible so idle
-/// ghosts stay perfectly clean.
+struct WeiBeiGlassHeaderBackground: View {
+    var paperOpacity: Double = 0.72, materialOpacity: Double = 0.14
+    var appearanceMode: WeiBeiAppearanceMode = WeiBeiThemeRuntime.mode
+    var body: some View {
+        ZStack {
+            if appearanceMode.isGlass { Color.clear }
+            else if appearanceMode.isDark { Rectangle().fill(WeiBeiTheme.paper) }
+            else {
+                Rectangle().fill(.regularMaterial).opacity(materialOpacity)
+                Rectangle().fill(WeiBeiTheme.paperRaised.opacity(min(0.48, max(0.20, paperOpacity * 0.42))))
+                LinearGradient(colors: [WeiBeiTheme.glassHighlight.opacity(0.20), WeiBeiTheme.glassTint.opacity(0.24),
+                                        WeiBeiTheme.paperRaised.opacity(0.13), WeiBeiTheme.paper.opacity(0.04)], startPoint: .top, endPoint: .bottom)
+                Rectangle().fill(WeiBeiTheme.paperInset.opacity(0.018))
+            }
+        }
+    }
+}
+
+struct WeiBeiHeaderHandoffFade: View {
+    var height: CGFloat = 18, opacity: Double = 1
+    var appearanceMode: WeiBeiAppearanceMode = WeiBeiThemeRuntime.mode
+    var body: some View {
+        let colors: [Color] = appearanceMode.isGlass ? [.clear, .clear]
+            : appearanceMode.isDark ? [WeiBeiTheme.paper.opacity(0.55 * opacity), WeiBeiTheme.paper.opacity(0.22 * opacity), .clear]
+            : [WeiBeiTheme.glassTint.opacity(0.16 * opacity), WeiBeiTheme.paperRaised.opacity(0.13 * opacity),
+               WeiBeiTheme.paper.opacity(0.08 * opacity), .clear]
+        LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom).frame(height: height).allowsHitTesting(false)
+    }
+}
+
 struct WeiBeiEtchedBackdrop<Shape: InsettableShape>: View {
     @Environment(\.colorScheme) private var colorScheme
-
     let shape: Shape
     var fill: Color
     var stroke: Color = .clear
-    /// Tight contact shadow so a hover pill sits on the surface (controls only;
-    /// lists skip it to stay light).
     var showsContactShadow = false
-
-    init(
-        shape: Shape,
-        fill: Color,
-        stroke: Color = .clear,
-        showsContactShadow: Bool = false
-    ) {
+    init(shape: Shape, fill: Color, stroke: Color = .clear, showsContactShadow: Bool = false) {
         self.shape = shape
         self.fill = fill
         self.stroke = stroke
         self.showsContactShadow = showsContactShadow
     }
-
     var body: some View {
         let dark = colorScheme == .dark
-        return ZStack {
+        ZStack {
             shape.fill(fill)
-            LinearGradient(
-                colors: [
-                    WeiBeiTheme.glassHighlight.opacity(dark ? 0.20 : 0.34),
-                    .clear,
-                ],
-                startPoint: .top,
-                endPoint: UnitPoint(x: 0.5, y: 0.6)
-            )
-            .clipShape(shape)
+            LinearGradient(colors: [WeiBeiTheme.glassHighlight.opacity(dark ? 0.20 : 0.34), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.6)).clipShape(shape)
         }
         .clipShape(shape)
-        .overlay(alignment: .bottom) {
-            shape
-                .stroke(WeiBeiTheme.paperInset.opacity(dark ? 0.50 : 0.52), lineWidth: 1)
-                .padding(0.5)
-        }
-        .overlay {
-            shape.stroke(stroke, lineWidth: 1)
-        }
-        .shadow(
-            color: WeiBeiTheme.ink.opacity(showsContactShadow ? (dark ? 0.24 : 0.10) : 0),
-            radius: 1.5,
-            y: 1
-        )
+        .overlay(alignment: .bottom) { shape.stroke(WeiBeiTheme.paperInset.opacity(dark ? 0.50 : 0.52), lineWidth: 1).padding(0.5) }
+        .overlay { shape.stroke(stroke, lineWidth: 1) }
+        .shadow(color: WeiBeiTheme.ink.opacity(showsContactShadow ? (dark ? 0.24 : 0.10) : 0), radius: 1.5, y: 1)
     }
 }
 
-enum WeiBeiIconButtonProminence {
-    case neutral
-    /// Solid accent fill with an on-accent (米白) icon in every state —
-    /// the filled action look (send button), not a translucent glass tint.
-    case primary
+private struct WeiBeiButtonChrome: ViewModifier {
+    let isEnabled, isPressed: Bool
+    let pressedScale: CGFloat
+    var hoverScale: CGFloat = 1, animatesHover = true
+    @Binding var hovering: Bool
+    func body(content: Content) -> some View {
+        content.scaleEffect(isPressed ? pressedScale : hovering ? hoverScale : 1)
+            .animation(WeiBeiMotion.press, value: isPressed)
+            .animation(animatesHover ? WeiBeiMotion.hover : nil, value: hovering)
+            .onHover { hovering = isEnabled && $0 }
+            .onChange(of: isEnabled) { _, enabled in if !enabled { hovering = false } }
+    }
 }
+
+private func weiBeiPrimaryFill(isEnabled: Bool, pressed: Bool, hovering: Bool, dark: Bool, disabledAlpha: Double) -> Color {
+    guard isEnabled else { return disabledAlpha > 0 ? WeiBeiTheme.accent.opacity(disabledAlpha) : .clear }
+    return pressed ? WeiBeiTheme.accent.opacity(dark ? 0.78 : 0.86)
+        : hovering ? WeiBeiTheme.accent.opacity(dark ? 0.86 : 0.92) : WeiBeiTheme.accent
+}
+
+enum WeiBeiIconButtonProminence { case neutral, primary }
 
 struct WeiBeiIconButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
@@ -1778,16 +796,9 @@ struct WeiBeiIconButtonStyle: ButtonStyle {
     var size = WeiBeiMetric.iconButton
     var prominence: WeiBeiIconButtonProminence = .neutral
     var cornerRadius: CGFloat = 6
-
     func makeBody(configuration: Configuration) -> some View {
-        WeiBeiIconButtonBody(
-            label: configuration.label, isPressed: configuration.isPressed,
-            isEnabled: isEnabled,
-            active: active,
-            size: size,
-            prominence: prominence,
-            cornerRadius: cornerRadius
-        ) { EmptyView() }
+        WeiBeiIconButtonBody(label: configuration.label, isPressed: configuration.isPressed, isEnabled: isEnabled,
+                             active: active, size: size, prominence: prominence, cornerRadius: cornerRadius) { EmptyView() }
     }
 }
 
@@ -1795,9 +806,7 @@ struct WeiBeiIconButtonBody<Label: View, HitArea: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.weiBeiTextScale) private var textScale
     let label: Label
-    let isPressed: Bool
-    let isEnabled: Bool
-    let active: Bool
+    let isPressed, isEnabled, active: Bool
     let size: CGFloat
     let prominence: WeiBeiIconButtonProminence
     let cornerRadius: CGFloat
@@ -1805,168 +814,58 @@ struct WeiBeiIconButtonBody<Label: View, HitArea: View>: View {
     @State private var hovering = false
 
     var body: some View {
-        label
-            .weiBeiText(13, weight: .semibold)
-            .frame(width: size * textScale, height: size * textScale)
-            .contentShape(Rectangle())
-            .foregroundStyle(foreground(isPressed: isPressed))
-            .background { chromeBackground }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay {
+        let dark = colorScheme == .dark, pressed = isPressed
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let fg: Color = !isEnabled ? WeiBeiTheme.tertiaryInk.opacity(0.58)
+            : prominence == .primary ? WeiBeiTheme.onAccent
+            : active ? WeiBeiTheme.accent : (pressed || hovering) ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk
+        let activeAlpha = dark ? (pressed ? 0.72 : hovering ? 0.58 : 0.42) : (pressed ? 0.86 : hovering ? 0.68 : 0.52)
+        let fill: Color = !isEnabled ? .clear
+            : active ? WeiBeiTheme.accentSoft.opacity(activeAlpha)
+            : pressed ? WeiBeiTheme.paperInset.opacity(0.46) : hovering ? WeiBeiTheme.paperInset.opacity(dark ? 0.34 : 0.28) : .clear
+        let border: Color = !isEnabled ? .clear
+            : active ? WeiBeiTheme.accent.opacity(hovering ? (dark ? 0.50 : 0.42) : (dark ? 0.34 : 0.25))
+            : hovering ? WeiBeiTheme.hairline.opacity(dark ? 0.92 : 0.72) : .clear
+        label.weiBeiText(13, weight: .semibold)
+            .frame(width: size * textScale, height: size * textScale).contentShape(Rectangle()).foregroundStyle(fg)
+            .background {
                 if prominence == .primary {
-                    RoundedRectangle(cornerRadius: cornerRadius)
-                        .stroke(border, lineWidth: 1)
+                    shape.fill(weiBeiPrimaryFill(isEnabled: isEnabled, pressed: pressed, hovering: hovering, dark: dark, disabledAlpha: 0))
+                } else if active || hovering || pressed {
+                    WeiBeiEtchedBackdrop(shape: shape, fill: fill, stroke: border, showsContactShadow: !pressed)
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .overlay { hitArea() }
-            .scaleEffect(isPressed ? 0.94 : hovering ? 1.015 : 1)
-            .animation(WeiBeiMotion.press, value: isPressed)
-            .animation(WeiBeiMotion.hover, value: hovering)
-            .onHover { isHovering in
-                hovering = isEnabled && isHovering
-            }
-            .onChange(of: isEnabled) { _, enabled in
-                if !enabled {
-                    hovering = false
-                }
-            }
-    }
-
-    /// Neutral hover/active states go through the etched backdrop (top sheen +
-    /// bottom shade + hairline + contact shadow); the filled `.primary` keeps
-    /// its solid accent fill untouched.
-    @ViewBuilder
-    private var chromeBackground: some View {
-        let chromeShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if prominence == .primary {
-            chromeShape
-                .fill(background(isPressed: isPressed))
-        } else if active || hovering || isPressed {
-            WeiBeiEtchedBackdrop(
-                shape: chromeShape,
-                fill: background(isPressed: isPressed),
-                stroke: border,
-                showsContactShadow: !isPressed
-            )
-        }
-    }
-
-    private func foreground(isPressed: Bool) -> Color {
-        guard isEnabled else { return WeiBeiTheme.tertiaryInk.opacity(0.58) }
-        if prominence == .primary {
-            return WeiBeiTheme.onAccent
-        }
-        if active { return WeiBeiTheme.accent }
-        if isPressed || hovering { return WeiBeiTheme.ink }
-        return WeiBeiTheme.secondaryInk
-    }
-
-    private func background(isPressed: Bool) -> Color {
-        guard isEnabled else { return Color.clear }
-        if prominence == .primary {
-            if isPressed {
-                return WeiBeiTheme.accent.opacity(colorScheme == .dark ? 0.78 : 0.86)
-            }
-            if hovering {
-                return WeiBeiTheme.accent.opacity(colorScheme == .dark ? 0.86 : 0.92)
-            }
-            return WeiBeiTheme.accent
-        }
-        if active {
-            return WeiBeiTheme.accentSoft.opacity(activeOpacity(isPressed: isPressed))
-        }
-        if isPressed { return WeiBeiTheme.paperInset.opacity(0.46) }
-        if hovering { return WeiBeiTheme.paperInset.opacity(colorScheme == .dark ? 0.34 : 0.28) }
-        return Color.clear
-    }
-
-    private var border: Color {
-        guard isEnabled else { return Color.clear }
-        if prominence == .primary {
-            return Color.clear
-        }
-        if active {
-            return WeiBeiTheme.accent.opacity(hovering ? (colorScheme == .dark ? 0.50 : 0.42) : (colorScheme == .dark ? 0.34 : 0.25))
-        }
-        return hovering ? WeiBeiTheme.hairline.opacity(colorScheme == .dark ? 0.92 : 0.72) : Color.clear
-    }
-
-    private func activeOpacity(isPressed: Bool) -> Double {
-        if colorScheme == .dark {
-            return isPressed ? 0.72 : hovering ? 0.58 : 0.42
-        }
-        return isPressed ? 0.86 : hovering ? 0.68 : 0.52
+            .modifier(WeiBeiButtonChrome(isEnabled: isEnabled, isPressed: pressed, pressedScale: 0.94, hoverScale: 1.015, hovering: $hovering))
     }
 }
 
 struct WeiBeiTextActionButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     var active = false
-    var fontSize: CGFloat = 11
-    var height: CGFloat = 24
-    var horizontalPadding: CGFloat = 8
+    var fontSize: CGFloat = 11, height: CGFloat = 24, horizontalPadding: CGFloat = 8
     var neutralHoverWhenInactive = false
     var idleOpacity: Double = 0.20
     var cornerRadius: CGFloat = WeiBeiMetric.controlRadius
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .weiBeiText(fontSize, weight: .medium)
-            .foregroundStyle(foreground)
-            .padding(.horizontal, horizontalPadding)
-            .frame(minWidth: height)
-            .frame(height: height)
-            .contentShape(Rectangle())
-            .background(background(isPressed: configuration.isPressed))
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(WeiBeiMotion.press, value: configuration.isPressed)
+        let pressed = configuration.isPressed
+        let fill: Color = (active || pressed) ? WeiBeiTheme.accentSoft
+            : hovering ? (neutralHoverWhenInactive ? WeiBeiTheme.paperInset.opacity(0.40) : WeiBeiTheme.accentSoft)
+            : WeiBeiTheme.paperInset.opacity(idleOpacity)
+        configuration.label.weiBeiText(fontSize, weight: .medium)
+            .foregroundStyle(isEnabled ? (active ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk) : WeiBeiTheme.tertiaryInk.opacity(0.60))
+            .padding(.horizontal, horizontalPadding).frame(minWidth: height).frame(height: height).contentShape(Rectangle())
+            .background(fill).clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .shadow(color: WeiBeiTheme.ink.opacity(hovering ? 0.08 : 0), radius: 2, y: 1)
-            .onHover { hovering = isEnabled && $0 }
-    }
-
-    private var foreground: Color {
-        guard isEnabled else { return WeiBeiTheme.tertiaryInk.opacity(0.60) }
-        return active ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk
-    }
-
-    private func background(isPressed: Bool) -> Color {
-        if active || isPressed { return WeiBeiTheme.accentSoft }
-        if hovering { return neutralHoverWhenInactive ? WeiBeiTheme.paperInset.opacity(0.40) : WeiBeiTheme.accentSoft }
-        return WeiBeiTheme.paperInset.opacity(idleOpacity)
+            .modifier(WeiBeiButtonChrome(isEnabled: isEnabled, isPressed: pressed, pressedScale: 0.98, animatesHover: false, hovering: $hovering))
     }
 }
 
-extension View {
-    /// Catalyst 的 `.sheet` 是另一层窗口，默认又大又白，不会跟着内容的 `frame(width:)` 缩小。
-    /// 内容再自己涂一块纸色，就会变成小卡套在大白底里。这层表面要贴合内容，并且只涂一次纸色。
-    func weiBeiFittedSheet() -> some View {
-        modifier(WeiBeiFittedSheetModifier())
-    }
-}
-
-private struct WeiBeiFittedSheetModifier: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        let papered = content.presentationBackground(WeiBeiTheme.paper)
-        if #available(macOS 15.0, iOS 18.0, *) {
-            papered.presentationSizing(.fitted)
-        } else {
-            papered
-        }
-    }
-}
-
-/// Dialog / sheet action buttons in the paper language: the solid-accent
-/// primary (same filled treatment as the send action) and the etched
-/// secondary, so sheets stop mixing system `.bordered` chrome in.
 struct WeiBeiDialogButtonStyle: ButtonStyle {
-    enum Prominence {
-        case primary
-        case secondary
-    }
-
+    enum Prominence { case primary, secondary }
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
     var prominence: Prominence = .secondary
@@ -1974,229 +873,93 @@ struct WeiBeiDialogButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius, style: .continuous)
-        return configuration.label
-            .weiBeiText(12, weight: prominence == .primary ? .semibold : .medium)
-            .foregroundStyle(foreground)
-            .padding(.horizontal, 14)
-            .frame(height: 28)
-            .background { background(isPressed: configuration.isPressed, shape: shape) }
-            .clipShape(shape)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(WeiBeiMotion.press, value: configuration.isPressed)
-            .animation(WeiBeiMotion.hover, value: hovering)
-            .onHover { hovering = isEnabled && $0 }
-            .onChange(of: isEnabled) { _, enabled in
-                if !enabled { hovering = false }
-            }
-    }
-
-    private var foreground: Color {
-        guard isEnabled else {
-            return prominence == .primary
-                ? WeiBeiTheme.onAccent.opacity(0.66)
-                : WeiBeiTheme.tertiaryInk.opacity(0.60)
-        }
-        if prominence == .primary { return WeiBeiTheme.onAccent }
-        return hovering ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk
-    }
-
-    @ViewBuilder
-    private func background(isPressed: Bool, shape: RoundedRectangle) -> some View {
-        if !isEnabled {
-            if prominence == .primary {
-                shape.fill(WeiBeiTheme.accent.opacity(0.38))
-            } else {
-                WeiBeiEtchedBackdrop(
-                    shape: shape,
-                    fill: WeiBeiTheme.paperInset.opacity(0.16),
-                    stroke: WeiBeiTheme.hairline.opacity(0.28)
-                )
-            }
-        } else if prominence == .primary {
-            if isPressed {
-                shape.fill(WeiBeiTheme.accent.opacity(colorScheme == .dark ? 0.78 : 0.86))
-            } else if hovering {
-                shape.fill(WeiBeiTheme.accent.opacity(colorScheme == .dark ? 0.86 : 0.92))
-            } else {
-                shape.fill(WeiBeiTheme.accent)
-            }
-        } else {
-            WeiBeiEtchedBackdrop(
-                shape: shape,
-                fill: WeiBeiTheme.paperInset.opacity(isPressed ? 0.40 : hovering ? 0.34 : 0.22),
-                stroke: WeiBeiTheme.hairline.opacity(hovering || isPressed ? 0.55 : 0.40),
-                showsContactShadow: hovering && !isPressed
-            )
-        }
-    }
-}
-
-extension View {
-    /// One-line etched backdrop for upgrading existing flat-fill surfaces;
-    /// keeps repeated call sites compact.
-    func weibeiEtchedBackground(
-        fill: Color,
-        stroke: Color,
-        cornerRadius: CGFloat,
-        contactShadow: Bool = false
-    ) -> some View {
-        background {
-            WeiBeiEtchedBackdrop(
-                shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
-                fill: fill,
-                stroke: stroke,
-                showsContactShadow: contactShadow
-            )
-        }
-    }
-
-    /// Capsule variant of `weibeiEtchedBackground`.
-    func weibeiEtchedCapsuleBackground(
-        fill: Color,
-        stroke: Color,
-        contactShadow: Bool = false
-    ) -> some View {
-        background {
-            WeiBeiEtchedBackdrop(
-                shape: Capsule(),
-                fill: fill,
-                stroke: stroke,
-                showsContactShadow: contactShadow
-            )
-        }
-    }
-
-    func weibeiPanel() -> some View {
-        self
-            .foregroundColor(WeiBeiTheme.ink)
-            .background(WeiBeiTheme.paperRaised.opacity(0.90))
-            .overlay(alignment: .top) {
-                LinearGradient(
-                    colors: [
-                        WeiBeiTheme.glassHighlight.opacity(0.24),
-                        .clear
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 12)
-            }
-    }
-
-    func weibeiInputSurface(
-        active: Bool = false,
-        height: CGFloat = WeiBeiMetric.inputHeight,
-        horizontalPadding: CGFloat = 10
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius, style: .continuous)
-        return self
-            .foregroundColor(WeiBeiTheme.ink)
-            .foregroundStyle(WeiBeiTheme.ink)
-            .tint(WeiBeiTheme.accent)
-            .padding(.horizontal, horizontalPadding)
-            .frame(minHeight: height)
-            .background { shape.fill(WeiBeiTheme.searchFieldFill) }
-            .overlay {
-                shape.stroke(
-                    Color(weiBeiNativeColor: WeiBeiNativePalette.searchFieldStroke(active: active)),
-                    lineWidth: 1
-                )
-            }
-            .animation(WeiBeiMotion.hover, value: active)
-    }
-
-    /// A flat input surface with a theme stroke.
-    func weibeiComposerCard(
-        cornerRadius: CGFloat,
-        focused: Bool,
-        showsChrome: Bool = true,
-        fill: Color = WeiBeiTheme.paperRaised
-    ) -> some View {
-        self
+        let pressed = configuration.isPressed, primary = prominence == .primary
+        let fg: Color = !isEnabled
+            ? (primary ? WeiBeiTheme.onAccent.opacity(0.66) : WeiBeiTheme.tertiaryInk.opacity(0.60))
+            : primary ? WeiBeiTheme.onAccent : (hovering ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk)
+        configuration.label.weiBeiText(12, weight: primary ? .semibold : .medium)
+            .foregroundStyle(fg).padding(.horizontal, 14).frame(height: 28)
             .background {
-                if showsChrome {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(fill)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay {
-                if showsChrome {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .stroke(
-                            focused ? WeiBeiTheme.secondaryInk.opacity(0.4) : WeiBeiTheme.hairline.opacity(0.5),
-                            lineWidth: 1
-                        )
-                }
-            }
-    }
-
-    func weibeiFloatingPanel(cornerRadius: CGFloat = 8, shadowOpacity: Double = 0.10) -> some View {
-        let mode = WeiBeiThemeRuntime.mode
-        let isGlass = mode.isGlass
-        return self
-            .foregroundColor(WeiBeiTheme.ink)
-            .background {
-                ZStack {
-                    if isGlass {
-                        RoundedRectangle(cornerRadius: cornerRadius)
-                            .fill(mode == .glassMist || mode == .glassSlate ? Material.regular : Material.ultraThin)
-                        RoundedRectangle(cornerRadius: cornerRadius)
-                            .fill(Color(weiBeiNativeColor: WeiBeiNativePalette.glassBaseTint(for: mode)))
-                    } else {
-                        RoundedRectangle(cornerRadius: cornerRadius)
-                            .fill(WeiBeiTheme.paperRaised.opacity(0.985))
-                    }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(isGlass ? Color.clear : WeiBeiTheme.glassHighlight.opacity(0.24))
-                    .frame(height: 1)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .stroke(
-                        WeiBeiTheme.hairline.opacity(isGlass ? 0.22 : 1),
-                        lineWidth: 1
+                if primary {
+                    shape.fill(weiBeiPrimaryFill(isEnabled: isEnabled, pressed: pressed, hovering: hovering, dark: colorScheme == .dark, disabledAlpha: 0.38))
+                } else {
+                    WeiBeiEtchedBackdrop(
+                        shape: shape,
+                        fill: WeiBeiTheme.paperInset.opacity(!isEnabled ? 0.16 : pressed ? 0.40 : hovering ? 0.34 : 0.22),
+                        stroke: WeiBeiTheme.hairline.opacity(!isEnabled ? 0.28 : (hovering || pressed) ? 0.55 : 0.40),
+                        showsContactShadow: isEnabled && hovering && !pressed
                     )
+                }
             }
-            .shadow(color: WeiBeiTheme.ink.opacity(shadowOpacity * 0.50), radius: 7, y: 3)
+            .clipShape(shape)
+            .modifier(WeiBeiButtonChrome(isEnabled: isEnabled, isPressed: pressed, pressedScale: 0.97, hovering: $hovering))
     }
-
-    func weibeiHoverLift(active: Bool, amount: CGFloat = 1.5) -> some View {
-        self
-            .offset(y: active ? -amount : 0)
-            .shadow(color: WeiBeiTheme.ink.opacity(active ? 0.055 : 0), radius: 8, y: 4)
-            .animation(WeiBeiMotion.hover, value: active)
-    }
-}
-
-
-extension Image {
-    init(weiBeiNativeImage: WeiBeiPlatformImage) {
-#if targetEnvironment(macCatalyst)
-        self.init(uiImage: weiBeiNativeImage)
-#else
-        self.init(nsImage: weiBeiNativeImage)
-#endif
-    }
-}
-
-extension WeiBeiMetric {
-    static let courseDrawerWidth: CGFloat = 252
-    static let minimumWorkspaceWidth: CGFloat = 520
 }
 
 struct WeiBeiFittedSheetPresentation: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, macOS 15.0, *) {
-            content.presentationSizing(.fitted)
-        } else {
-            content
-        }
+        if #available(iOS 18.0, macOS 15.0, *) { content.presentationSizing(.fitted) } else { content }
+    }
+}
+
+extension View {
+    func weiBeiText(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
+        modifier(WeiBeiScaledFontModifier(size: size, kind: .system(weight, design)))
+    }
+    func weiBeiBrandFont(language: WeiBeiInterfaceLanguage, size: CGFloat, weight: Font.Weight = .semibold) -> some View {
+        modifier(WeiBeiScaledFontModifier(size: size, kind: .brand(language, weight)))
+    }
+    func weiBeiEnglishBrandFont(size: CGFloat, weight: Font.Weight = .semibold) -> some View {
+        modifier(WeiBeiScaledFontModifier(size: size, kind: .brand(.english, weight)))
+    }
+    func weiBeiMonoFont(language: WeiBeiInterfaceLanguage, size: CGFloat) -> some View {
+        modifier(WeiBeiScaledFontModifier(size: size, kind: .mono(language)))
+    }
+    func weiBeiMotionScoped() -> some View { modifier(WeiBeiStoreMotionScope()) }
+    func weiBeiMotionScoped(preference: WeiBeiMotionPreference) -> some View { modifier(WeiBeiParameterizedMotionScope(preference: preference)) }
+    func weiBeiFadeWhenReducingMotion<Value: Equatable>(_ value: Value) -> some View { modifier(WeiBeiReducedFade(value: value)) }
+    func weiBeiFittedSheet() -> some View { presentationBackground(WeiBeiTheme.paper).modifier(WeiBeiFittedSheetPresentation()) }
+    func weibeiEtchedBackground(fill: Color, stroke: Color, cornerRadius: CGFloat, contactShadow: Bool = false) -> some View {
+        background { WeiBeiEtchedBackdrop(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous), fill: fill, stroke: stroke, showsContactShadow: contactShadow) }
+    }
+    func weibeiEtchedCapsuleBackground(fill: Color, stroke: Color, contactShadow: Bool = false) -> some View {
+        background { WeiBeiEtchedBackdrop(shape: Capsule(), fill: fill, stroke: stroke, showsContactShadow: contactShadow) }
+    }
+    func weibeiPanel() -> some View {
+        foregroundColor(WeiBeiTheme.ink).background(WeiBeiTheme.paperRaised.opacity(0.90))
+            .overlay(alignment: .top) { LinearGradient(colors: [WeiBeiTheme.glassHighlight.opacity(0.24), .clear], startPoint: .top, endPoint: .bottom).frame(height: 12) }
+    }
+    func weibeiInputSurface(active: Bool = false, height: CGFloat = WeiBeiMetric.inputHeight, horizontalPadding: CGFloat = 10) -> some View {
+        let shape = RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius, style: .continuous)
+        return foregroundColor(WeiBeiTheme.ink).foregroundStyle(WeiBeiTheme.ink).tint(WeiBeiTheme.accent)
+            .padding(.horizontal, horizontalPadding).frame(minHeight: height)
+            .background { shape.fill(WeiBeiTheme.searchFieldFill) }
+            .overlay { shape.stroke(Color(weiBeiNativeColor: WeiBeiNativePalette.searchFieldStroke(active: active)), lineWidth: 1) }
+            .animation(WeiBeiMotion.hover, value: active)
+    }
+    func weibeiComposerCard(cornerRadius: CGFloat, focused: Bool, showsChrome: Bool = true, fill: Color = WeiBeiTheme.paperRaised) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return background { if showsChrome { shape.fill(fill) } }.clipShape(shape)
+            .overlay { if showsChrome { shape.stroke(focused ? WeiBeiTheme.secondaryInk.opacity(0.4) : WeiBeiTheme.hairline.opacity(0.5), lineWidth: 1) } }
+    }
+    func weibeiFloatingPanel(cornerRadius: CGFloat = 8, shadowOpacity: Double = 0.10) -> some View {
+        let mode = WeiBeiThemeRuntime.mode, isGlass = mode.isGlass, shape = RoundedRectangle(cornerRadius: cornerRadius)
+        return foregroundColor(WeiBeiTheme.ink)
+            .background {
+                ZStack {
+                    if isGlass {
+                        shape.fill(mode == .glassMist || mode == .glassSlate ? Material.regular : Material.ultraThin)
+                        shape.fill(Color(weiBeiNativeColor: WeiBeiNativePalette.glassBaseTint(for: mode)))
+                    } else { shape.fill(WeiBeiTheme.paperRaised.opacity(0.985)) }
+                }
+            }
+            .clipShape(shape)
+            .overlay(alignment: .top) { Rectangle().fill(isGlass ? Color.clear : WeiBeiTheme.glassHighlight.opacity(0.24)).frame(height: 1).clipShape(shape) }
+            .overlay { shape.stroke(WeiBeiTheme.hairline.opacity(isGlass ? 0.22 : 1), lineWidth: 1) }
+            .shadow(color: WeiBeiTheme.ink.opacity(shadowOpacity * 0.50), radius: 7, y: 3)
+    }
+    func weibeiHoverLift(active: Bool, amount: CGFloat = 1.5) -> some View {
+        offset(y: active ? -amount : 0).shadow(color: WeiBeiTheme.ink.opacity(active ? 0.055 : 0), radius: 8, y: 4).animation(WeiBeiMotion.hover, value: active)
     }
 }
