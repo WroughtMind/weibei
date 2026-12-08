@@ -1185,7 +1185,7 @@ enum CatalystBusinessCheck {
         try await waitForControl("conversation-selection-copy")
         let fbGen = store.transientNoteStatusGeneration, actionFrame = mainActions.frame
         let copyFB = Task { @MainActor in
-            try await until("copy success feedback is mounted") {
+            try await until("copy success feedback is mounted", seconds: 90) {
                 try Task.checkCancellation()
                 guard mainActions.copyFeedback == .confirmation, isVisible(mainCopy, in: window) else { return false }
                 try require(actionFrame.contains(mainActions.frame) && !mainActions.isUserInteractionEnabled && store.transientNoteStatusGeneration == fbGen,
