@@ -109,7 +109,7 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
         // Install before centering: only the paper and its controls wake the title.
         .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover",
                                      controlsInteractive: showsTitle || readerTabHover?.expandedID != nil, visible: $visible))
-        .padding(.top, readerTabHover == nil ? 7 : 0)
+        .padding(.top, readerTabHover == nil ? ReaderMaterialTabs.titleOnlyTopInset : 0)
         .frame(maxWidth: .infinity, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .weiBeiFadeWhenReducingMotion(visible)
@@ -330,6 +330,7 @@ private struct ReaderTitlePanelContent: Equatable {
 
 @MainActor
 struct ReaderMaterialTabs: ViewModifier {
+    static let titleOnlyTopInset: CGFloat = 7
     static let stripHeight: CGFloat = 28
     static let compactControlSize: CGFloat = 24
     private static let inlineCloseSize: CGFloat = 18

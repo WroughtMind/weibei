@@ -1467,12 +1467,12 @@ enum CatalystBusinessCheck {
         let toolbar = fullScreenToolbarHover(in: window)
         if window.windowScene?.isFullScreen == true && toolbar == nil { throw Failure("full-screen toolbar is missing above the PDF") }
         let bottom = toolbar.map { $0.convert($0.bounds, to: window).maxY } ?? window.safeAreaInsets.top
-        return try await verifyReaderToolbarHover(store, in: window, toolbarBottom: bottom, workspaceBar: toolbar)
+        return try await verifyReaderToolbarHover(store, in: window, toolbarBottom: bottom, workspaceBar: toolbar, hasPaperTabs: true)
     }
 
     private static func verifyReaderToolbarHover(
         _ store: WorkspaceStore, in window: UIWindow, toolbarBottom: CGFloat,
-        workspaceBar: HoverPassThroughRegion.Probe? = nil
+        workspaceBar: HoverPassThroughRegion.Probe? = nil, hasPaperTabs: Bool = false
     ) async throws -> [String: Any] {
         guard let probe = descendants(window).compactMap({ $0 as? HoverPassThroughRegion.Probe })
             .first(where: { $0.accessibilityIdentifier == "READ-title-hover" && !$0.bounds.isEmpty }) else {
@@ -1481,8 +1481,9 @@ enum CatalystBusinessCheck {
         let frame = probe.convert(probe.bounds, to: window)
         let gap = frame.minY - toolbarBottom
         let pixel = 1 / window.traitCollection.displayScale
-        guard gap + pixel >= CatalystReaderToolbarPlacement.minimumGap else {
-            throw Failure("READ target crowds the workspace toolbar: \(frame), bottom \(toolbarBottom)")
+        let expectedGap = CatalystReaderToolbarPlacement.minimumGap + (hasPaperTabs ? 0 : ReaderMaterialTabs.titleOnlyTopInset)
+        guard abs(gap - expectedGap) <= pixel else {
+            throw Failure("READ gap is \(gap), expected \(expectedGap): \(frame), bottom \(toolbarBottom)")
         }
 
         let action = "contextual-material-list-button"
