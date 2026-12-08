@@ -2,7 +2,10 @@
 
 public enum WeiBeiMotionTokens {
     public struct Cubic: Sendable {
-        public let x1, y1, x2, y2: Double
+        public let x1: Double
+        public let y1: Double
+        public let x2: Double
+        public let y2: Double
     }
 
     public static let easeOut = Cubic(x1: 0, y1: 0, x2: 0.58, y2: 1)
