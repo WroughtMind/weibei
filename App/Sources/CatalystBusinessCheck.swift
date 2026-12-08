@@ -547,6 +547,18 @@ enum CatalystBusinessCheck {
                 .first { $0.accessibilityIdentifier == "fullscreen-toolbar-hover" && !$0.bounds.isEmpty }
         }
 
+        func enterWorkspaceFullScreen(_ scene: UIWindowScene) async throws {
+            guard CatalystDesktopWindow.shared.setWorkspaceFullScreenForCheck(true) else {
+                throw Failure("workspace full-screen check unavailable")
+            }
+            try await until("workspace finishes entering full screen") {
+                let state = CatalystDesktopWindow.shared.fullScreenWindowStateForCheck()
+                result["workspace_full_screen_transition"] = state
+                return scene.isFullScreen && state["workspace_entered_full_screen"] == true
+                    && state["workspace_on_active_space"] == true
+            }
+        }
+
         func verifyToolbarAutoHide(in window: UIWindow, name: String) async throws {
             guard let scene = window.windowScene, let titlebar = scene.titlebar,
                   let toolbar = titlebar.toolbar else { throw Failure("toolbar unavailable") }
@@ -569,14 +581,12 @@ enum CatalystBusinessCheck {
             // Native events pass through the same monitor as user input. No
             // fixture writes the controller's visibility or content geometry.
             for inside in [false, true, false] {
-                if inFullScreen, let fullScreenHover, let fullScreenFrame {
-                    let point = CGPoint(x: fullScreenFrame.midX,
-                                        y: inside ? fullScreenFrame.midY : fullScreenFrame.maxY + 40)
-                    try await sendWorkspacePointer(to: point)
+                let toolbarBottom = fullScreenFrame?.maxY ?? window.safeAreaInsets.top
+                let point = CGPoint(x: window.bounds.midX, y: inside ? toolbarBottom / 2 : window.bounds.midY)
+                try await sendWorkspacePointer(to: point)
+                if inFullScreen, let fullScreenHover {
                     try await until("\(name) in-content hover \(inside)") { fullScreenHover.toolbarVisible == inside }
                 } else {
-                    let receipt = CatalystDesktopWindow.shared.postToolbarHoverForCheck(toolbar: toolbar, inside: inside)
-                    guard receipt["queued"] == "true" else { throw Failure("toolbar hover event unavailable") }
                     try await until("\(name) toolbar \(inside ? "reveals" : "hides")") {
                         let state = CatalystDesktopWindow.shared.toolbarAutoHideStateForCheck(toolbar: toolbar)
                         result[name + "_latest_state"] = state
@@ -634,8 +644,8 @@ enum CatalystBusinessCheck {
                 let pdf = try await importHoverMaterial(pdfURL, into: store)
                 result["windowed_reader_hover"] = try await verifySingleReaderHover(store, in: window, pdf: pdf, originalMaterial: material)
                 try check("windowed_reader_pointer", true)
-                guard CatalystDesktopWindow.shared.setWorkspaceFullScreenForCheck(true) else { throw Failure("full screen unavailable") }
-                try await until("the full-screen toolbar is attached") { scene.isFullScreen && fullScreenToolbarHover(in: window) != nil }
+                try await enterWorkspaceFullScreen(scene)
+                try await until("the full-screen toolbar is attached") { fullScreenToolbarHover(in: window) != nil }
                 guard let bar = fullScreenToolbarHover(in: window) else { throw Failure("full-screen toolbar disappeared") }
                 result["single_reader_full_screen_hover"] = try await verifySingleReaderHover(store, in: window, toolbar: bar, pdf: pdf, originalMaterial: material)
                 try check("full_screen_pdf_toolbar_handoff", true)
@@ -1065,15 +1075,10 @@ enum CatalystBusinessCheck {
                 && store.agentProviderID == .custom && store.agentAuthMethod == .apiKey
                 && store.agentBaseURL == endpoint && store.modelName == "catalyst-local-check")
             result["workspace_before_full_screen"] = CatalystDesktopWindow.shared.fullScreenWindowDiagnosticsForCheck()
-            guard let workspaceScene = conversation()?.view.window?.windowScene,
-                  CatalystDesktopWindow.shared.setWorkspaceFullScreenForCheck(true) else {
+            guard let workspaceScene = conversation()?.view.window?.windowScene else {
                 throw Failure("workspace full-screen check unavailable")
             }
-            try await until("workspace finishes entering full screen") {
-                let state = CatalystDesktopWindow.shared.fullScreenWindowStateForCheck()
-                result["workspace_full_screen_transition"] = state
-                return workspaceScene.isFullScreen && state["workspace_entered_full_screen"] == true
-            }
+            try await enterWorkspaceFullScreen(workspaceScene)
             let scenesBeforeSettings = Set(UIApplication.shared.connectedScenes.map { $0.session.persistentIdentifier })
             guard let window = conversation()?.view.window else {
                 throw Failure("workspace window disappeared before opening settings")

@@ -156,22 +156,29 @@ final class OnboardingUITests: XCTestCase {
                 start.press(forDuration: 0.1, thenDragTo: end)
             case "hover-window-point", "click-window-point", "drag-window-point":
                 let values = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
-                guard element.exists, element.elementType == .window,
-                      values.count == (action == "drag-window-point" ? 4 : 2), values.allSatisfy(\.isFinite) else {
-                    throw DriverFailure(errorDescription: "Window pointer has no valid target or coordinates")
+                guard values.count == (action == "drag-window-point" ? 4 : 2), values.allSatisfy(\.isFinite) else {
+                    throw DriverFailure(errorDescription: "Invalid window pointer coordinates: \(values)")
                 }
-                let bounds = CGRect(origin: .zero, size: element.frame.size)
+                // The workspace can be briefly absent from accessibility as
+                // WindowServer transfers it to the full-screen Space.
+                let window = app.windows.matching(identifier: id).firstMatch
+                guard window.exists || window.waitForExistence(timeout: 20) else {
+                    let snapshot = try app.snapshot()
+                    throw DriverFailure(errorDescription: "Window \(id) unavailable for \(action): \(snapshot.children.map(\.identifier))")
+                }
+                let frame = window.frame
+                let bounds = CGRect(origin: .zero, size: frame.size)
                 let startPoint = CGPoint(x: values[0], y: values[1])
                 guard bounds.contains(startPoint) else {
                     throw DriverFailure(errorDescription: "Pointer target is outside the test window")
                 }
-                let origin = element.coordinate(withNormalizedOffset: .zero)
+                let origin = window.coordinate(withNormalizedOffset: .zero)
                 let start = origin.withOffset(CGVector(dx: startPoint.x, dy: startPoint.y))
                 if action == "hover-window-point" {
                     _ = dismissPythonLocalNetworkPromptIfPresent()
                     // XCTest synthesizes its own pointer. Keep the WindowServer
                     // cursor over the same point after the gesture has completed.
-                    let screenPoint = CGPoint(x: element.frame.minX + startPoint.x, y: element.frame.minY + startPoint.y)
+                    let screenPoint = CGPoint(x: frame.minX + startPoint.x, y: frame.minY + startPoint.y)
                     guard CGWarpMouseCursorPosition(screenPoint) == .success else {
                         throw DriverFailure(errorDescription: "Could not position the system pointer in the test window")
                     }
