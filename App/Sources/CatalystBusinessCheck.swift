@@ -1465,7 +1465,10 @@ enum CatalystBusinessCheck {
         }
         let frame = probe.convert(probe.bounds, to: window)
         let gap = frame.minY - toolbarBottom
-        guard gap > 0 else { throw Failure("READ target intersects the workspace toolbar: \(frame), bottom \(toolbarBottom)") }
+        let pixel = 1 / window.traitCollection.displayScale
+        guard gap + pixel >= CatalystReaderToolbarPlacement.minimumGap else {
+            throw Failure("READ target crowds the workspace toolbar: \(frame), bottom \(toolbarBottom)")
+        }
 
         func hover(at point: CGPoint) async throws {
             let coordinates = [point.x, point.y].map { String(Double($0)) }.joined(separator: ",")
@@ -1485,6 +1488,7 @@ enum CatalystBusinessCheck {
                 guard workspaceBar.inside, !probe.inside else { return false }
                 return try await accessibilityElement(action) == nil
             }
+            _ = try await onboardingUICommand("screenshot", id: "Full-screen workspace toolbar")
             try await hover(at: readPoint)
             try await activate(action)
             try await until("the first READ click opens the material picker") { store.materialPickerPresented }
@@ -1495,7 +1499,7 @@ enum CatalystBusinessCheck {
                 return try await accessibilityElement(action) == nil
             }
         }
-        return ["read_frame": String(describing: frame), "gap_pt": Double(gap)]
+        return ["read_frame": String(describing: frame), "workspace_bottom_pt": Double(toolbarBottom), "gap_pt": Double(gap)]
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {

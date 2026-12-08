@@ -8,6 +8,7 @@ struct ToolbarHoverRegion: ViewModifier {
     @Binding var visible: Bool
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @State private var inside = false
+    @State private var fadeOutEnds = ContinuousClock.now
 
     func body(content: Content) -> some View {
         content
@@ -20,10 +21,17 @@ struct ToolbarHoverRegion: ViewModifier {
             }
             .task(id: inside) {
                 guard inside != visible else { return }
-                try? await Task.sleep(for: ToolbarHoverTiming.delay(showing: inside))
+                // A returning pointer can still see the controls during a fade.
+                // Reverse that fade immediately, even after the leave grace.
+                let reversingFade = inside && ContinuousClock.now < fadeOutEnds
+                if !reversingFade {
+                    try? await Task.sleep(for: ToolbarHoverTiming.delay(showing: inside))
+                }
                 guard !Task.isCancelled else { return }
+                let duration = ToolbarHoverTiming.duration(showing: inside, reduceMotion: reduceMotion)
+                if !inside { fadeOutEnds = .now + .seconds(duration) }
                 let animation = ToolbarHoverTiming.curve(showing: inside)
-                    .animation(ToolbarHoverTiming.duration(showing: inside))
+                    .animation(duration)
                 withAnimation(reduceMotion ? nil : animation) { visible = inside }
             }
     }

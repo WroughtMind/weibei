@@ -10,8 +10,9 @@ enum ToolbarHoverTiming {
         showing ? .milliseconds(120) : .milliseconds(90)
     }
 
-    static func duration(showing: Bool) -> TimeInterval {
-        showing ? WeiBeiMotionTokens.durationSm : WeiBeiMotionTokens.durationControl
+    static func duration(showing: Bool, reduceMotion: Bool = false) -> TimeInterval {
+        if reduceMotion { return WeiBeiMotionTokens.durationSmExit }
+        return showing ? WeiBeiMotionTokens.durationSm : WeiBeiMotionTokens.durationControl
     }
 
     static func curve(showing: Bool) -> WeiBeiMotionTokens.Cubic {
@@ -191,6 +192,10 @@ final class WorkspaceToolbarAutoHide {
     private func scheduleHover(_ inside: Bool) {
         hoverTask?.cancel()
         guard controlsVisible != inside else { return }
+        if inside && CACurrentMediaTime() < fadingOutUntil {
+            setVisible(true)
+            return
+        }
         hoverTask = Task { [weak self] in
             try? await Task.sleep(for: ToolbarHoverTiming.delay(showing: inside))
             guard !Task.isCancelled, let self, self.pointerInside == inside else { return }
@@ -230,7 +235,7 @@ final class WorkspaceToolbarAutoHide {
         }
 
         if !visible {
-            fadingOutUntil = CACurrentMediaTime() + fadeDuration(showing: false)
+            fadingOutUntil = CACurrentMediaTime() + ToolbarHoverTiming.duration(showing: false, reduceMotion: reduceMotion)
             fade(presentations, visible: false)
             return
         }
@@ -256,16 +261,12 @@ final class WorkspaceToolbarAutoHide {
         }
     }
 
-    private func fadeDuration(showing: Bool) -> TimeInterval {
-        reduceMotion ? WeiBeiMotionTokens.durationSmExit : ToolbarHoverTiming.duration(showing: showing)
-    }
-
     private func fade(_ items: [Presentation], visible: Bool) {
         let curve = ToolbarHoverTiming.curve(showing: visible)
         let timing = CAMediaTimingFunction(
             controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2)
         )
-        let duration = fadeDuration(showing: visible)
+        let duration = ToolbarHoverTiming.duration(showing: visible, reduceMotion: reduceMotion)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for item in items {

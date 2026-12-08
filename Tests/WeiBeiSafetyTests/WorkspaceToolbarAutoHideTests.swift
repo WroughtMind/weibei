@@ -58,12 +58,12 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForReveal(_ controller: WorkspaceToolbarAutoHide) async throws {
+    private func waitForVisibility(_ visible: Bool, of controller: WorkspaceToolbarAutoHide) async throws {
         let deadline = ContinuousClock.now + .seconds(2)
-        while !controller.controlsVisible && ContinuousClock.now < deadline {
+        while controller.controlsVisible != visible && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTAssertTrue(controller.controlsVisible)
+        XCTAssertEqual(controller.controlsVisible, visible)
     }
 
     @MainActor
@@ -93,7 +93,7 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
         XCTAssertFalse(controller.controlsVisible, "A crossing must cancel the pending reveal")
 
         controller.setPointerInside(true)
-        try await waitForReveal(controller)
+        try await waitForVisibility(true, of: controller)
         let navigation = try XCTUnwrap(views.first)
         XCTAssertTrue(animations(in: navigation).contains { $0.keyPath == "transform.translation.x" })
         XCTAssertTrue(windowButtons.allSatisfy { opacity($0, drawsWindowButton: true) < 0.01 },
@@ -138,7 +138,7 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
         let close = try XCTUnwrap(window.standardWindowButton(.closeButton))
 
         controller.setPointerInside(true)
-        try await waitForReveal(controller)
+        try await waitForVisibility(true, of: controller)
         controller.reduceMotion = true
 
         XCTAssertFalse(animations(in: navigation).contains { $0.keyPath == "transform.translation.x" })
@@ -154,12 +154,17 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
         let (window, toolbar, controller) = makeWindow(items)
         defer { controller.detach(); window.close() }
         controller.setPointerInside(true)
-        try await waitForReveal(controller)
+        try await waitForVisibility(true, of: controller)
         controller.setPointerInside(false)
         controller.setPointerInside(true)
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertTrue(controller.controlsVisible)
         XCTAssertTrue(toolbar.items.compactMap(\.view).allSatisfy { opacity($0) > 0.99 })
+        controller.setPointerInside(false)
+        try await waitForVisibility(false, of: controller)
+        controller.setPointerInside(true)
+        XCTAssertTrue(controller.controlsVisible, "Reversing a fade must not wait through another dwell")
+        XCTAssertFalse(animations(in: try XCTUnwrap(toolbar.items.first?.view)).contains { $0.keyPath == "transform.translation.x" })
         controller.setPointerInside(false)
         controller.detach()
         try await Task.sleep(for: .milliseconds(400))

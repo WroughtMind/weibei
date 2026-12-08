@@ -266,12 +266,13 @@ private extension UIView {
 /// Pane hosts have their own coordinate spaces. Measure at the overlay's
 /// unpadded origin so a native safe-area inset is never reserved twice.
 struct CatalystReaderToolbarPlacement: ViewModifier {
+    static let minimumGap: CGFloat = 12
     @Environment(\.weiBeiTextScale) private var textScale
     @State private var toolbarOverlap: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
-            .padding(.top, toolbarOverlap + 12)
+            .padding(.top, toolbarOverlap + Self.minimumGap)
             .background {
                 Anchor(fullScreenHeight: WeiBeiMetric.topBarHeight * textScale, overlap: $toolbarOverlap)
             }
