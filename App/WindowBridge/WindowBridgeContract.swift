@@ -11,6 +11,9 @@ import Foundation
     func reveal(_ url: URL)
     @MainActor func setWorkspaceToolbarVisible(_ visible: Bool, toolbar: NSObject, reduceMotion: Bool)
     @MainActor func unregisterWorkspaceToolbar(toolbar: NSObject)
+    @MainActor func observeFullScreenToolbar(toolbar: NSObject, frameInWindow: CGRect,
+        changed: @MainActor @escaping (Bool) -> Void) -> NSObject?
+    @MainActor func removeFullScreenToolbarObserver(_ observer: NSObject)
     @MainActor func presentUpdateNotes(contentItem: NSObject, anchor: NSObject,
                                       sourceRect: CGRect, size: CGSize, dark: Bool,
                                       dismissed: @MainActor @escaping () -> Void) -> NSObject?

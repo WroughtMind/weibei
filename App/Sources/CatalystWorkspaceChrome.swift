@@ -249,7 +249,7 @@ struct CatalystFullScreenToolbar: View {
         .opacity(visible ? 1 : 0)
         .weiBeiFadeWhenReducingMotion(visible)
         .accessibilityHidden(!visible)
-        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", topEdgeInset: 4,
+        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", fullScreenEdgeInset: 4,
                                      controlsInteractive: visible, visible: $visible))
     }
 }
@@ -755,26 +755,31 @@ struct CourseDrawerHost: UIViewRepresentable {
 }
 
 struct HoverPassThroughRegion: UIViewRepresentable {
-    var topEdgeInset: CGFloat = 0
+    var fullScreenEdgeInset: CGFloat? = nil
     var identifier: String? = nil
     var toolbarVisible: Bool? = nil
     var onHoverChange: (Bool) -> Void
     func makeUIView(context: Context) -> Probe {
         let probe = Probe()
+        probe.fullScreenEdgeInset = fullScreenEdgeInset
         probe.toolbarVisible = toolbarVisible
         return probe
     }
     func updateUIView(_ view: Probe, context: Context) {
-        view.topEdgeInset = topEdgeInset
+        view.fullScreenEdgeInset = fullScreenEdgeInset
         view.toolbarVisible = toolbarVisible
         view.accessibilityIdentifier = identifier
         view.changed = onHoverChange
+        if fullScreenEdgeInset != nil { view.setNeedsLayout() }
     }
     static func dismantleUIView(_ view: Probe, coordinator: ()) { view.detach() }
     final class Probe: UIView, UIGestureRecognizerDelegate {
         var changed: ((Bool) -> Void)?
         private weak var observedView: UIView?
-        var topEdgeInset: CGFloat = 0
+        var fullScreenEdgeInset: CGFloat?
+        private var windowObserver: NSObject?
+        private var observedFrame: CGRect?
+        private weak var observedToolbar: NSToolbar?
         var toolbarVisible: Bool?
         private(set) var inside = false
         private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(moved(_:)))
@@ -783,7 +788,10 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             super.didMoveToWindow()
             detach()
             guard window != nil else { return }
-            if toolbarVisible != nil {
+            if fullScreenEdgeInset != nil {
+                setNeedsLayout()
+                return
+            } else if toolbarVisible != nil {
                 // The document and its revealed toolbar can have different hosts.
                 // Both belong to this window throughout the handoff.
                 observedView = window
@@ -796,14 +804,32 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             hover.delegate = self
             observedView?.addGestureRecognizer(hover)
         }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard let inset = fullScreenEdgeInset, let window,
+                  let toolbar = window.windowScene?.titlebar?.toolbar, !bounds.isEmpty else { return }
+            let frame = convert(bounds.inset(by: UIEdgeInsets(top: inset, left: 0, bottom: 0, right: 0)), to: window)
+            guard windowObserver == nil || observedFrame != frame || observedToolbar !== toolbar else { return }
+            if let windowObserver { CatalystDesktopWindow.shared.removeFullScreenToolbarObserver(windowObserver) }
+            observedFrame = frame
+            observedToolbar = toolbar
+            windowObserver = CatalystDesktopWindow.shared.observeFullScreenToolbar(toolbar: toolbar, frameInWindow: frame) { [weak self] in
+                self?.setInside($0)
+            }
+        }
         func detach() {
+            if let windowObserver { CatalystDesktopWindow.shared.removeFullScreenToolbarObserver(windowObserver) }
+            windowObserver = nil
+            observedFrame = nil
+            observedToolbar = nil
             observedView?.removeGestureRecognizer(hover); observedView = nil
-            if inside { inside = false; changed?(false) }
+            setInside(false)
         }
         @objc private func moved(_ recognizer: UIHoverGestureRecognizer) {
-            let next = recognizer.state != .ended && recognizer.state != .cancelled
-                && window != nil && bounds.inset(by: UIEdgeInsets(top: topEdgeInset, left: 0, bottom: 0, right: 0))
-                    .contains(recognizer.location(in: self))
+            setInside(recognizer.state != .ended && recognizer.state != .cancelled
+                && window != nil && bounds.contains(recognizer.location(in: self)))
+        }
+        private func setInside(_ next: Bool) {
             guard next != inside else { return }
             inside = next; changed?(next)
         }

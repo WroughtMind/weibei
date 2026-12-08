@@ -513,6 +513,35 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         toolbarAutoHide.removeObject(forKey: toolbar)
         toolbarVisibility.removeObject(forKey: toolbar)
     }
+    @MainActor func observeFullScreenToolbar(toolbar: NSObject, frameInWindow: CGRect,
+        changed: @MainActor @escaping (Bool) -> Void) -> NSObject? {
+        guard let toolbar = toolbar as? NSToolbar,
+              let window = NSApp.windows.first(where: { $0.toolbar === toolbar }) else { return nil }
+        var inside: Bool?
+        // At the top of a full-screen PDF, the system title bar and the PDF
+        // can take turns owning hover. Both use the same physical window point.
+        let sample: @MainActor () -> Void = { [weak window] in
+            guard let window else { return }
+            let location = window.mouseLocationOutsideOfEventStream
+            let point = CGPoint(x: location.x, y: window.frame.height - location.y)
+            let next = window.isOnActiveSpace && window.isVisible && NSApp.isActive
+                && window.styleMask.contains(.fullScreen) && NSEvent.pressedMouseButtons == 0
+                && frameInWindow.contains(point)
+            if next != inside { inside = next; changed(next) }
+        }
+        let observer = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .leftMouseUp]) { event in
+            MainActor.assumeIsolated { sample() }
+            return event
+        }
+        guard let token = observer as? NSObject else { return nil }
+        DispatchQueue.main.async { [weak token] in
+            if token != nil { sample() }
+        }
+        return token
+    }
+    @MainActor func removeFullScreenToolbarObserver(_ observer: NSObject) {
+        NSEvent.removeMonitor(observer)
+    }
     private func updateFileDrops() {
         for window in NSApp.windows {
             guard let toolbar = window.toolbar, let visible = toolbarVisibility.object(forKey: toolbar)?.boolValue else { continue }

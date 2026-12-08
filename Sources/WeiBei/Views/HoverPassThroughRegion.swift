@@ -4,7 +4,7 @@ import SwiftUI
 /// transparent. It never owns clicks on the reading surface.
 struct ToolbarHoverRegion: ViewModifier {
     let identifier: String
-    var topEdgeInset: CGFloat = 0
+    var fullScreenEdgeInset: CGFloat? = nil
     var controlsInteractive: Bool
     @Binding var visible: Bool
     @Environment(\.weibeiReduceMotion) private var reduceMotion
@@ -19,7 +19,7 @@ struct ToolbarHoverRegion: ViewModifier {
             .allowsHitTesting(controlsInteractive)
             .background {
 #if targetEnvironment(macCatalyst)
-                HoverPassThroughRegion(topEdgeInset: topEdgeInset, identifier: identifier, toolbarVisible: controlsInteractive) {
+                HoverPassThroughRegion(fullScreenEdgeInset: fullScreenEdgeInset, identifier: identifier, toolbarVisible: controlsInteractive) {
                     pointerChanged(.probe, inside: $0)
                 }
 #else

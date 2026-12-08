@@ -542,11 +542,6 @@ enum CatalystBusinessCheck {
             result["toolbar_snapshot_scope"] = "attached NSUIViewToolbarItem UIView hierarchy; excludes native window chrome"
             try check("native_toolbar_render_snapshots", true)
         }
-        func fullScreenToolbarHover(in window: UIWindow) -> HoverPassThroughRegion.Probe? {
-            descendants(window).compactMap { $0 as? HoverPassThroughRegion.Probe }
-                .first { $0.accessibilityIdentifier == "fullscreen-toolbar-hover" && !$0.bounds.isEmpty }
-        }
-
         func enterWorkspaceFullScreen(_ scene: UIWindowScene) async throws {
             guard CatalystDesktopWindow.shared.setWorkspaceFullScreenForCheck(true) else {
                 throw Failure("workspace full-screen check unavailable")
@@ -646,8 +641,7 @@ enum CatalystBusinessCheck {
                 try check("windowed_reader_pointer", true)
                 try await enterWorkspaceFullScreen(scene)
                 try await until("the full-screen toolbar is attached") { fullScreenToolbarHover(in: window) != nil }
-                guard let bar = fullScreenToolbarHover(in: window) else { throw Failure("full-screen toolbar disappeared") }
-                result["single_reader_full_screen_hover"] = try await verifySingleReaderHover(store, in: window, toolbar: bar, pdf: pdf, originalMaterial: material)
+                result["single_reader_full_screen_hover"] = try await verifySingleReaderHover(store, in: window, pdf: pdf, originalMaterial: material)
                 try check("full_screen_pdf_toolbar_handoff", true)
                 try write("diagnostic_passed")
                 if CommandLine.arguments.contains("--exit-after-check") { exit(0) }
@@ -1094,7 +1088,7 @@ enum CatalystBusinessCheck {
             let frame = hover.convert(hover.bounds, to: window)
             let pdf = try await importHoverMaterial(pdfURL, into: store)
             result["single_reader_full_screen_hover"] = try await verifySingleReaderHover(
-                store, in: window, toolbar: hover, pdf: pdf, originalMaterial: material
+                store, in: window, pdf: pdf, originalMaterial: material
             )
             let buttonInset = CGFloat(TopBarLeadingInset.value(isFullScreen: true))
                 + WeiBeiTopBarButton.width * store.interfaceTextScale.multiplier / 2
@@ -1444,8 +1438,13 @@ enum CatalystBusinessCheck {
         return item
     }
 
+    private static func fullScreenToolbarHover(in window: UIWindow) -> HoverPassThroughRegion.Probe? {
+        descendants(window).compactMap { $0 as? HoverPassThroughRegion.Probe }
+            .first { $0.accessibilityIdentifier == "fullscreen-toolbar-hover" && !$0.bounds.isEmpty }
+    }
+
     private static func verifySingleReaderHover(
-        _ store: WorkspaceStore, in window: UIWindow, toolbar: HoverPassThroughRegion.Probe? = nil,
+        _ store: WorkspaceStore, in window: UIWindow,
         pdf: StudyItem, originalMaterial: StudyItem
     ) async throws -> [String: Any] {
         let originalPanes = (reader: store.showReader, agent: store.showAgent, notes: store.showNotes)
@@ -1465,6 +1464,8 @@ enum CatalystBusinessCheck {
             return reader.bounds.width >= split.bounds.width - 1 && store.readerTabMaterials.count >= 2
                 && descendants(reader).compactMap { $0 as? PDFView }.contains { $0.currentPage != nil }
         }
+        let toolbar = fullScreenToolbarHover(in: window)
+        if window.windowScene?.isFullScreen == true && toolbar == nil { throw Failure("full-screen toolbar is missing above the PDF") }
         let bottom = toolbar.map { $0.convert($0.bounds, to: window).maxY } ?? window.safeAreaInsets.top
         return try await verifyReaderToolbarHover(store, in: window, toolbarBottom: bottom, workspaceBar: toolbar)
     }
@@ -1495,9 +1496,15 @@ enum CatalystBusinessCheck {
             _ = try await onboardingUICommand("screenshot", id: "Full-screen PDF reading toolbar")
             let bar = workspaceBar.convert(workspaceBar.bounds, to: window)
             try await sendWorkspacePointer(to: CGPoint(x: bar.midX, y: bar.midY))
-            try await until("moving to the workspace buttons releases READ") {
-                guard workspaceBar.toolbarVisible == true, probe.toolbarVisible == false else { return false }
-                return try await accessibilityElement(action, forInteraction: true)?["hittable"] != "true"
+            do {
+                try await until("moving to the workspace buttons releases READ") {
+                    guard fullScreenToolbarHover(in: window)?.toolbarVisible == true, probe.toolbarVisible == false else { return false }
+                    return try await accessibilityElement(action, forInteraction: true)?["hittable"] != "true"
+                }
+            } catch {
+                _ = try? await onboardingUICommand("screenshot", id: "Full-screen toolbar handoff failure")
+                let current = fullScreenToolbarHover(in: window)
+                throw Failure("\(error.localizedDescription); workspace inside=\(current?.inside == true) visible=\(current?.toolbarVisible == true), READ inside=\(probe.inside) visible=\(probe.toolbarVisible == true)")
             }
             _ = try await onboardingUICommand("screenshot", id: "Full-screen workspace toolbar")
             try await sendWorkspacePointer(to: readPoint)

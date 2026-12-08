@@ -22,6 +22,10 @@ struct ContentView: View {
     /// and must not measure that area with a GeometryReader laid over the reader.
     @State private var documentCanvas = CGSize.zero
 
+    private func topBar(contentInset: CGFloat) -> some View {
+        UnifiedTopBarView(isFullScreen: windowIsFullScreen, contentTopInset: contentInset, searchFocused: $topSearchFocused)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let fitsSidebar = geometry.size.width >= WeiBeiMetric.courseDrawerWidth + WeiBeiMetric.minimumWorkspaceWidth
@@ -37,11 +41,9 @@ struct ContentView: View {
                 }
 
                 VStack(spacing: 0) {
-                    UnifiedTopBarView(
-                        isFullScreen: windowIsFullScreen,
-                        contentTopInset: geometry.safeAreaInsets.top,
-                        searchFocused: $topSearchFocused
-                    )
+#if !targetEnvironment(macCatalyst)
+                    topBar(contentInset: geometry.safeAreaInsets.top)
+#endif
 
                     if store.isCourseLibraryRootVolatile {
                         CourseLibraryVolatilityBanner()
@@ -107,6 +109,11 @@ struct ContentView: View {
                         }
                     }
                 }
+#if targetEnvironment(macCatalyst)
+                // Give the full-screen buttons real hit bounds above the PDF,
+                // outside the stack that determines the reading viewport.
+                .overlay(alignment: .top) { topBar(contentInset: geometry.safeAreaInsets.top) }
+#endif
                 .weiBeiFadeWhenReducingMotion(store.commandPalettePresented)
                 .allowsHitTesting(!store.courseWorkspacePresented)
                 .accessibilityHidden(store.courseWorkspacePresented)
@@ -1384,7 +1391,8 @@ private struct UnifiedTopBarView: View {
             isVisible: !store.courseWorkspacePresented,
             isFullScreen: isFullScreen
         )
-        .frame(height: 0)
+        .allowsHitTesting(false)
+        .frame(height: isFullScreen && !store.courseWorkspacePresented ? barHeight : 0)
         .overlay(alignment: .top) {
             if isFullScreen && !store.courseWorkspacePresented {
                 CatalystFullScreenToolbar(
