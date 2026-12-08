@@ -48,6 +48,16 @@ final class NoteAutosaveResponsivenessTests: XCTestCase {
         return (root, store, imported.item, url)
     }
 
+    private func pollUntil(
+        timeout: TimeInterval = 3,
+        _ condition: () async throws -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while try await !condition(), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
     private func waitForAutosave(
         _ store: WorkspaceStore,
         until completed: @escaping @MainActor () -> Bool
@@ -58,10 +68,7 @@ final class NoteAutosaveResponsivenessTests: XCTestCase {
         try store.waitForCourseFileOperation {
             var heartbeatRan = false
             Task { @MainActor in heartbeatRan = true }
-            let deadline = Date().addingTimeInterval(3)
-            while !completed(), Date() < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await self.pollUntil { completed() }
             XCTAssertTrue(heartbeatRan, "自动保存不应阻塞下一次主线程任务")
             XCTAssertTrue(completed(), "自动保存应取得收据，而不是进入同步等待超时")
             for autosave in autosaves { await autosave.value }
@@ -180,19 +187,16 @@ final class NoteAutosaveResponsivenessTests: XCTestCase {
                 lifecycleFinished = true
                 return captured
             }
-            let deadline = Date().addingTimeInterval(3)
-            while !(gate.entered && callbackReturned), Date() < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await self.pollUntil { gate.entered && callbackReturned }
             XCTAssertTrue(callbackReturned)
             XCTAssertTrue(gate.entered)
             XCTAssertFalse(lifecycleFinished, "退出等操作必须等到失败草稿的持久化完成")
             // The independent recovery checkpoint must remain available even
             // while the workspace write is deliberately blocked.
-            var recovered = try await note.store.noteRecoveryStore.load(documentID: note.item.id)
-            while recovered?.markdown != "写入失败也不能丢的正文", Date() < deadline {
-                try await Task.sleep(for: .milliseconds(10))
+            var recovered: NoteRecoveryCheckpoint?
+            try await self.pollUntil {
                 recovered = try await note.store.noteRecoveryStore.load(documentID: note.item.id)
+                return recovered?.markdown == "写入失败也不能丢的正文"
             }
             XCTAssertEqual(recovered?.markdown, "写入失败也不能丢的正文")
             gate.release()
@@ -292,10 +296,7 @@ final class NoteAutosaveResponsivenessTests: XCTestCase {
 
         try note.store.waitForCourseFileOperation {
             note.store.requestNoteSelectionTransition(to: "next-note") { applied = true }
-            let deadline = Date().addingTimeInterval(3)
-            while !applied && !note.store.canRetryPendingNoteSelection, Date() < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await self.pollUntil { applied || note.store.canRetryPendingNoteSelection }
             await note.store.waitForNoteEditorSnapshotPersistence(documentID: note.item.id)
             XCTAssertTrue(applied, "首份快照保存完成就应继续切换，无需定时重试")
             XCTAssertEqual(snapshotsDelivered, 1)
@@ -316,10 +317,7 @@ final class NoteAutosaveResponsivenessTests: XCTestCase {
 
         try note.store.waitForCourseFileOperation {
             note.store.requestNoteSelectionTransition(to: "next-note") { applied = true }
-            let deadline = Date().addingTimeInterval(3)
-            while !note.store.canRetryPendingNoteSelection, Date() < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await self.pollUntil { note.store.canRetryPendingNoteSelection }
             await note.store.waitForNoteEditorSnapshotPersistence(documentID: note.item.id)
             XCTAssertFalse(applied)
             XCTAssertTrue(note.store.canRetryPendingNoteSelection)
@@ -425,10 +423,7 @@ final class NoteAutosaveResponsivenessTests: XCTestCase {
             let failedSave = Task { @MainActor in
                 await note.store.flushPendingNotePersistenceAsync(for: note.item.id)
             }
-            let deadline = Date().addingTimeInterval(3)
-            while !gate.entered, Date() < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await self.pollUntil { gate.entered }
             XCTAssertTrue(gate.entered, "旧失败已进入草稿持久化等待，主线程仍可接收新编辑")
             guard gate.entered else { gate.release(); await failedSave.value; return }
             XCTAssertEqual(note.store.noteEditingSession.saveStatus, .failed)
@@ -490,10 +485,7 @@ final class NoteAutosaveResponsivenessTests: XCTestCase {
             let recovery = Task { @MainActor in
                 await note.store.reconcileActiveNoteEditorWithBackingFile()
             }
-            let deadline = Date().addingTimeInterval(3)
-            while !gate.entered, Date() < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await self.pollUntil { gate.entered }
             XCTAssertTrue(gate.entered, "恢复写入失败正在等待草稿收据")
             guard gate.entered else { gate.release(); await recovery.value; return }
 
@@ -540,10 +532,7 @@ final class NoteAutosaveResponsivenessTests: XCTestCase {
             let save = Task { @MainActor in
                 await note.store.flushPendingNotePersistenceAsync(for: note.item.id)
             }
-            let deadline = Date().addingTimeInterval(3)
-            while !gate.entered, Date() < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            try await self.pollUntil { gate.entered }
             XCTAssertTrue(gate.entered, "工作台写盘应已开始，允许同时接收更晚的编辑")
             guard gate.entered else { gate.release(); await save.value; return }
 
@@ -562,11 +551,10 @@ final class NoteAutosaveResponsivenessTests: XCTestCase {
             ))
             // Ensure the newer checkpoint really reached disk while the older
             // workspace receipt is blocked, then let the original save resume.
-            var newest = try await note.store.noteRecoveryStore.load(documentID: note.item.id)
-            let checkpointDeadline = Date().addingTimeInterval(3)
-            while newest?.metadata.revision != 2, Date() < checkpointDeadline {
-                try await Task.sleep(for: .milliseconds(10))
+            var newest: NoteRecoveryCheckpoint?
+            try await self.pollUntil {
                 newest = try await note.store.noteRecoveryStore.load(documentID: note.item.id)
+                return newest?.metadata.revision == 2
             }
             XCTAssertEqual(newest?.metadata.revision, 2)
             gate.release()

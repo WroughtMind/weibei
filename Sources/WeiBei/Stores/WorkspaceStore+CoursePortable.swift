@@ -121,16 +121,6 @@ extension WorkspaceStore {
         save()
     }
 
-    func lastSelfWrittenNoteDigestForSelfCheck(itemID: String) -> String? {
-        precondition(WeiBeiSafetyTestMode.isEnabled)
-        return lastSelfWrittenNoteDigestsByItemID[itemID]
-    }
-
-    func seedLastSelfWrittenNoteDigestForSelfCheck(itemID: String, digest: String?) {
-        precondition(WeiBeiSafetyTestMode.isEnabled)
-        lastSelfWrittenNoteDigestsByItemID[itemID] = digest
-    }
-
     func portableNoteDraftsForSelfCheck(courseID: UUID) throws -> [CoursePortableNoteDraft] {
         precondition(WeiBeiSafetyTestMode.isEnabled)
         return try makeCoursePortableState(courseID: courseID, revision: coursePortableStateRevisions[courseID] ?? 0, savedAt: Date()).pendingNoteDrafts
@@ -163,18 +153,6 @@ extension WorkspaceStore {
         let deadline = Date(timeIntervalSinceNow: 20)
         while !satisfied(), Date() < deadline { RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01)) }
         guard satisfied() else { throw CourseOwnedFileError.verificationFailed }
-    }
-
-    func stagePendingCourseNoteForSelfCheck(itemID: String, markdown: String) throws {
-        precondition(WeiBeiSafetyTestMode.isEnabled)
-        guard let item = importedItems.first(where: { $0.id == itemID && $0.isNotebookNote }) else { throw CourseOwnedFileError.verificationFailed }
-        scheduleNotePersistence(markdown, for: item)
-    }
-
-    func discardPendingCourseNoteForSelfCheck(itemID: String) {
-        precondition(WeiBeiSafetyTestMode.isEnabled)
-        cancelPendingNotePersistence(for: itemID)
-        pendingNotePersistenceByItemID.removeValue(forKey: itemID)
     }
 
     // MARK: - Course Note Open & Creation

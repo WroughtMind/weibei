@@ -591,9 +591,6 @@ extension WorkspaceStore {
         precondition(WeiBeiSafetyTestMode.isEnabled)
         return lastPortableAdoptionReadRanOnMainThread == false
     }
-    func migrateLegacyExternalItemForSelfCheck(itemID: String, courseID: UUID, conflictResolution: CourseFileConflictResolution = .cancel) throws -> CourseOwnedFileImportResult {
-        try runSelfCheck { try await self.moveCommonItemIntoCourse(itemID: itemID, courseID: courseID, conflictResolution: conflictResolution) }
-    }
     func moveCourseOwnedItemForSelfCheck(itemID: String, toCourseID courseID: UUID, conflictResolution: CourseFileConflictResolution = .cancel) throws -> CourseOwnedFileImportResult {
         try runSelfCheck { try await self.moveCourseOwnedItem(itemID: itemID, toCourseID: courseID, conflictResolution: conflictResolution) }
     }
@@ -1252,7 +1249,6 @@ extension WorkspaceStore {
     func revealCourseRoot(_ courseID: UUID) { if let url = courseRootURL(for: courseID) { revealInFinder(url) } }
     func revealCourseLibraryRootInFinder() { if let url = courseLibraryRootURL { revealInFinder(url) } }
     func removeCourseFromWeiBeiForSelfCheck(_ courseID: UUID) throws { try runSelfCheck { try await self.removeCourseFromWeiBei(courseID) } }
-    func deleteCourseForSelfCheck(_ courseID: UUID) throws { try runSelfCheck { try await self.deleteCourse(courseID) } }
     @discardableResult func moveCourseFolderToTrashForSelfCheck(_ courseID: UUID) throws -> URL { try runSelfCheck { try await self.moveCourseFolderToTrash(courseID) } }
     func removeSharedItemForSelfCheck(itemID: String, fromCourseID courseID: UUID) throws { try runSelfCheck { try await self.removeSharedItem(itemID: itemID, fromCourseID: courseID) } }
     func promoteCourseOwnedItemToCommonForSelfCheck(itemID: String, conflictResolution: CourseFileConflictResolution = .cancel) throws { try runSelfCheck { try await self.promoteCourseOwnedItemToCommon(itemID: itemID, conflictResolution: conflictResolution) } }

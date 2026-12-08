@@ -7,32 +7,24 @@ final class DroppedFileURLsTests: XCTestCase {
     private let source = URL(fileURLWithPath: "/tmp/拖入讲义.pdf")
 
     func testFileAddressAsStringReachesImport() {
-        assertDelivered(NSItemProvider(item: source.absoluteString as NSString,
-            typeIdentifier: UTType.fileURL.identifier))
+        assertDelivered(NSItemProvider(item: source.absoluteString as NSString, typeIdentifier: UTType.fileURL.identifier))
     }
 
     func testFileAddressAsURLReachesImport() {
-        assertDelivered(NSItemProvider(item: source as NSURL,
-            typeIdentifier: UTType.fileURL.identifier))
+        assertDelivered(NSItemProvider(item: source as NSURL, typeIdentifier: UTType.fileURL.identifier))
     }
 
     func testFileAddressAsDataReachesImport() {
-        assertDelivered(NSItemProvider(item: source.dataRepresentation as NSData,
-            typeIdentifier: UTType.fileURL.identifier))
+        assertDelivered(NSItemProvider(item: source.dataRepresentation as NSData, typeIdentifier: UTType.fileURL.identifier))
     }
 
     func testRejectedFileAddressStillCompletesWithFailure() {
-        let completed = expectation(description: "Rejected drop reports a failure")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.load([
-            NSItemProvider(item: "https://example.com/lecture.pdf" as NSString,
-                typeIdentifier: UTType.fileURL.identifier)
-        ]) { result in
+        let provider = NSItemProvider(item: "https://example.com/lecture.pdf" as NSString, typeIdentifier: UTType.fileURL.identifier)
+        loadDropped([provider]) { result in
             XCTAssertTrue(result.urls.isEmpty)
             XCTAssertTrue(result.securityScopedURLs.isEmpty)
             XCTAssertEqual(result.failures.count, 1)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 3)
+        }
     }
 
     func testProviderFailureIsReportedInsteadOfBeingSwallowed() {
@@ -41,27 +33,21 @@ final class DroppedFileURLsTests: XCTestCase {
             completion(nil, NSError(domain: "DroppedFileURLsTests", code: 1))
             return nil
         }
-        let completed = expectation(description: "Provider failure completes")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.load([provider]) { result in
+        loadDropped([provider]) { result in
             XCTAssertTrue(result.urls.isEmpty)
             XCTAssertEqual(result.failures.count, 1)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 3)
+        }
     }
 
     func testMixedDropKeepsValidFilesAndReportsRejectedItem() {
-        let completed = expectation(description: "Mixed drop is accounted for")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.load([
+        loadDropped([
             NSItemProvider(item: source.absoluteString as NSString, typeIdentifier: UTType.fileURL.identifier),
             NSItemProvider(item: "https://example.com" as NSString, typeIdentifier: UTType.fileURL.identifier)
         ]) { result in
             defer { result.securityScopedURLs.forEach { $0.stopAccessingSecurityScopedResource() } }
             XCTAssertEqual(result.urls, [self.source])
             XCTAssertEqual(result.failures.count, 1)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 3)
+        }
     }
 
     func testTextReorderingIsNotClaimedAsAFileDrop() {
@@ -72,9 +58,9 @@ final class DroppedFileURLsTests: XCTestCase {
 
     func testInternalWorkspaceDragDoesNotClaimAnExternalTextFile() {
         let provider = NSItemProvider()
-        provider.registerDataRepresentation(forTypeIdentifier: UTType.plainText.identifier,
-            visibility: .all) { completion in
-            completion(Data("讲义正文".utf8), nil); return nil
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.plainText.identifier, visibility: .all) { completion in
+            completion(Data("讲义正文".utf8), nil)
+            return nil
         }
         // This is the overlap that made generic String destinations eligible.
         XCTAssertTrue(provider.canLoadObject(ofClass: NSString.self))
@@ -86,31 +72,19 @@ final class DroppedFileURLsTests: XCTestCase {
             let provider = NSItemProvider()
             provider.register(payload)
             let received: WeiBeiWorkspaceDrag = try await withCheckedThrowingContinuation { continuation in
-                provider.loadTransferable(type: WeiBeiWorkspaceDrag.self) { result in
-                    continuation.resume(with: result)
-                }
+                provider.loadTransferable(type: WeiBeiWorkspaceDrag.self) { continuation.resume(with: $0) }
             }
             XCTAssertEqual(received, payload)
         }
     }
 
     func testTransferredFileUsesExportedBytesInsteadOfProtectedSourceAddress() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let exported = root.appendingPathComponent("传输副本.txt")
-        let bytes = Data("微信传输的原始内容".utf8)
-        try bytes.write(to: exported)
+        let root = try makeTempDir()
+        let (exported, bytes) = try writeTempFile(in: root, name: "传输副本.txt", text: "微信传输的原始内容")
         let metadata = root.appendingPathComponent("无法直接访问/原始讲义.txt")
-        let provider = NSItemProvider()
-        provider.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier,
-            fileOptions: [], visibility: .all) { completion in
-            completion(exported, false, nil)
-            return nil
-        }
-        let completed = expectation(description: "Transferred file is retained for review")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([provider], sourceURLs: [metadata]) { result in
-            defer { result.release() }
+        let provider = makeFileProvider(type: .plainText) { $0(exported, false, nil) }
+
+        loadTransferred([provider], sourceURLs: [metadata]) { result in
             XCTAssertTrue(Thread.isMainThread)
             XCTAssertTrue(result.failures.isEmpty)
             XCTAssertEqual(result.urls.first?.lastPathComponent, metadata.lastPathComponent)
@@ -121,225 +95,204 @@ final class DroppedFileURLsTests: XCTestCase {
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: metadata.path))
             XCTAssertEqual(try? Data(contentsOf: exported), bytes)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 5)
+        }
     }
 
     func testProviderTemporaryFileCanDisappearAfterCallbackWithoutLosingReviewCopy() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("临时传输.txt")
-        let bytes = Data("必须在提供器回调内保留".utf8)
-        try bytes.write(to: source)
+        let root = try makeTempDir()
+        let (source, bytes) = try writeTempFile(in: root, name: "临时传输.txt", text: "必须在提供器回调内保留")
         let provider = EphemeralFileProvider(source: source)
-        let completed = expectation(description: "Provider lifetime does not expire the review copy")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([provider], sourceURLs: [source]) { result in
+
+        loadTransferred([provider], sourceURLs: [source], autoRelease: false) { result in
             XCTAssertTrue(result.failures.isEmpty)
             XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
             XCTAssertEqual(result.urls.first.flatMap { try? Data(contentsOf: $0) }, bytes)
             let directories = result.temporaryDirectories
             result.release()
             XCTAssertTrue(directories.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 5)
+        }
     }
 
     func testTransferredProviderFailureCompletesWithoutStaging() {
-        let provider = NSItemProvider()
-        provider.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier,
-            fileOptions: [], visibility: .all) { completion in
-            completion(nil, false, NSError(domain: "DroppedFileURLsTests", code: 2))
-            return nil
-        }
-        let completed = expectation(description: "Failed file transfer is reported")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([provider], sourceURLs: [source]) { result in
+        let provider = makeFileProvider(type: .plainText) { $0(nil, false, NSError(domain: "DroppedFileURLsTests", code: 2)) }
+        loadTransferred([provider], sourceURLs: [source], autoRelease: false) { result in
             XCTAssertTrue(result.urls.isEmpty)
             XCTAssertTrue(result.temporaryDirectories.isEmpty)
             XCTAssertEqual(result.failures.count, 1)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 5)
+        }
     }
 
     func testTransferredFolderPreservesFilesAndOriginalDirectory() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let sourceFile = root.appendingPathComponent("讲义.txt")
-        let bytes = Data("文件夹中的内容".utf8)
-        try bytes.write(to: sourceFile)
-        let provider = NSItemProvider()
-        provider.registerFileRepresentation(forTypeIdentifier: UTType.folder.identifier,
-            fileOptions: .openInPlace, visibility: .all) { completion in
-            completion(root, true, nil)
-            return nil
-        }
-        let completed = expectation(description: "Folder representation survives review")
+        let root = try makeTempDir()
+        let (sourceFile, bytes) = try writeTempFile(in: root, name: "讲义.txt", text: "文件夹中的内容")
+        let provider = makeFileProvider(type: .folder, options: .openInPlace) { $0(root, true, nil) }
         let metadata = URL(fileURLWithPath: "/protected/课程文件夹", isDirectory: true)
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([provider], sourceURLs: [metadata]) { result in
-            defer { result.release() }
+
+        loadTransferred([provider], sourceURLs: [metadata]) { result in
             XCTAssertTrue(result.failures.isEmpty)
             XCTAssertEqual(result.urls.first?.lastPathComponent, metadata.lastPathComponent)
             XCTAssertEqual(result.urls.first.flatMap { try? Data(contentsOf: $0.appendingPathComponent("讲义.txt")) }, bytes)
             XCTAssertEqual(try? Data(contentsOf: sourceFile), bytes)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 5)
+        }
     }
 
     func testTransferredHTMLRetainsLocalImageBeforeLeavingProviderContext() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let page = root.appendingPathComponent("网页.html")
+        let root = try makeTempDir()
         let original = "<html><body><img src=\"asset.png\"></body></html>"
-        try original.write(to: page, atomically: true, encoding: .utf8)
+        let (page, _) = try writeTempFile(in: root, name: "网页.html", text: original)
         try Data([1, 2, 3]).write(to: root.appendingPathComponent("asset.png"))
-        let provider = NSItemProvider()
-        provider.registerFileRepresentation(forTypeIdentifier: UTType.html.identifier,
-            fileOptions: .openInPlace, visibility: .all) { completion in
-            completion(page, true, nil)
-            return nil
-        }
-        let completed = expectation(description: "HTML keeps its received local image")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([provider], sourceURLs: [page]) { result in
-            defer { result.release() }
+        let provider = makeFileProvider(type: .html, options: .openInPlace) { $0(page, true, nil) }
+
+        loadTransferred([provider], sourceURLs: [page]) { result in
             XCTAssertTrue(result.failures.isEmpty)
             let received = result.urls.first.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
             XCTAssertTrue(received?.contains("data:image/png;base64,") == true)
             XCTAssertEqual(try? String(contentsOf: page, encoding: .utf8), original)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 5)
+        }
     }
 
     func testAddressOnlyProviderReceivesAccessibleLocalFile() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("桌面讲义.txt")
-        let bytes = Data("本地文件地址来源".utf8)
-        try bytes.write(to: source)
+        let root = try makeTempDir()
+        let (source, bytes) = try writeTempFile(in: root, name: "桌面讲义.txt", text: "本地文件地址来源")
         let provider = NSItemProvider(item: source as NSURL, typeIdentifier: UTType.fileURL.identifier)
-        let completed = expectation(description: "A file address is a valid external file representation")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([provider], sourceURLs: [source]) { result in
-            defer { result.release() }
+
+        loadTransferred([provider], sourceURLs: [source]) { result in
             XCTAssertTrue(result.failures.isEmpty)
             XCTAssertEqual(result.urls.first.flatMap { try? Data(contentsOf: $0) }, bytes)
             XCTAssertEqual(try? Data(contentsOf: source), bytes)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 5)
+        }
     }
 
     func testAddressOnlyFolderPreservesTreeAndCleansReviewCopy() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let bytes = Data("文件夹资料".utf8)
-        let file = root.appendingPathComponent("讲义.txt")
-        try bytes.write(to: file)
+        let root = try makeTempDir()
+        let (file, bytes) = try writeTempFile(in: root, name: "讲义.txt", text: "文件夹资料")
         let provider = NSItemProvider(item: root.absoluteString as NSString, typeIdentifier: UTType.fileURL.identifier)
-        let completed = expectation(description: "A file-address folder retains its contents")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([provider], sourceURLs: [root]) { result in
+
+        loadTransferred([provider], sourceURLs: [root], autoRelease: false) { result in
             XCTAssertTrue(result.failures.isEmpty)
             XCTAssertEqual(result.urls.first.flatMap { try? Data(contentsOf: $0.appendingPathComponent("讲义.txt")) }, bytes)
             let directories = result.temporaryDirectories
             result.release()
             XCTAssertTrue(directories.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
             XCTAssertEqual(try? Data(contentsOf: file), bytes)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 5)
+        }
     }
 
     func testFailedExportDoesNotReadAnAddressRepresentationInstead() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appendingPathComponent("未交出的讲义.txt")
-        try Data("不能使用来源信息代替失败的传输".utf8).write(to: file)
+        let root = try makeTempDir()
+        let (file, _) = try writeTempFile(in: root, name: "未交出的讲义.txt", text: "不能使用来源信息代替失败的传输")
         let provider = NSItemProvider(item: file as NSURL, typeIdentifier: UTType.fileURL.identifier)
-        provider.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier,
-            fileOptions: [], visibility: .all) { completion in
-            completion(nil, false, CocoaError(.fileReadNoPermission)); return nil
+        provider.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier, fileOptions: [], visibility: .all) { completion in
+            completion(nil, false, CocoaError(.fileReadNoPermission))
+            return nil
         }
-        let completed = expectation(description: "Export failure remains visible")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([provider], sourceURLs: [file]) { result in
+
+        loadTransferred([provider], sourceURLs: [file], autoRelease: false) { result in
             XCTAssertTrue(result.urls.isEmpty)
             XCTAssertTrue(result.temporaryDirectories.isEmpty)
             XCTAssertEqual(result.failures.count, 1)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 5)
+        }
     }
 
     func testDelayedFileRepresentationDoesNotRequireAnExistingSourceAddress() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = try makeTempDir()
         let file = root.appendingPathComponent("松手后生成.txt")
         let bytes = Data("拖放时尚不存在的文件".utf8)
-        let provider = NSItemProvider()
-        provider.suggestedName = file.lastPathComponent
-        provider.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier,
-            fileOptions: [], visibility: .all) { completion in
+        let provider = makeFileProvider(type: .plainText, suggestedName: file.lastPathComponent) { completion in
             do { try bytes.write(to: file); completion(file, false, nil) }
             catch { completion(nil, false, error) }
-            return nil
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-        let completed = expectation(description: "Delayed export is staged before review")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([provider], sourceURLs: []) { result in
-            defer { result.release() }
+
+        loadTransferred([provider], sourceURLs: []) { result in
             XCTAssertTrue(result.failures.isEmpty)
             XCTAssertEqual(result.urls.first?.lastPathComponent, file.lastPathComponent)
             XCTAssertEqual(result.urls.first.flatMap { try? Data(contentsOf: $0) }, bytes)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 5)
+        }
     }
 
     func testMixedDelayedAndAddressFilesKeepTheirOwnNamesAndBytes() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let exported = root.appendingPathComponent("系统导出临时副本")
-        let bytes = Data("延迟导出的文本讲义".utf8)
-        try bytes.write(to: exported)
-        let address = root.appendingPathComponent("现有资料.pdf")
-        let addressBytes = Data("独立地址来源内容".utf8)
-        try addressBytes.write(to: address)
-        let delayed = NSItemProvider()
-        delayed.suggestedName = "延迟讲义.txt"
-        delayed.registerFileRepresentation(forTypeIdentifier: UTType.plainText.identifier,
-            fileOptions: [], visibility: .all) { completion in
-            completion(exported, false, nil); return nil
-        }
+        let root = try makeTempDir()
+        let (exported, bytes) = try writeTempFile(in: root, name: "系统导出临时副本", text: "延迟导出的文本讲义")
+        let (address, addressBytes) = try writeTempFile(in: root, name: "现有资料.pdf", text: "独立地址来源内容")
+        let delayed = makeFileProvider(type: .plainText, suggestedName: "延迟讲义.txt") { $0(exported, false, nil) }
         let local = NSItemProvider(item: address as NSURL, typeIdentifier: UTType.fileURL.identifier)
-        let completed = expectation(description: "Sparse source metadata does not rename another file")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles([delayed, local], sourceURLs: [address]) { result in
-            defer { result.release() }
+
+        loadTransferred([delayed, local], sourceURLs: [address]) { result in
             XCTAssertTrue(result.failures.isEmpty)
             XCTAssertEqual(result.urls.map(\.lastPathComponent), ["延迟讲义.txt", "现有资料.pdf"])
             XCTAssertEqual(result.urls.map { try? Data(contentsOf: $0) }, [bytes, addressBytes])
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func makeTempDir() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root
+    }
+
+    private func writeTempFile(in dir: URL, name: String, text: String) throws -> (URL, Data) {
+        let url = dir.appendingPathComponent(name)
+        let data = Data(text.utf8)
+        try data.write(to: url)
+        return (url, data)
+    }
+
+    private func makeFileProvider(
+        type: UTType,
+        options: NSItemProviderFileOptions = [],
+        suggestedName: String? = nil,
+        deliver: @escaping (@escaping (URL?, Bool, Error?) -> Void) -> Void
+    ) -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.suggestedName = suggestedName
+        provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: options, visibility: .all) { completion in
+            deliver(completion)
+            return nil
+        }
+        return provider
+    }
+
+    private func loadDropped(
+        _ providers: [NSItemProvider],
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        verify: @escaping (WeiBeiDroppedFileResult) -> Void
+    ) {
+        let completed = expectation(description: "Dropped files loaded")
+        XCTAssertTrue(WeiBeiDroppedFileURLs.load(providers) { result in
+            verify(result)
             completed.fulfill()
-        })
+        }, file: file, line: line)
+        wait(for: [completed], timeout: 3)
+    }
+
+    private func loadTransferred(
+        _ providers: [NSItemProvider],
+        sourceURLs: [URL],
+        autoRelease: Bool = true,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        verify: @escaping (WeiBeiDroppedFileResult) -> Void
+    ) {
+        let completed = expectation(description: "Transferred files loaded")
+        XCTAssertTrue(WeiBeiDroppedFileURLs.loadTransferredFiles(providers, sourceURLs: sourceURLs) { result in
+            defer { if autoRelease { result.release() } }
+            verify(result)
+            completed.fulfill()
+        }, file: file, line: line)
         wait(for: [completed], timeout: 5)
     }
 
-    private func assertDelivered(_ provider: NSItemProvider) {
-        let completed = expectation(description: "File address reaches import")
-        XCTAssertTrue(WeiBeiDroppedFileURLs.load([provider]) { result in
+    private func assertDelivered(_ provider: NSItemProvider, file: StaticString = #filePath, line: UInt = #line) {
+        loadDropped([provider], file: file, line: line) { result in
             defer { result.securityScopedURLs.forEach { $0.stopAccessingSecurityScopedResource() } }
-            XCTAssertEqual(result.urls, [self.source])
-            XCTAssertTrue(result.failures.isEmpty)
-            completed.fulfill()
-        })
-        wait(for: [completed], timeout: 3)
+            XCTAssertEqual(result.urls, [self.source], file: file, line: line)
+            XCTAssertTrue(result.failures.isEmpty, file: file, line: line)
+        }
     }
 }
 
@@ -353,8 +306,10 @@ private final class EphemeralFileProvider: NSItemProvider, @unchecked Sendable {
             return nil
         }
     }
-    override func loadInPlaceFileRepresentation(forTypeIdentifier typeIdentifier: String,
-        completionHandler: @escaping (URL?, Bool, Error?) -> Void) -> Progress {
+    override func loadInPlaceFileRepresentation(
+        forTypeIdentifier typeIdentifier: String,
+        completionHandler: @escaping (URL?, Bool, Error?) -> Void
+    ) -> Progress {
         completionHandler(source, false, nil)
         try? FileManager.default.removeItem(at: source)
         return Progress(totalUnitCount: 1)
