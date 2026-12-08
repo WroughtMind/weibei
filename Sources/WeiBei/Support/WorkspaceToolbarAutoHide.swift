@@ -4,193 +4,135 @@ import AppKit
 import WeiBeiCore
 #endif
 
-/// Windowed toolbar controls animate without changing the reading viewport or
-/// the native hit frames. The system owns the title bar in full screen.
+/// Windowed toolbar controls animate without changing the reading viewport or hit frames.
 @MainActor
 final class WorkspaceToolbarAutoHide {
-    private weak var toolbar: NSToolbar?
-    private weak var window: NSWindow?
-    let hoverRegion = WorkspaceToolbarHoverRegion()
-    private var presentations: [Presentation] = []
-    private weak var navigationView: NSView?
-    private var navigationTravel: CGFloat = 0
-    private var unclippedAncestors: [WeakView] = []
-    private var revealTask: Task<Void, Never>?
-    private var delayingWindowButtons = false
-    private var fadingOutUntil: TimeInterval = 0
-    private var hideTask: Task<Void, Never>?
-    private var inputMonitor: Any?
-    private var pointerInside = false
-    private var keyboardFocused = false
-    private(set) var controlsVisible = false
-    var reduceMotion: Bool {
-        didSet {
-            guard reduceMotion, !oldValue, revealTask != nil else { return }
-            let buttonsAreWaiting = delayingWindowButtons
-            cancelReveal()
-            if buttonsAreWaiting { fade(presentations.filter(\.isWindowButton), visible: true) }
-        }
-    }
-    private static let opacityAnimation = "weibei.toolbar-opacity"
-
+    private static let opacityAnimation = "weibei.toolbar-opacity", navigationAnimation = "weibei.navigation-reveal"
     private struct Presentation {
         weak var view: NSView?
         let alpha: CGFloat
-        let isWindowButton: Bool
-        let installedLayer: Bool
+        let isWindowButton, installedLayer: Bool
     }
 
-    private struct WeakView {
-        weak var view: NSView?
-    }
+    let hoverRegion = WorkspaceToolbarHoverRegion()
+    private(set) var controlsVisible = false
+    var reduceMotion: Bool { didSet { if reduceMotion, !oldValue, revealTask != nil { finishPendingWindowButtonReveal() } } }
+
+    private weak var toolbar: NSToolbar?, window: NSWindow?, navigationView: NSView?
+    private var presentations: [Presentation] = []
+    private let unclippedAncestors = NSHashTable<NSView>.weakObjects()
+    private var revealTask, hideTask: Task<Void, Never>?
+    private var inputMonitor: Any?
+    private var navigationTravel: CGFloat = 0, fadingOutUntil: TimeInterval = 0
+    private var delayingWindowButtons = false, pointerInside = false, keyboardFocused = false
 
     init(toolbar: NSToolbar, reduceMotion: Bool = false) {
-        self.toolbar = toolbar
-        self.reduceMotion = reduceMotion
-        hoverRegion.onHoverChange = { [weak self] inside in self?.setPointerInside(inside) }
+        (self.toolbar, self.reduceMotion) = (toolbar, reduceMotion)
+        hoverRegion.onHoverChange = { [weak self] in self?.setPointerInside($0) }
     }
 
     func refresh(in window: NSWindow) {
-        guard let toolbar, toolbar.isVisible, !window.styleMask.contains(.fullScreen) else {
-            detach()
-            return
-        }
-        let items = toolbar.items.compactMap(\.view).filter { $0.window != nil }
-        guard let host = items.first?.window,
-              let root = host.contentView?.superview else {
+        let items = toolbar?.items.compactMap(\.view).filter { $0.window != nil } ?? []
+        guard let toolbar, toolbar.isVisible, !window.styleMask.contains(.fullScreen),
+              let host = items.first?.window, let root = host.contentView?.superview else {
             detach()
             return
         }
         self.window = window
         let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
-            .compactMap { window.standardWindowButton($0) }
-            .filter { $0.window === host }
-        let attached = items.filter { $0.window === host } + buttons
+            .compactMap(window.standardWindowButton).filter { $0.window === host }
+        let hostItems = items.filter { $0.window === host }, attached = hostItems + buttons
         guard !attached.isEmpty else { return }
-        let itemBounds = attached.reduce(NSRect.null) { $0.union($1.convert($1.bounds, to: root)) }
-        let nativeHeight = host === window ? max(0, window.frame.height - window.contentLayoutRect.maxY) : 0
-        let controlsHeight = root.isFlipped ? itemBounds.maxY - root.bounds.minY : root.bounds.maxY - itemBounds.minY
-        let height = min(root.bounds.height, max(nativeHeight, controlsHeight))
-        let region = NSRect(x: root.bounds.minX,
-                            y: root.isFlipped ? root.bounds.minY : root.bounds.maxY - height,
-                            width: root.bounds.width, height: height)
 
-        // Keep AppKit's overflow with the toolbar groups and the traffic lights
-        // separate, even when all of them share a title-bar ancestor.
-        let roots = items.filter { $0.window === host }.map { view -> NSView in
+        let bounds = attached.reduce(NSRect.null) { $0.union($1.convert($1.bounds, to: root)) }
+        let nativeH = host === window ? max(0, window.frame.height - window.contentLayoutRect.maxY) : 0
+        let height = min(root.bounds.height, max(nativeH, root.isFlipped ? bounds.maxY - root.bounds.minY : root.bounds.maxY - bounds.minY))
+        let region = NSRect(x: root.bounds.minX, y: root.isFlipped ? root.bounds.minY : root.bounds.maxY - height, width: root.bounds.width, height: height)
+
+        let roots = hostItems.map { view -> NSView in
             var candidate = view
-            while let parent = candidate.superview, parent !== root,
-                  parent !== host.contentView,
+            while let parent = candidate.superview, parent !== root, parent !== host.contentView,
                   region.insetBy(dx: -1, dy: -1).contains(parent.convert(parent.bounds, to: root)),
-                  !buttons.contains(where: { $0.isDescendant(of: parent) }) {
-                candidate = parent
-            }
+                  !buttons.contains(where: { $0.isDescendant(of: parent) }) { candidate = parent }
             return candidate
         }
-        var controls: [NSView] = []
-        for view in roots where !controls.contains(where: { $0 === view }) {
-            if !roots.contains(where: { $0 !== view && view.isDescendant(of: $0) }) { controls.append(view) }
+        let controls = roots.reduce(into: [NSView]()) { acc, v in
+            if !acc.contains(where: { $0 === v }), !roots.contains(where: { $0 !== v && v.isDescendant(of: $0) }) { acc.append(v) }
         }
         replaceControls(controls + buttons, windowButtons: buttons)
-        let navigation = toolbar.items.first { $0.itemIdentifier.rawValue == "weibei.navigation" }?.view
-        let nextNavigation = navigation?.window === host ? navigation : nil
-        if navigationView !== nextNavigation {
-            let wasDelaying = delayingWindowButtons
-            cancelReveal()
-            navigationView = nextNavigation
-            if wasDelaying {
-                fade(presentations.filter(\.isWindowButton), visible: true)
-            }
-        }
-        if let navigation = nextNavigation, let firstButton = buttons.first {
-            navigationTravel = max(0, navigation.convert(navigation.bounds, to: root).minX
-                - firstButton.convert(firstButton.bounds, to: root).minX)
-        } else { navigationTravel = 0 }
+
+        let nextNav = toolbar.items.first { $0.itemIdentifier.rawValue == "weibei.navigation" }?.view.flatMap { $0.window === host ? $0 : nil }
+        if navigationView !== nextNav { finishPendingWindowButtonReveal { self.navigationView = nextNav } }
+        navigationTravel = nextNav.flatMap { n in buttons.first.map { max(0, n.convert(n.bounds, to: root).minX - $0.convert($0.bounds, to: root).minX) } } ?? 0
         if hoverRegion.superview !== root {
             hoverRegion.removeFromSuperview()
             root.addSubview(hoverRegion, positioned: .above, relativeTo: nil)
         }
         if hoverRegion.frame != region { hoverRegion.frame = region }
         if inputMonitor == nil {
-            inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown]) { [weak self] event in
-                guard let self, let eventWindow = event.window,
-                      eventWindow === self.window || eventWindow === self.hoverRegion.window else { return event }
-                if event.type != .keyDown {
-                    if let host = self.hoverRegion.window {
-                        let screenPoint = eventWindow.convertPoint(toScreen: event.locationInWindow)
-                        let point = self.hoverRegion.convert(host.convertPoint(fromScreen: screenPoint), from: nil)
-                        let inside = self.hoverRegion.bounds.contains(point)
-                        self.setPointerInside(inside)
-                        if inside && self.delayingWindowButtons
-                            && (event.type == .leftMouseDown || event.type == .rightMouseDown) {
-                            // A click where the sliding capsule just was must
-                            // not activate a window button that has yet to appear.
-                            if self.presentations.contains(where: {
-                                guard $0.isWindowButton, let view = $0.view else { return false }
-                                return view.bounds.contains(view.convert(host.convertPoint(fromScreen: screenPoint), from: nil))
-                            }) { return nil }
-                        }
-                    }
-                    return event
-                }
-                // AppKit moves keyboard focus after dispatching the key. Only
-                // toolbar focus reveals it; typing in a document does not.
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.keyboardFocused = self.hasToolbarFocus
-                    if self.keyboardFocused { self.setVisible(true, animated: false) }
-                    else if !self.pointerInside { self.scheduleHide() }
-                }
-                return event
-            }
+            inputMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown]) { [weak self] in self?.handleLocalEvent($0) ?? $0 }
         }
     }
 
-    private var hasToolbarFocus: Bool {
-        guard let responder = hoverRegion.window?.firstResponder as? NSView else { return false }
-        return presentations.contains { item in
-            item.view.map { responder === $0 || responder.isDescendant(of: $0) } ?? false
-        }
-    }
-
-    /// Shared by tracking and the native input checks; this does not synthesize
-    /// a pointer event or change window focus.
     func setPointerInside(_ inside: Bool) {
         guard inside != pointerInside || keyboardFocused else { return }
-        pointerInside = inside
-        keyboardFocused = false
         hideTask?.cancel()
-        hideTask = nil
-        if inside { setVisible(true) }
-        else { scheduleHide() }
+        (pointerInside, keyboardFocused, hideTask) = (inside, false, nil)
+        if inside { setVisible(true) } else { scheduleHide() }
+    }
+
+    func detach() {
+        cancelReveal()
+        hideTask?.cancel()
+        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
+        hoverRegion.removeFromSuperview()
+        presentations.forEach(restore)
+        presentations.removeAll()
+        (navigationView, fadingOutUntil, hideTask, inputMonitor, pointerInside, keyboardFocused, controlsVisible, window) = (nil, 0, nil, nil, false, false, false, nil)
+    }
+
+    private var fadeDuration: TimeInterval { reduceMotion ? WeiBeiMotionTokens.durationSmExit : WeiBeiMotionTokens.durationControl }
+    private var hasToolbarFocus: Bool {
+        guard let responder = hoverRegion.window?.firstResponder as? NSView else { return false }
+        return presentations.contains { $0.view.map { responder === $0 || responder.isDescendant(of: $0) } ?? false }
+    }
+
+    private func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+        guard let eventWindow = event.window, eventWindow === window || eventWindow === hoverRegion.window else { return event }
+        if event.type != .keyDown {
+            guard let host = hoverRegion.window else { return event }
+            let hostPoint = host.convertPoint(fromScreen: eventWindow.convertPoint(toScreen: event.locationInWindow))
+            let inside = hoverRegion.bounds.contains(hoverRegion.convert(hostPoint, from: nil))
+            setPointerInside(inside)
+            if inside, delayingWindowButtons, event.type == .leftMouseDown || event.type == .rightMouseDown,
+               presentations.contains(where: { $0.isWindowButton && ($0.view.map { $0.bounds.contains($0.convert(hostPoint, from: nil)) } ?? false) }) { return nil }
+            return event
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            keyboardFocused = hasToolbarFocus
+            if keyboardFocused { setVisible(true, animated: false) } else if !pointerInside { scheduleHide() }
+        }
+        return event
     }
 
     private func scheduleHide() {
         hideTask?.cancel()
         hideTask = Task { [weak self] in
-            // Let the pointer cross the small gap to a toolbar popover without
-            // flicker. No window or content geometry changes during this grace.
             try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled, let self, !self.pointerInside else { return }
-            if self.keyboardFocused && self.hasToolbarFocus { return }
-            self.setVisible(false)
+            guard !Task.isCancelled, let self, !pointerInside else { return }
+            if !(keyboardFocused && hasToolbarFocus) { setVisible(false) }
         }
     }
 
     private func replaceControls(_ controls: [NSView], windowButtons: [NSView]) {
-        for item in presentations where !controls.contains(where: { $0 === item.view }) {
-            restore(item)
-        }
+        presentations.filter { item in !controls.contains { $0 === item.view } }.forEach(restore)
         presentations = controls.map { view in
             if let existing = presentations.first(where: { $0.view === view }) { return existing }
-            let isWindowButton = windowButtons.contains { $0 === view }
-            // AppKit can create a traffic light's first layer when alpha is
-            // set to 1. Install it beforehand so the first reveal can animate.
-            let installedLayer = view.layer == nil && !view.wantsLayer
-            let item = Presentation(view: view, alpha: view.alphaValue,
-                                    isWindowButton: isWindowButton, installedLayer: installedLayer)
+            let isButton = windowButtons.contains { $0 === view }, installedLayer = view.layer == nil && !view.wantsLayer
+            let item = Presentation(view: view, alpha: view.alphaValue, isWindowButton: isButton, installedLayer: installedLayer)
             if installedLayer { view.wantsLayer = true }
-            applyOpacity(controlsVisible && !(isWindowButton && delayingWindowButtons) ? item.alpha : 0, to: item)
+            applyOpacity(controlsVisible && !(isButton && delayingWindowButtons) ? item.alpha : 0, to: item)
             return item
         }
     }
@@ -206,163 +148,105 @@ final class WorkspaceToolbarAutoHide {
             }
             return
         }
-
         if !visible {
             fadingOutUntil = CACurrentMediaTime() + fadeDuration
             fade(presentations, visible: false)
             return
         }
-
-        // Reversing a fade-out keeps the capsule at its existing position.
         guard !reduceMotion, CACurrentMediaTime() >= fadingOutUntil, beginNavigationSlide() else {
             fade(presentations, visible: true)
             return
         }
         delayingWindowButtons = true
         fade(presentations.filter { !$0.isWindowButton }, visible: true)
-        // Start the lights near the end of the navigation's deceleration.
-        // The stagger and fade fit within one small entrance.
         let delay = WeiBeiMotionTokens.durationSm - fadeDuration
         revealTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
-            self.delayingWindowButtons = false
-            self.fade(self.presentations.filter(\.isWindowButton), visible: true)
+            delayingWindowButtons = false
+            fade(presentations.filter(\.isWindowButton), visible: true)
             try? await Task.sleep(for: .seconds(WeiBeiMotionTokens.durationSmExit - delay))
-            guard !Task.isCancelled else { return }
-            self.cancelReveal()
+            if !Task.isCancelled { cancelReveal() }
         }
     }
 
-    private var fadeDuration: TimeInterval {
-        reduceMotion ? WeiBeiMotionTokens.durationSmExit : WeiBeiMotionTokens.durationControl
+    private func finishPendingWindowButtonReveal(_ update: (() -> Void)? = nil) {
+        let wasDelaying = delayingWindowButtons
+        cancelReveal()
+        update?()
+        if wasDelaying { fade(presentations.filter(\.isWindowButton), visible: true) }
     }
-
-    private func fade(_ items: [Presentation], visible: Bool) {
-        let curve = visible || reduceMotion ? WeiBeiMotionTokens.easeOut : WeiBeiMotionTokens.easeIn
-        let timing = CAMediaTimingFunction(
-            controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2)
-        )
-        let duration = fadeDuration
+    private static func withoutActions(_ body: () -> Void) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for item in items {
-            guard let view = item.view else { continue }
-            let target = visible ? item.alpha : 0
-            let current = view.layer?.presentation()?.opacity
-                ?? (item.isWindowButton ? view.layer?.opacity : nil) ?? Float(view.alphaValue)
-            applyOpacity(target, to: item)
-            guard let layer = view.layer else { continue }
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = current
-            fade.toValue = Float(target)
-            fade.duration = duration
-            fade.timingFunction = timing
-            layer.add(fade, forKey: Self.opacityAnimation)
-        }
+        body()
         CATransaction.commit()
     }
-
-    private func applyOpacity(_ alpha: CGFloat, to item: Presentation) {
-        guard let view = item.view else { return }
-        if item.isWindowButton {
-            // AppKit uses the standard buttons' view alpha to reserve its
-            // leading space. Keep the slots in layout throughout the fade.
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            view.layer?.opacity = Float(alpha)
-            CATransaction.commit()
-        } else {
-            view.alphaValue = alpha
+    private static func makeAnimation(keyPath: String, from: Any, to: Any, duration: TimeInterval, curve: WeiBeiMotionTokens.Cubic, additive: Bool = false) -> CABasicAnimation {
+        let anim = CABasicAnimation(keyPath: keyPath)
+        (anim.fromValue, anim.toValue, anim.duration, anim.isAdditive) = (from, to, duration, additive)
+        anim.timingFunction = CAMediaTimingFunction(controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2))
+        return anim
+    }
+    private func fade(_ items: [Presentation], visible: Bool) {
+        let curve = visible || reduceMotion ? WeiBeiMotionTokens.easeOut : WeiBeiMotionTokens.easeIn, duration = fadeDuration
+        Self.withoutActions {
+            for item in items {
+                guard let view = item.view else { continue }
+                let target = visible ? item.alpha : 0
+                let current = view.layer?.presentation()?.opacity ?? (item.isWindowButton ? view.layer?.opacity : nil) ?? Float(view.alphaValue)
+                applyOpacity(target, to: item)
+                view.layer?.add(Self.makeAnimation(keyPath: "opacity", from: current, to: Float(target), duration: duration, curve: curve), forKey: Self.opacityAnimation)
+            }
         }
     }
-
+    private func applyOpacity(_ alpha: CGFloat, to item: Presentation) {
+        guard let view = item.view else { return }
+        if item.isWindowButton { Self.withoutActions { view.layer?.opacity = Float(alpha) } } else { view.alphaValue = alpha }
+    }
     private func restore(_ item: Presentation) {
         guard let view = item.view else { return }
         view.layer?.removeAnimation(forKey: Self.opacityAnimation)
         applyOpacity(item.alpha, to: item)
         if item.installedLayer { view.wantsLayer = false }
     }
-
     private func beginNavigationSlide() -> Bool {
-        guard let navigationView, navigationTravel > 0, let root = hoverRegion.superview,
-              let host = navigationView.window else { return false }
+        guard let navigationView, navigationTravel > 0, let root = hoverRegion.superview, let host = navigationView.window else { return false }
         if navigationView.layer == nil { navigationView.wantsLayer = true }
         guard let layer = navigationView.layer else { return false }
-
-        // The capsule crosses the native leading gap during the animation. Only
-        // loosen clipping in the toolbar; the model frame stays at its hit target.
         var ancestor = navigationView.superview
         while let view = ancestor, view !== root, view !== host.contentView,
               hoverRegion.frame.insetBy(dx: -1, dy: -1).contains(view.convert(view.bounds, to: root)) {
             if view.clipsToBounds {
                 view.clipsToBounds = false
-                unclippedAncestors.append(WeakView(view: view))
+                unclippedAncestors.add(view)
             }
             ancestor = view.superview
         }
-        let slide = CABasicAnimation(keyPath: "transform.translation.x")
-        slide.fromValue = -navigationTravel
-        slide.toValue = 0
-        slide.isAdditive = true
-        slide.duration = WeiBeiMotionTokens.durationSmExit
-        let curve = WeiBeiMotionTokens.easeOutStrong
-        slide.timingFunction = CAMediaTimingFunction(
-            controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2)
-        )
-        layer.add(slide, forKey: "weibei.navigation-reveal")
+        layer.add(Self.makeAnimation(keyPath: "transform.translation.x", from: -navigationTravel, to: 0,
+                                     duration: WeiBeiMotionTokens.durationSmExit, curve: WeiBeiMotionTokens.easeOutStrong, additive: true),
+                  forKey: Self.navigationAnimation)
         return true
     }
-
     private func cancelReveal() {
         revealTask?.cancel()
-        revealTask = nil
-        delayingWindowButtons = false
-        navigationView?.layer?.removeAnimation(forKey: "weibei.navigation-reveal")
-        for entry in unclippedAncestors { entry.view?.clipsToBounds = true }
-        unclippedAncestors.removeAll()
-    }
-
-    func detach() {
-        cancelReveal()
-        navigationView = nil
-        fadingOutUntil = 0
-        hideTask?.cancel(); hideTask = nil
-        if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
-        inputMonitor = nil
-        hoverRegion.removeFromSuperview()
-        for item in presentations { restore(item) }
-        presentations.removeAll()
-        pointerInside = false
-        keyboardFocused = false
-        controlsVisible = false
-        window = nil
+        (revealTask, delayingWindowButtons) = (nil, false)
+        navigationView?.layer?.removeAnimation(forKey: Self.navigationAnimation)
+        unclippedAncestors.allObjects.forEach { $0.clipsToBounds = true }
+        unclippedAncestors.removeAllObjects()
     }
 }
 
 @MainActor
 final class WorkspaceToolbarHoverRegion: NSView {
     var onHoverChange: ((Bool) -> Void)?
-    private var area: NSTrackingArea?
-
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let area = NSTrackingArea(rect: .zero,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-            owner: self)
-        self.area = area
-        addTrackingArea(area)
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
     }
-
-    override func mouseEntered(with event: NSEvent) {
-        guard NSEvent.pressedMouseButtons == 0 else { return }
-        onHoverChange?(true)
-    }
-    override func mouseMoved(with event: NSEvent) {
-        guard NSEvent.pressedMouseButtons == 0 else { return }
-        onHoverChange?(true)
-    }
+    override func mouseEntered(with event: NSEvent) { if NSEvent.pressedMouseButtons == 0 { onHoverChange?(true) } }
+    override func mouseMoved(with event: NSEvent) { if NSEvent.pressedMouseButtons == 0 { onHoverChange?(true) } }
     override func mouseExited(with event: NSEvent) { onHoverChange?(false) }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

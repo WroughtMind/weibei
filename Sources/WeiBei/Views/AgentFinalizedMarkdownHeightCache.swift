@@ -1,7 +1,5 @@
 import Foundation
 
-/// Session-scoped first-frame height seeds for finalized agent Markdown rows.
-/// The bucket never proves measurement success at the current exact width.
 enum AgentFinalizedMarkdownHeightCache {
     static let capacity = 256
     private static let lock = NSLock()
@@ -9,32 +7,30 @@ enum AgentFinalizedMarkdownHeightCache {
     private static var recentlyUsed: [String] = []
 
     static func height(for key: String) -> CGFloat? {
-        lock.lock(); defer { lock.unlock() }
-        guard let height = values[key] else { return nil }
-        touchLocked(key)
-        return height
+        withLock {
+            guard let height = values[key] else { return nil }
+            touchLocked(key)
+            return height
+        }
     }
 
     static func store(_ height: CGFloat, for key: String) {
-        // Called only after the real message row is measured. Store the
-        // raw measured value, including legitimate <=44pt short block content;
-        // the synthetic 44pt SwiftUI loading frame never reaches this method.
         guard height.isFinite, height > 0 else { return }
-        lock.lock(); defer { lock.unlock() }
-        if let existing = values[key], abs(existing - height) < 2 {
+        withLock {
+            if let existing = values[key], abs(existing - height) < 2 {
+                touchLocked(key)
+                return
+            }
+            values[key] = height
             touchLocked(key)
-            return
+            while recentlyUsed.count > capacity {
+                values.removeValue(forKey: recentlyUsed.removeFirst())
+            }
         }
-        values[key] = height
-        touchLocked(key)
-        evictLocked()
     }
 
     static func cacheKey(messageID: UUID?, text: String, widthBucket: Int, wideTypography: Bool, textScale: CGFloat = 1) -> String {
-        let id = messageID?.uuidString ?? "anon"
-        let content = text.hashValue
-        let tier = wideTypography ? "wide" : "compact"
-        return "\(id):\(content):w\(widthBucket):\(tier):s\(textScale)"
+        "\(messageID?.uuidString ?? "anon"):\(text.hashValue):w\(widthBucket):\(wideTypography ? "wide" : "compact"):s\(textScale)"
     }
 
     static func widthBucket(_ width: CGFloat) -> Int {
@@ -42,14 +38,14 @@ enum AgentFinalizedMarkdownHeightCache {
     }
 
     static func resetForTesting() {
-        lock.lock(); defer { lock.unlock() }
-        values.removeAll()
-        recentlyUsed.removeAll()
+        withLock {
+            values.removeAll()
+            recentlyUsed.removeAll()
+        }
     }
 
     static var storedKeyCountForTesting: Int {
-        lock.lock(); defer { lock.unlock() }
-        return values.count
+        withLock { values.count }
     }
 
     private static func touchLocked(_ key: String) {
@@ -57,10 +53,9 @@ enum AgentFinalizedMarkdownHeightCache {
         recentlyUsed.append(key)
     }
 
-    private static func evictLocked() {
-        while recentlyUsed.count > capacity {
-            let stale = recentlyUsed.removeFirst()
-            values.removeValue(forKey: stale)
-        }
+    private static func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }

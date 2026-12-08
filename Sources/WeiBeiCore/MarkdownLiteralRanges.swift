@@ -3,49 +3,62 @@ import Markdown
 
 /// Source ranges whose spelling must survive display-only prose cleanup.
 public enum AgentCitationMarkup {
-    private static let pattern = #"\[(材料|笔记|选区|学习记录|学习记忆|会话|问答)[：:]\s*([^\]\n]{1,300})\]"#
-    private static let regex = try? NSRegularExpression(pattern: pattern)
+    private static let regex = try? NSRegularExpression(
+        pattern: #"\[(材料|笔记|选区|学习记录|学习记忆|会话|问答)[：:]\s*([^\]\n]{1,300})\]"#
+    )
 
     public static func displayText(from text: String) -> String {
         guard let regex, text.contains("[") else { return text }
         let literals = MarkdownLiteralRanges.ranges(in: text)
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        let matches = regex.matches(in: text, range: range).filter { match in
-            !literals.contains(where: { NSIntersectionRange($0, match.range).length > 0 })
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)).filter { match in
+            !literals.contains { NSIntersectionRange($0, match.range).length > 0 }
         }
         var cleaned = text
         for match in matches.reversed() {
             if let span = Range(match.range, in: cleaned) { cleaned.removeSubrange(span) }
         }
-        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? text : cleaned
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : cleaned
     }
 }
 
 public enum MarkdownLiteralRanges {
     public static func ranges(in source: String) -> [NSRange] {
-        guard !source.isEmpty else { return [] }
-        let original = source as NSString
-        let breaks = try! NSRegularExpression(pattern: "\r\n|\r|\n")
-        var lineOffsets = [0]
-        for match in breaks.matches(in: source, range: NSRange(location: 0, length: original.length)) {
-            lineOffsets.append(NSMaxRange(match.range))
+        nodeRanges(in: source) {
+            $0 is CodeBlock || $0 is InlineCode || $0 is HTMLBlock || $0 is InlineHTML || $0 is Link || $0 is Image
         }
-        lineOffsets.append(original.length)
-        func offset(_ location: SourceLocation) -> Int {
-            let line = min(max(0, location.line - 1), lineOffsets.count - 2)
+    }
+
+    static func nodeRanges(in source: String, matching predicate: (any Markup) -> Bool) -> [NSRange] {
+        guard !source.isEmpty else { return [] }
+        let utf16 = Array(source.utf16)
+        var lineOffsets = [0]
+        var i = 0
+        while i < utf16.count {
+            if utf16[i] == 0x0A {
+                i += 1
+                lineOffsets.append(i)
+            } else if utf16[i] == 0x0D {
+                i += (i + 1 < utf16.count && utf16[i + 1] == 0x0A) ? 2 : 1
+                lineOffsets.append(i)
+            } else {
+                i += 1
+            }
+        }
+        lineOffsets.append(utf16.count)
+        let original = source as NSString
+        func offset(_ loc: SourceLocation) -> Int {
+            let line = min(max(0, loc.line - 1), lineOffsets.count - 2)
             let start = lineOffsets[line]
             let text = original.substring(with: NSRange(location: start, length: lineOffsets[line + 1] - start))
-            return start + String(decoding: text.utf8.prefix(max(0, location.column - 1)), as: UTF8.self).utf16.count
+            return start + String(decoding: text.utf8.prefix(max(0, loc.column - 1)), as: UTF8.self).utf16.count
         }
         var ranges: [NSRange] = []
         func visit(_ node: any Markup) {
-            if node is CodeBlock || node is InlineCode || node is HTMLBlock || node is InlineHTML || node is Link || node is Image,
-               let range = node.range {
+            if predicate(node), let range = node.range {
                 let start = offset(range.lowerBound)
                 ranges.append(NSRange(location: start, length: offset(range.upperBound) - start))
             } else {
-                for child in node.children { visit(child) }
+                node.children.forEach(visit)
             }
         }
         visit(Document(parsing: source))

@@ -4,232 +4,105 @@ import WeiBeiCore
 #if DEBUG
 enum StudySessionMessageExternalizationTesting {
     static var corruptSessionIDAfterMigrationWrite: UUID?
-
-    static func reset() {
-        corruptSessionIDAfterMigrationWrite = nil
-    }
+    static func reset() { corruptSessionIDAfterMigrationWrite = nil }
 }
 #endif
 
-struct StudySessionMessageWrite: Sendable {
-    var sessionID: UUID
-    var data: Data
-    var url: URL
-}
+struct StudySessionMessageWrite: Sendable { var sessionID: UUID, data: Data, url: URL }
 
 @MainActor
 final class StudySessionMessagePersistence {
-    private let storageURL: URL
-    private let workspaceDirectory: URL
-    private var loadedIDs = Set<UUID>()
-    private var lastWrittenData: [UUID: Data] = [:]
+    private let storageURL, workspaceDirectory, backupURL: URL
+    private let fm = FileManager.default, encoder = StudySessionMessageFile.encoder(), decoder = StudySessionMessageFile.decoder()
+    private var loadedIDs = Set<UUID>(), lastWrittenData: [UUID: Data] = [:]
     private(set) var needsWorkspacePersist = false
 
     init(storageURL: URL) {
         self.storageURL = storageURL
         workspaceDirectory = storageURL.deletingLastPathComponent().standardizedFileURL
+        backupURL = StudySessionMessageFile.backupURL(in: workspaceDirectory)
     }
 
+    private func fileURL(_ id: UUID) -> URL { StudySessionMessageFile.fileURL(sessionID: id, in: workspaceDirectory) }
+    private func encode(sessionID: UUID, messages: [AgentMessage]) throws -> Data { try encoder.encode(PersistedStudySessionMessages(sessionID: sessionID, messages: messages)) }
+    private func decode<T: Decodable>(_ type: T.Type, at url: URL) -> T? { (try? Data(contentsOf: url)).flatMap { try? decoder.decode(type, from: $0) } }
+    func markLoaded(_ id: UUID) { loadedIDs.insert(id) }
     func resetLoadedSessions() {
-        loadedIDs = []
-        lastWrittenData = [:]
+        loadedIDs.removeAll()
+        lastWrittenData.removeAll()
     }
-
-    func markLoaded(_ id: UUID) {
-        loadedIDs.insert(id)
-    }
-
     func forget(_ id: UUID) {
         loadedIDs.remove(id)
         lastWrittenData.removeValue(forKey: id)
     }
-
     func messagesIfNeeded(for sessionID: UUID) -> [AgentMessage]? {
         guard !loadedIDs.contains(sessionID) else { return nil }
-        let url = StudySessionMessageFile.fileURL(
-            sessionID: sessionID,
-            in: workspaceDirectory
-        )
-        if let data = try? Data(contentsOf: url),
-           let payload = try? StudySessionMessageFile.decoder()
-            .decode(PersistedStudySessionMessages.self, from: data),
-           payload.sessionID == sessionID {
-            return payload.messages
-        }
-        return messagesFromPreExternalizationBackup(sessionID: sessionID) ?? []
+        if let payload = decode(PersistedStudySessionMessages.self, at: fileURL(sessionID)), payload.sessionID == sessionID { return payload.messages }
+        return decode(PersistedWorkspace.self, at: backupURL)?.studySessions?.first { $0.id == sessionID }?.messages ?? []
     }
-
-    /// Record the messages after the workspace has restored interrupted replies.
     func didLoad(_ session: StudySession) {
         loadedIDs.insert(session.id)
-        if let data = try? encodeSessionMessages(
-            sessionID: session.id,
-            messages: session.messages
-        ) {
-            lastWrittenData[session.id] = data
-        }
+        if let data = try? encode(sessionID: session.id, messages: session.messages) { lastWrittenData[session.id] = data }
     }
-
     func annotatingMessageCount(_ session: StudySession) -> StudySession {
         guard loadedIDs.contains(session.id) else { return session }
         var next = session
         next.messageCount = session.messages.count
         return next
     }
-
-    /// Called only after the workspace transaction succeeds for the current generation.
-    func noteSuccessfulPersist(
-        writes: [StudySessionMessageWrite],
-        deletions: [URL]
-    ) {
+    func noteSuccessfulPersist(writes: [StudySessionMessageWrite], deletions: [URL]) {
         for write in writes {
             lastWrittenData[write.sessionID] = write.data
             loadedIDs.insert(write.sessionID)
         }
-        for url in deletions {
-            let name = url.deletingPathExtension().lastPathComponent
-            if let id = UUID(uuidString: name) {
-                forget(id)
-            }
-        }
+        deletions.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) }.forEach(forget)
         needsWorkspacePersist = false
     }
-
-    func writes(
-        for sessions: [StudySession]
-    ) throws -> (writes: [StudySessionMessageWrite], deletions: [URL]) {
+    func writes(for sessions: [StudySession]) throws -> (writes: [StudySessionMessageWrite], deletions: [URL]) {
         let persistedIDs = Set(sessions.map(\.id))
-        var writes: [StudySessionMessageWrite] = []
-        for session in sessions {
-            guard loadedIDs.contains(session.id)
-                || !session.messages.isEmpty else {
-                continue
-            }
-            let data = try encodeSessionMessages(
-                sessionID: session.id,
-                messages: session.messages
-            )
-            if lastWrittenData[session.id] == data {
-                continue
-            }
-            writes.append(
-                StudySessionMessageWrite(
-                    sessionID: session.id,
-                    data: data,
-                    url: StudySessionMessageFile.fileURL(
-                        sessionID: session.id,
-                        in: workspaceDirectory
-                    )
-                )
-            )
+        let writes: [StudySessionMessageWrite] = try sessions.compactMap { session in
+            guard loadedIDs.contains(session.id) || !session.messages.isEmpty else { return nil }
+            let data = try encode(sessionID: session.id, messages: session.messages)
+            return lastWrittenData[session.id] == data ? nil : StudySessionMessageWrite(sessionID: session.id, data: data, url: fileURL(session.id))
         }
-        let deletions = sessionMessageFilesOnDisk().filter { url in
-            let name = url.deletingPathExtension().lastPathComponent
-            guard let id = UUID(uuidString: name) else { return false }
-            return !persistedIDs.contains(id)
-        }
+        let files = (try? fm.contentsOfDirectory(at: StudySessionMessageFile.directory(in: workspaceDirectory), includingPropertiesForKeys: nil)) ?? []
+        let deletions = files.filter { $0.pathExtension.lowercased() == "json" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent).map { !persistedIDs.contains($0) } == true }
         return (writes, deletions)
     }
-
-    /// Returns false when the written messages fail the existing migration validation.
     func migrateEmbeddedMessages(_ sessions: [StudySession]) throws -> Bool {
         loadedIDs.formUnion(sessions.map(\.id))
         needsWorkspacePersist = false
-        let backupURL = StudySessionMessageFile.backupURL(in: workspaceDirectory)
-        let fileManager = FileManager.default
-        if !fileManager.fileExists(atPath: backupURL.path),
-           fileManager.fileExists(atPath: storageURL.path) {
-            try fileManager.copyItem(at: storageURL, to: backupURL)
-        }
-        try fileManager.createDirectory(
-            at: StudySessionMessageFile.directory(in: workspaceDirectory),
-            withIntermediateDirectories: true
-        )
+        if !fm.fileExists(atPath: backupURL.path), fm.fileExists(atPath: storageURL.path) { try fm.copyItem(at: storageURL, to: backupURL) }
+        try fm.createDirectory(at: StudySessionMessageFile.directory(in: workspaceDirectory), withIntermediateDirectories: true)
         var written: [UUID: PersistedStudySessionMessages] = [:]
         do {
             for session in sessions {
-                let payload = PersistedStudySessionMessages(
-                    sessionID: session.id,
-                    messages: session.messages
-                )
-                let data = try StudySessionMessageFile.encoder().encode(payload)
-                let url = StudySessionMessageFile.fileURL(
-                    sessionID: session.id,
-                    in: workspaceDirectory
-                )
+                let data = try encode(sessionID: session.id, messages: session.messages), url = fileURL(session.id)
                 try data.write(to: url, options: [.atomic])
 #if DEBUG
-                if StudySessionMessageExternalizationTesting
-                    .corruptSessionIDAfterMigrationWrite == session.id {
-                    try Data("not-a-session".utf8).write(to: url, options: [.atomic])
-                }
+                if StudySessionMessageExternalizationTesting.corruptSessionIDAfterMigrationWrite == session.id { try Data("not-a-session".utf8).write(to: url, options: [.atomic]) }
 #endif
-                let verified = try Data(contentsOf: url)
-                let decoded = try StudySessionMessageFile.decoder()
-                    .decode(PersistedStudySessionMessages.self, from: verified)
-                written[session.id] = decoded
-                lastWrittenData[session.id] = try
-                    StudySessionMessageFile.encoder().encode(decoded)
+                written[session.id] = try decoder.decode(PersistedStudySessionMessages.self, from: try Data(contentsOf: url))
+                lastWrittenData[session.id] = data
             }
         } catch {
-            restoreWorkspaceSnapshotFromPreExternalizationBackup()
+            restorePreExternalizationBackup()
             throw error
         }
-        guard StudySessionMessageMigration.validate(
-            expectedSessions: sessions,
-            written: written
-        ) else {
-            restoreWorkspaceSnapshotFromPreExternalizationBackup()
+        guard StudySessionMessageMigration.validate(expectedSessions: sessions, written: written) else {
+            restorePreExternalizationBackup()
             return false
         }
         needsWorkspacePersist = true
         return true
     }
-
-    private func restoreWorkspaceSnapshotFromPreExternalizationBackup() {
-        let backupURL = StudySessionMessageFile.backupURL(in: workspaceDirectory)
-        let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: backupURL.path) else { return }
+    private func restorePreExternalizationBackup() {
+        guard fm.fileExists(atPath: backupURL.path) else { return }
         do {
-            if fileManager.fileExists(atPath: storageURL.path) {
-                try fileManager.removeItem(at: storageURL)
-            }
-            try fileManager.copyItem(at: backupURL, to: storageURL)
+            if fm.fileExists(atPath: storageURL.path) { try fm.removeItem(at: storageURL) }
+            try fm.copyItem(at: backupURL, to: storageURL)
         } catch {
-            WeiBeiLog.workspace.error(
-                "code=session_message_externalization_rollback_failed reason=\(error.localizedDescription, privacy: .private)"
-            )
+            WeiBeiLog.workspace.error("code=session_message_externalization_rollback_failed reason=\(error.localizedDescription, privacy: .private)")
         }
-    }
-
-    private func messagesFromPreExternalizationBackup(sessionID: UUID) -> [AgentMessage]? {
-        let backupURL = StudySessionMessageFile.backupURL(in: workspaceDirectory)
-        guard let data = try? Data(contentsOf: backupURL),
-              let snapshot = try? JSONDecoder().decode(PersistedWorkspace.self, from: data),
-              let session = snapshot.studySessions?.first(where: { $0.id == sessionID })
-        else {
-            return nil
-        }
-        return session.messages
-    }
-
-    private func encodeSessionMessages(
-        sessionID: UUID,
-        messages: [AgentMessage]
-    ) throws -> Data {
-        try StudySessionMessageFile.encoder().encode(
-            PersistedStudySessionMessages(sessionID: sessionID, messages: messages)
-        )
-    }
-
-    private func sessionMessageFilesOnDisk() -> [URL] {
-        let directory = StudySessionMessageFile.directory(in: workspaceDirectory)
-        guard let names = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: nil
-        ) else {
-            return []
-        }
-        return names.filter { $0.pathExtension.lowercased() == "json" }
     }
 }

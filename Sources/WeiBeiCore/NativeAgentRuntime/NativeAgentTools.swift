@@ -3,54 +3,30 @@ import Foundation
 
 public enum NativeVisualAssetMagic {
     public static func matches(_ data: Data, mediaType: String) -> Bool {
-        let bytes = [UInt8](data.prefix(12))
+        let b = [UInt8](data.prefix(12))
         switch mediaType {
-        case "image/jpeg":
-            return bytes.count >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF
-        case "image/png":
-            return bytes.count >= 8
-                && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
-                && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A
-        case "image/webp":
-            guard bytes.count >= 12 else { return false }
-            let riff = String(bytes: bytes[0..<4], encoding: .ascii)
-            let webp = String(bytes: bytes[8..<12], encoding: .ascii)
-            return riff == "RIFF" && webp == "WEBP"
-        default:
-            return false
+        case "image/jpeg": return b.prefix(3).elementsEqual([0xFF, 0xD8, 0xFF])
+        case "image/png": return b.prefix(8).elementsEqual([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        case "image/webp": return b.count >= 12 && b[0..<4].elementsEqual("RIFF".utf8) && b[8..<12].elementsEqual("WEBP".utf8)
+        default: return false
         }
     }
 }
 
-public enum NativeToolScope: Hashable, Sendable {
-    case global
-    case session(String)
-}
+public enum NativeToolScope: Hashable, Sendable { case global, session(String) }
+public enum NativeAgentMode: String, Sendable { case assistant, tutor }
 
 public struct NativeJSONSchema: @unchecked Sendable {
     public var object: [String: Any]
-
-    public init(_ object: [String: Any]) {
-        self.object = object
-    }
+    public init(_ object: [String: Any]) { self.object = object }
 }
 
 public struct NativeToolDefinition: Sendable {
-    public var name: String
-    public var description: String
+    public var name, description: String
     public var schema: NativeJSONSchema
     public var execute: @Sendable ([String: Any], NativeToolExecutionContext) async throws -> NativeToolExecutionResult
-
-    public init(
-        name: String,
-        description: String,
-        schema: NativeJSONSchema,
-        execute: @escaping @Sendable ([String: Any], NativeToolExecutionContext) async throws -> NativeToolExecutionResult
-    ) {
-        self.name = name
-        self.description = description
-        self.schema = schema
-        self.execute = execute
+    public init(name: String, description: String, schema: NativeJSONSchema, execute: @escaping @Sendable ([String: Any], NativeToolExecutionContext) async throws -> NativeToolExecutionResult) {
+        (self.name, self.description, self.schema, self.execute) = (name, description, schema, execute)
     }
 }
 
@@ -60,18 +36,11 @@ public struct NativeToolExecutionResult: @unchecked Sendable {
     public var isError: Bool
     public var image: NativeImagePart?
     var stateAliases: NativeStateAliases?
+    var hostResult: StudyAgentHostToolResult?
+    var decodedHostResult: StudyAgentHostToolResult? { hostResult ?? (try? JSONDecoder().decode(StudyAgentHostToolResult.self, from: Data(text.utf8))) }
 
-    public init(
-        text: String,
-        details: [String: Any] = [:],
-        isError: Bool = false,
-        image: NativeImagePart? = nil
-    ) {
-        self.text = text
-        self.details = details
-        self.isError = isError
-        self.image = image
-        stateAliases = nil
+    public init(text: String, details: [String: Any] = [:], isError: Bool = false, image: NativeImagePart? = nil) {
+        (self.text, self.details, self.isError, self.image, stateAliases, hostResult) = (text, details, isError, image, nil, nil)
     }
 }
 
@@ -79,1218 +48,422 @@ public struct NativeToolExecutionContext: Sendable {
     public var request: StudyAgentRequest
     public var mode: NativeAgentMode
     public var hostToolHandler: StudyAgentHostToolHandler?
-    public var persistentAssetIDsByContextID: [String: String]
+    public var persistentAssetIDsByContextID, userEvidence: [String: String]
     public var currentRunSourceURLs: [String]
     public var lastReadMemoryRevision: UInt64?
-    public var userEvidence: [String: String] = [:]
     public var courseProfileUpdated: Bool
     public var loadedSkillIDs: Set<String>
     public var liveStores: NativeLiveStores
     var stateAliases: NativeStateAliases?
+    var aliases: NativeStateAliases { stateAliases ?? NativeStateAliases(request: request) }
 
     public init(
-        request: StudyAgentRequest,
-        mode: NativeAgentMode = .assistant,
-        hostToolHandler: StudyAgentHostToolHandler? = nil,
-        persistentAssetIDsByContextID: [String: String] = [:],
-        currentRunSourceURLs: [String] = [],
-        lastReadMemoryRevision: UInt64? = nil,
-        courseProfileUpdated: Bool = false,
-        loadedSkillIDs: Set<String> = [],
-        liveStores: NativeLiveStores = .empty
+        request: StudyAgentRequest, mode: NativeAgentMode = .assistant, hostToolHandler: StudyAgentHostToolHandler? = nil,
+        persistentAssetIDsByContextID: [String: String] = [:], currentRunSourceURLs: [String] = [],
+        lastReadMemoryRevision: UInt64? = nil, courseProfileUpdated: Bool = false, loadedSkillIDs: Set<String> = [], liveStores: NativeLiveStores = .empty
     ) {
-        self.request = request
-        self.userEvidence = request.userEvidence
-        self.mode = mode
-        self.hostToolHandler = hostToolHandler
-        self.persistentAssetIDsByContextID = persistentAssetIDsByContextID
-        self.currentRunSourceURLs = currentRunSourceURLs
-        self.lastReadMemoryRevision = lastReadMemoryRevision
-        self.courseProfileUpdated = courseProfileUpdated
-        self.loadedSkillIDs = loadedSkillIDs
-        self.liveStores = liveStores
-        stateAliases = nil
+        (self.request, self.userEvidence, self.mode, self.hostToolHandler) = (request, request.userEvidence, mode, hostToolHandler)
+        (self.persistentAssetIDsByContextID, self.currentRunSourceURLs, self.lastReadMemoryRevision) = (persistentAssetIDsByContextID, currentRunSourceURLs, lastReadMemoryRevision)
+        (self.courseProfileUpdated, self.loadedSkillIDs, self.liveStores, stateAliases) = (courseProfileUpdated, loadedSkillIDs, liveStores, nil)
     }
-}
-
-public enum NativeAgentMode: String, Sendable {
-    case assistant
-    case tutor
 }
 
 public struct NativeToolCallRequest: Sendable {
-    public var name: String
-    public var argumentsJSON: String
-    public var callID: String
-
-    public init(name: String, argumentsJSON: String, callID: String) {
-        self.name = name
-        self.argumentsJSON = argumentsJSON
-        self.callID = callID
-    }
+    public var name, argumentsJSON, callID: String
+    public init(name: String, argumentsJSON: String, callID: String) { (self.name, self.argumentsJSON, self.callID) = (name, argumentsJSON, callID) }
 }
 
 public actor NativeToolRegistry {
-    private var global: [String: NativeToolDefinition] = [:]
-    private var sessionLayers: [String: [String: NativeToolDefinition]] = [:]
-    private var sessionHidden: [String: Set<String>] = [:]
-
+    private var global: [String: NativeToolDefinition] = [:], sessionLayers: [String: [String: NativeToolDefinition]] = [:], sessionHidden: [String: Set<String>] = [:]
     public init() {}
 
     @discardableResult
     public func register(_ definition: NativeToolDefinition, scope: NativeToolScope = .global) -> NativeRegistration {
-        switch scope {
-        case .global:
-            global[definition.name] = definition
-            return NativeRegistration { [weak self] in
-                Task { await self?.remove(name: definition.name, scope: .global) }
-            }
-        case let .session(id):
-            var layer = sessionLayers[id] ?? [:]
-            layer[definition.name] = definition
-            sessionLayers[id] = layer
-            return NativeRegistration { [weak self] in
-                Task { await self?.remove(name: definition.name, scope: .session(id)) }
-            }
-        }
+        if case let .session(id) = scope { sessionLayers[id, default: [:]][definition.name] = definition } else { global[definition.name] = definition }
+        return NativeRegistration { [weak self] in Task { await self?.remove(name: definition.name, scope: scope) } }
     }
 
-    public func hide(_ name: String, scope: NativeToolScope) {
-        if case let .session(id) = scope {
-            var hidden = sessionHidden[id] ?? []
-            hidden.insert(name)
-            sessionHidden[id] = hidden
-        }
-    }
-
-    private func remove(name: String, scope: NativeToolScope) {
-        switch scope {
-        case .global:
-            global.removeValue(forKey: name)
-        case let .session(id):
-            sessionLayers[id]?[name] = nil
-        }
-    }
+    public func hide(_ name: String, scope: NativeToolScope) { if case let .session(id) = scope { sessionHidden[id, default: []].insert(name) } }
+    private func remove(name: String, scope: NativeToolScope) { if case let .session(id) = scope { sessionLayers[id]?[name] = nil } else { global[name] = nil } }
 
     public func resolved(scope: NativeToolScope) -> [NativeToolDefinition] {
         var merged = global
         if case let .session(id) = scope {
-            if let layer = sessionLayers[id] {
-                merged.merge(layer, uniquingKeysWith: { _, new in new })
-            }
-            if let hidden = sessionHidden[id] {
-                for name in hidden { merged.removeValue(forKey: name) }
-            }
+            if let layer = sessionLayers[id] { merged.merge(layer) { _, new in new } }
+            for name in sessionHidden[id] ?? [] { merged[name] = nil }
         }
         return merged.values.sorted { $0.name < $1.name }
     }
 
-    public func execute(
-        _ request: NativeToolCallRequest,
-        context: NativeToolExecutionContext,
-        scope: NativeToolScope
-    ) async throws -> NativeToolExecutionResult {
+    public func execute(_ request: NativeToolCallRequest, context: NativeToolExecutionContext, scope: NativeToolScope) async throws -> NativeToolExecutionResult {
+        try await execute(request, parsedArguments: nil, context: context, scope: scope)
+    }
+
+    func execute(_ request: NativeToolCallRequest, parsedArguments: [String: Any]?, context: NativeToolExecutionContext, scope: NativeToolScope) async throws -> NativeToolExecutionResult {
         try Task.checkCancellation()
-        var context = context
-        if let refresh = context.liveStores.learning {
-            context.request.learningContext = await refresh()
+        var ctx = context
+        await refresh(&ctx)
+        ctx.stateAliases = ctx.aliases.refreshed(for: ctx.request)
+        let tool: NativeToolDefinition? = if case let .session(id) = scope {
+            sessionHidden[id]?.contains(request.name) == true ? nil : (sessionLayers[id]?[request.name] ?? global[request.name])
+        } else { global[request.name] }
+        guard let tool else { throw NativeLLMFailure(code: "unknown_tool", message: "tool \(request.name) is not registered") }
+        let trimmed = request.argumentsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let arguments = parsedArguments ?? (trimmed.isEmpty ? [:] : NativeToolCallAssembler.parseJSONObject(trimmed)) else {
+            throw NativeLLMFailure(code: "incomplete_tool_arguments", message: "refusing to execute a tool call with incomplete JSON arguments")
         }
-        if let refresh = context.liveStores.profile {
-            context.request.courseProfile = await refresh()
-        }
-        context.stateAliases = (context.stateAliases ?? NativeStateAliases(request: context.request))
-            .refreshed(for: context.request)
-        let tools = resolved(scope: scope)
-        guard let tool = tools.first(where: { $0.name == request.name }) else {
-            throw NativeLLMFailure(code: "unknown_tool", message: "tool \(request.name) is not registered")
-        }
-        guard NativeToolCallAssembler.isCompleteJSONObject(request.argumentsJSON) || request.argumentsJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw NativeLLMFailure(
-                code: "incomplete_tool_arguments",
-                message: "refusing to execute a tool call with incomplete JSON arguments"
-            )
-        }
-        let arguments = try parseArguments(request.argumentsJSON)
         try NativeToolSchemaValidation.validate(arguments: arguments, schema: tool.schema)
-        try NativeToolGuard.enforce(name: tool.name, arguments: arguments, context: context)
-        var result = try await tool.execute(arguments, context)
-        if let note = result.details["persistedNote"] as? StudyAgentPersistedNoteRef {
-            context.request.confirmedNotes.append(note)
+        if tool.name == "weibei_web_open", !WeiBeiWebResearchURLPolicy.isAvailableInCurrentRun(arguments["url"] as? String ?? "", in: ctx.request.question, currentRunSourceURLs: ctx.currentRunSourceURLs) {
+            throw NativeLLMFailure(code: "guard_denied", message: "该网页地址不在本轮可访问来源中")
         }
-        if let refresh = context.liveStores.learning {
-            context.request.learningContext = await refresh()
-        }
-        if let refresh = context.liveStores.profile {
-            context.request.courseProfile = await refresh()
-        }
-        context.stateAliases = context.stateAliases?.refreshed(for: context.request)
-        result.stateAliases = context.stateAliases
-        result.text = context.stateAliases?.sanitizedToolResult(result.text, toolName: request.name) ?? result.text
+        var result = try await tool.execute(arguments, ctx)
+        if let note = result.details["persistedNote"] as? StudyAgentPersistedNoteRef { ctx.request.confirmedNotes.append(note) }
+        await refresh(&ctx)
+        ctx.stateAliases = ctx.stateAliases?.refreshed(for: ctx.request)
+        result.stateAliases = ctx.stateAliases
+        if let sanitized = ctx.stateAliases?.sanitizedToolResult(result.text, toolName: request.name), sanitized != result.text { (result.text, result.hostResult) = (sanitized, nil) }
         return result
     }
 
-    private func parseArguments(_ raw: String) throws -> [String: Any] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return [:] }
-        guard let data = trimmed.data(using: .utf8),
-              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NativeLLMFailure(code: "invalid_arguments", message: "tool arguments must be a JSON object")
-        }
-        return object
-    }
-}
-
-enum NativeToolGuard {
-    static func enforce(
-        name: String,
-        arguments: [String: Any],
-        context: NativeToolExecutionContext
-    ) throws {
-        if name == "weibei_web_open" {
-            let url = arguments["url"] as? String ?? ""
-            guard WeiBeiWebResearchURLPolicy.isAvailableInCurrentRun(
-                url,
-                in: context.request.question,
-                currentRunSourceURLs: context.currentRunSourceURLs
-            ) else {
-                throw NativeLLMFailure(code: "guard_denied", message: "该网页地址不在本轮可访问来源中")
-            }
-        }
+    private func refresh(_ ctx: inout NativeToolExecutionContext) async {
+        if let f = ctx.liveStores.learning { ctx.request.learningContext = await f() }
+        if let f = ctx.liveStores.profile { ctx.request.courseProfile = await f() }
     }
 }
 
 public enum NativeBuiltinTools {
-    public static func registerAll(
-        into registry: NativeToolRegistry,
-        skillRoot: URL?
-    ) async {
-        await registry.register(loadSkill)
-        await registry.register(createDocument)
-        await registry.register(delegate)
-        await registry.register(genui)
-        await registry.register(visualAsset)
-        await registry.register(courseMap)
-        await registry.register(workspaceSearch)
-        await registry.register(courseRead)
-        await registry.register(discussionSearch)
-        await registry.register(discussionRead)
-        await registry.register(retryFailedPDFPages)
-        await registry.register(webOpen)
-        await registry.register(learningMemory)
-        await registry.register(learningUpdate)
-        await registry.register(courseProfileUpdate)
-        await registry.register(noteProposal)
-        await registry.register(relationProposal)
+    private static let genuiIDRegex = try! NSRegularExpression(pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    private static let boolSchema: [String: Any] = ["type": "boolean"]
+    private static let sourceScopeProps: [String: Any] = ["scope": str(enum: ["material", "course", "library"]), "scopeID": str(), "cursor": str(), "limit": intSchema(min: 1, max: 100)]
+
+    public static func registerAll(into registry: NativeToolRegistry, skillRoot: URL?) async {
+        _ = skillRoot
+        for t in allTools { await registry.register(t) }
     }
 
-    private static var loadSkill: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "load_skill",
-            description: "按 id 读取技能核心流程；需要其中链接的场景细节时，再传 resource（如 references/comparison.md）仅读取该参考指引。当前执行在上次上下文压缩后加载的同一文件不重复注入；正文和各参考分别记录。仅能读取随 App 打包的技能，不改变工具权限。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "id": ["type": "string"],
-                    "resource": ["type": "string", "description": "可选，技能正文中给出的 references/…md 相对路径；省略时读取核心流程。"],
-                ],
-                "required": ["id"],
-            ]),
-            execute: { arguments, context in
-                let id = arguments["id"] as? String ?? ""
-                guard var pack = context.liveStores.skillRegistry.pack(named: id) else {
-                    throw NativeLLMFailure(code: "skill_missing", message: "未找到技能 \(id)")
-                }
-                if let resource = arguments["resource"] as? String {
-                    pack = try pack.reference(named: resource)
-                }
-                _ = pack.manifest.tools
-                _ = pack.manifest.jscHook
-                let loaded: [String: Any] = [
-                    "id": pack.manifest.id,
-                    "name": pack.manifest.name,
-                    "version": pack.manifest.version,
-                    "relativePath": pack.relativePath,
-                    "sha256": pack.sha256,
-                    "byteCount": pack.byteCount,
-                ]
-                if context.loadedSkillIDs.contains(pack.manifest.id) {
-                    return NativeToolExecutionResult(
-                        text: "技能 \(pack.manifest.id) 已加载。",
-                        details: [
-                            "kind": "weibei_skill_read",
-                            "alreadyLoaded": true,
-                            "loaded": loaded,
-                            "declaredTools": pack.manifest.tools,
-                            "jscHookPresent": pack.manifest.jscHook != nil,
-                        ]
-                    )
-                }
-                return NativeToolExecutionResult(
-                    text: pack.body,
-                    details: [
-                        "kind": "weibei_skill_read",
-                        "loaded": loaded,
-                        "declaredTools": pack.manifest.tools,
-                        "jscHookPresent": pack.manifest.jscHook != nil,
-                    ]
-                )
+    private static let allTools: [NativeToolDefinition] = [
+        tool("load_skill", "按 id 读取技能核心流程；需要其中链接的场景细节时，再传 resource（如 references/comparison.md）仅读取该参考指引。当前执行在上次上下文压缩后加载的同一文件不重复注入；正文和各参考分别记录。仅能读取随 App 打包的技能，不改变工具权限。",
+             obj(["id": str(), "resource": str("可选，技能正文中给出的 references/…md 相对路径；省略时读取核心流程。")], required: ["id"])) { args, ctx in
+            let id = args["id"] as? String ?? ""
+            guard var pack = ctx.liveStores.skillRegistry.pack(named: id) else { throw NativeLLMFailure(code: "skill_missing", message: "未找到技能 \(id)") }
+            if let resource = args["resource"] as? String { pack = try pack.reference(named: resource) }
+            var details: [String: Any] = ["kind": "weibei_skill_read", "declaredTools": pack.manifest.tools, "jscHookPresent": pack.manifest.jscHook != nil, "loaded": ["id": pack.manifest.id, "name": pack.manifest.name, "version": pack.manifest.version, "relativePath": pack.relativePath, "sha256": pack.sha256, "byteCount": pack.byteCount]]
+            if ctx.loadedSkillIDs.contains(pack.manifest.id) {
+                details["alreadyLoaded"] = true
+                return .init(text: "技能 \(pack.manifest.id) 已加载。", details: details)
             }
-        )
-    }
-
-    private static var createDocument: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "create_document",
-            description: "按用户要求把 HTML、Markdown 或 SVG 保存为新的工作区文稿，并生成沙箱查看页。每次创建独立文件，不覆盖已有文稿。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "title": ["type": "string"],
-                    "format": ["type": "string", "enum": ["html", "markdown", "svg"]],
-                    "content": ["type": "string"],
-                ],
-                "required": ["title", "format", "content"],
-            ]),
-            execute: { arguments, context in
-                guard let root = context.liveStores.documentsRoot else {
-                    throw NativeLLMFailure(code: "invalid_document", message: "工作区文稿目录未配置")
-                }
-                let title = arguments["title"] as? String ?? ""
-                let formatRaw = arguments["format"] as? String ?? "markdown"
-                guard let format = NativeDocumentFormat(rawValue: formatRaw) else {
-                    throw NativeLLMFailure(code: "invalid_document", message: "format 必须是 html、markdown 或 svg")
-                }
-                let content = arguments["content"] as? String ?? ""
-                let created = try NativeDocumentSandbox.write(
-                    title: title,
-                    format: format,
-                    content: content,
-                    documentsRoot: root
-                )
-                return NativeToolExecutionResult(
-                    text: "已写入文稿 \(created.title)，查看页 \(created.viewerURL.lastPathComponent)。",
-                    details: [
-                        "kind": "weibei_document",
-                        "title": created.title,
-                        "format": created.format.rawValue,
-                        "path": created.fileURL.path,
-                        "viewer": created.viewerURL.path,
-                        "byteCount": created.byteCount,
-                    ]
-                )
+            return .init(text: pack.body, details: details)
+        },
+        tool("create_document", "按用户要求把 HTML、Markdown 或 SVG 保存为新的工作区文稿，并生成沙箱查看页。每次创建独立文件，不覆盖已有文稿。",
+             obj(["title": str(), "format": str(enum: ["html", "markdown", "svg"]), "content": str()], required: ["title", "format", "content"])) { args, ctx in
+            guard let root = ctx.liveStores.documentsRoot else { throw NativeLLMFailure(code: "invalid_document", message: "工作区文稿目录未配置") }
+            guard let format = NativeDocumentFormat(rawValue: args["format"] as? String ?? "markdown") else { throw NativeLLMFailure(code: "invalid_document", message: "format 必须是 html、markdown 或 svg") }
+            let doc = try NativeDocumentSandbox.write(title: args["title"] as? String ?? "", format: format, content: args["content"] as? String ?? "", documentsRoot: root)
+            return .init(text: "已写入文稿 \(doc.title)，查看页 \(doc.viewerURL.lastPathComponent)。", details: ["kind": "weibei_document", "title": doc.title, "format": doc.format.rawValue, "path": doc.fileURL.path, "viewer": doc.viewerURL.path, "byteCount": doc.byteCount])
+        },
+        tool("delegate", "把一项子任务交给子智能体。子智能体有独立账本和工具子集。",
+             obj(["task": str(), "capabilities": arr(str())], required: ["task"])) { args, ctx in
+            guard let start = ctx.liveStores.startSubagent else { throw NativeLLMFailure(code: "delegate_unavailable", message: "子智能体未接线") }
+            let r = await start(.init(task: args["task"] as? String ?? "", capabilities: .parse(args["capabilities"] as? [String] ?? ["hostTools"]), depth: 1))
+            return .init(text: r.text, details: ["kind": "weibei_delegate", "ok": r.ok, "partial": r.partial, "toolTrace": r.toolTrace], isError: !r.ok)
+        },
+        tool("render_ui", "把一个 dshGenUI 互动片段立即穿插显示在当前回答中。",
+             obj(["id": str(), "spec": ["type": "object"]], required: ["id", "spec"])) { args, _ in
+            let req = (args["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), id: String
+            if genuiIDRegex.firstMatch(in: req, range: NSRange(location: 0, length: (req as NSString).length)) != nil { id = req } else {
+                id = req.isEmpty ? "view-\(UUID().uuidString.lowercased())" : "view-" + String(sha256Hex(Data(req.utf8)).prefix(16))
+                WeiBeiLog.workspace.info("code=genui_id_normalized render_continued")
             }
-        )
-    }
-
-    private static var delegate: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "delegate",
-            description: "把一项子任务交给子智能体。子智能体有独立账本和工具子集。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "task": ["type": "string"],
-                    "capabilities": ["type": "array", "items": ["type": "string"]],
-                ],
-                "required": ["task"],
-            ]),
-            execute: { arguments, context in
-                guard let start = context.liveStores.startSubagent else {
-                    throw NativeLLMFailure(code: "delegate_unavailable", message: "子智能体未接线")
-                }
-                let task = arguments["task"] as? String ?? ""
-                let names = arguments["capabilities"] as? [String] ?? ["hostTools"]
-                let capabilities = NativeSubagentCapabilities.parse(names)
-                let result = await start(
-                    NativeSubagentRequest(task: task, capabilities: capabilities, depth: 1)
-                )
-                return NativeToolExecutionResult(
-                    text: result.text,
-                    details: [
-                        "kind": "weibei_delegate",
-                        "ok": result.ok,
-                        "partial": result.partial,
-                        "toolTrace": result.toolTrace,
-                    ],
-                    isError: !result.ok
-                )
+            guard var spec = args["spec"] as? [String: Any] else { throw NativeLLMFailure(code: "invalid_genui", message: "互动界面缺少可显示的组件内容") }
+            if spec["items"] == nil, spec["type"] is String { spec = ["items": [spec]] }
+            guard let items = spec["items"] as? [Any], !items.isEmpty else { throw NativeLLMFailure(code: "invalid_genui", message: "互动界面没有可显示的组件") }
+            if try JSONSerialization.data(withJSONObject: spec).count > 1_000_000 { WeiBeiLog.workspace.info("code=large_genui_spec render_continued") }
+            return .init(text: "互动界面 \(id) 已接收，等待显示结果。", details: ["kind": "weibei_visualization", "id": id, "spec": spec])
+        },
+        tool("weibei_visual_asset", "按当前材料 assetID 读取本轮受控图像像素。",
+             obj(["assetID": str()], required: ["assetID"])) { args, ctx in
+            let assetID = args["assetID"] as? String ?? ""
+            guard let asset = ctx.request.visualAssets.first(where: { $0.id == assetID }) else { throw NativeLLMFailure(code: "unknown_asset", message: "该 assetID 不是本轮可观察的当前材料图像") }
+            let data = try Data(contentsOf: URL(fileURLWithPath: asset.filePath))
+            guard !data.isEmpty, data.count <= 6_000_000 else { throw NativeLLMFailure(code: "asset_size", message: "当前材料图像必须是 1 到 6000000 字节的普通文件") }
+            guard NativeVisualAssetMagic.matches(data, mediaType: asset.mediaType) else { throw NativeLLMFailure(code: "asset_format", message: "当前材料图像的真实格式与声明不一致") }
+            return .init(text: "已读取当前材料图像 \(asset.id)；请只依据可见像素和本轮来源判断，不能把近似观察说成精确测量。", details: ["kind": "visual_asset_read", "assetID": asset.id, "mediaType": asset.mediaType, "sha256": sha256Hex(data), "byteCount": data.count], image: .init(mediaType: asset.mediaType, data: data))
+        },
+        hostTool("weibei_course_map", "列出材料与编号；scope=material 时列出该材料的页/章节位置。scopeID 省略时使用当前材料或课程。name 仅筛选材料名称。nextCursor 表示还有目录，可按需要续页。目录没有正文引用标签。",
+                 obj(sourceScopeProps.merging(["name": str()]) { _, n in n }, required: ["scope"])) { args, ctx in
+            let (scope, id) = try sourceScope(args, ctx)
+            return .courseMap(scope: scope, scopeID: id, name: string(args["name"]), cursor: string(args["cursor"]), limit: try positiveCount(args["limit"], default: 40, maximum: 100))
+        },
+        hostTool("weibei_search_workspace", "在指定材料、课程或整个资料库的原文中查找连续文字，不区分大小写，不拆词。结果带命中页/章节、附近原文和引用标签。可换词或改变范围再查；nextCursor 表示还有结果，按需要续页。",
+                 obj(sourceScopeProps.merging(["query": str(minLength: 1)]) { _, n in n }, required: ["query", "scope"])) { args, ctx in
+            let (scope, id) = try sourceScope(args, ctx)
+            guard let query = args["query"] as? String, !query.isEmpty else { throw NativeLLMFailure(code: "invalid_arguments", message: "查询文字不能为空") }
+            return .workspaceSearch(query: query, scope: scope, scopeID: id, cursor: string(args["cursor"]), limit: try positiveCount(args["limit"], default: 20, maximum: 100))
+        },
+        hostTool("weibei_course_read", "按 itemID 读取连续原文。编号可来自当前位置、选区、目录或搜索。PDF 使用结果条目的 page（从1开始）；章节 location 使用返回的完整标识，同时传入时以 page 为准。未指定位置时从开头读。maximumCharacters 是本次正文额度，nextCursor 可用于按需续读。覆盖信息说明哪些页尚未取得正文。",
+                 obj(["itemID": str(), "page": intSchema(min: 1), "location": str(), "cursor": str(), "maximumCharacters": intSchema(min: 1, max: 12_000)], required: ["itemID"])) { args, ctx in
+            guard let id = string(args["itemID"]) else { throw NativeLLMFailure(code: "invalid_arguments", message: "读取需要材料编号") }
+            let page = try args["page"].map { try positiveCount($0, default: 1, maximum: Int.max) }
+            return .courseRead(itemID: resolveItemID(id, in: ctx), page: page, location: page == nil ? string(args["location"]) : nil, cursor: string(args["cursor"]), maximumCharacters: try positiveCount(args["maximumCharacters"], default: 12_000, maximum: 12_000))
+        },
+        hostTool("weibei_find_discussions", "查找之前的聊天和原文旁的问答。用户提到刚才、之前的解释或需要综合几段讨论时使用。省略 query 列出当前主会话及当前资料的相关讨论，按用户提问时间倒序；query 按文字查找，itemID 指定资料，allChats=true 查找其他会话。用返回的 id 读取实际问答。",
+                 obj(["query": str(), "itemID": str(), "allChats": boolSchema])) { args, ctx in
+            .discussionSearch(query: string(args["query"]), itemID: string(args["itemID"]).flatMap { ctx.aliases.itemID(for: $0) ?? $0 }, allChats: args["allChats"] as? Bool ?? false)
+        },
+        hostTool("weibei_read_discussion", "按聊天 id 读取真实问答，包括追问、修正和回答状态。返回的讨论引用标签可以用于回答，让用户点回具体问答；原资料仍可通过资料读取工具查看。",
+                 obj(["chatID": str()], required: ["chatID"])) { args, _ in
+            guard let raw = string(args["chatID"]), let id = UUID(uuidString: raw) else { throw NativeLLMFailure(code: "invalid_arguments", message: "需要返回结果中的聊天编号") }
+            return .discussionRead(chatID: id)
+        },
+        hostTool("weibei_course_retry_failed_pdf_pages", "用户本轮明确要求重试或重新索引 PDF 失败页时使用。itemID 可来自当前位置、目录或搜索。后端仅在当前文件确有失败页时重建这些页的索引，不改原文件；普通搜索和普通问答不得调用。",
+                 obj(["itemID": str()], required: ["itemID"])) { args, ctx in
+            guard let id = string(args["itemID"]) else { throw NativeLLMFailure(code: "invalid_arguments", message: "重新索引失败页需要材料编号") }
+            return .retryFailedPDFPages(itemID: resolveItemID(id, in: ctx))
+        },
+        hostTool("weibei_web_open", "读取用户本轮明确贴出、原生网页搜索返回，或已成功读取页面中真实链接指向的 HTTPS 网页。单次读取有字符预算；返回 nextCursor 时，必须原样传回 cursor 继续读取，直到 nextCursor 为空。",
+                 obj(["url": str(), "cursor": str(), "maximumCharacters": intSchema()], required: ["url"])) { args, _ in
+            let raw = (args["maximumCharacters"] as? Int) ?? (!(args["maximumCharacters"] is Bool) ? (args["maximumCharacters"] as? NSNumber)?.intValue : nil) ?? 12_000
+            return .webOpen(url: string(args["url"]) ?? "", cursor: string(args["cursor"]), maximumCharacters: min(max(raw, 1_000), 20_000))
+        },
+        tool("weibei_read_learning_memory", "读取当前可用的全局或课程学习记忆、上次位置和课程知识档案。更新已有条目使用读取结果中的短别名，新建省略别名。", obj([:])) { _, ctx in
+            var object = ctx.aliases.projectedLearningContext(ctx.request)
+            object["availableUserEvidence"] = userEvidence(for: ctx)
+            return .init(text: try sortedJSON(object), details: ["kind": "learning_memory", "memoryRevision": NSNumber(value: ctx.request.learningContext.memoryRevision)])
+        },
+        tool("weibei_update_learning_memory", "记录或更新学习记忆。未选课程时保存到全局，已选课程时保存到该课程。先读取记忆再更新，已有条目使用读取结果中的 memoryID 短别名，新建省略。每条含 kind、text、origin 和 evidence。origin 区分 userStatement（用户自述）、observed（用户实际作答）和 agentInference（推断）。evidence 必须是可用来源标签加逐字引用；用户证据标签见读取结果，当前提问可用 [用户：本轮]。助手讲解不能证明用户已掌握。",
+             obj(["entries": arr(obj(["memoryID": str("读取结果中的 memoryID 短别名；新建时省略。"), "kind": str(enum: ["goal", "progress", "understood", "confusion", "nextStep", "summary", "preference"]), "text": str(), "origin": str(enum: ["userStatement", "observed", "agentInference"]), "evidence": str("真实来源标签加原文摘录，不得自行生成引文")], required: ["kind", "text", "origin", "evidence"]).object),
+                  "resolutions": arr(obj(["memoryID": str("读取结果中的现有 memoryID 短别名。"), "text": str(), "evidence": str()], required: ["memoryID", "evidence"]).object)], required: ["entries"])) { args, ctx in
+            let rawRes = args["resolutions"] as? [Any] ?? []
+            for (i, raw) in rawRes.enumerated() where (raw as? [String: Any]).map({ string($0["memoryID"]) == nil }) == true {
+                throw NativeLLMFailure(code: "invalid_arguments", message: "resolutions[\(i)].memoryID 必须是 weibei_read_learning_memory 返回的现有 id，不能为空，也不能自己编。")
             }
-        )
-    }
-
-    private static var genui: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "render_ui",
-            description: "把一个 dshGenUI 互动片段立即穿插显示在当前回答中。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "id": ["type": "string"],
-                    "spec": ["type": "object"],
-                ],
-                "required": ["id", "spec"],
-            ]),
-            execute: { arguments, _ in
-                let requestedID = (arguments["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let id: String
-                if requestedID.range(of: "^[a-z0-9]+(?:-[a-z0-9]+)*$", options: .regularExpression) != nil {
-                    id = requestedID
-                } else {
-                    id = requestedID.isEmpty ? "view-\(UUID().uuidString.lowercased())"
-                        : "view-" + SHA256.hash(data: Data(requestedID.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-                    WeiBeiLog.workspace.info("code=genui_id_normalized render_continued")
-                }
-                guard var spec = arguments["spec"] as? [String: Any] else {
-                    throw NativeLLMFailure(code: "invalid_genui", message: "互动界面缺少可显示的组件内容")
-                }
-                if spec["items"] == nil, spec["type"] is String { spec = ["items": [spec]] }
-                guard let items = spec["items"] as? [Any],
-                      !items.isEmpty else {
-                    throw NativeLLMFailure(code: "invalid_genui", message: "互动界面没有可显示的组件")
-                }
-                let specJSON = try JSONSerialization.data(withJSONObject: spec)
-                if specJSON.count > 1_000_000 {
-                    WeiBeiLog.workspace.info("code=large_genui_spec render_continued")
-                }
-                return NativeToolExecutionResult(
-                    text: "互动界面 \(id) 已接收，等待显示结果。",
-                    details: ["kind": "weibei_visualization", "id": id, "spec": spec]
-                )
+            guard let rev = ctx.lastReadMemoryRevision else { throw NativeLLMFailure(code: "read_required", message: "请先读取学习记忆，再提交更新。") }
+            guard rev == ctx.request.learningContext.memoryRevision else { throw NativeLLMFailure(code: "revision_mismatch", message: "学习记忆已变化，请重新读取后更新。") }
+            let details: [String: Any] = ["kind": "learning_update", "contextRevision": ctx.request.contextRevision, "memoryRevision": NSNumber(value: rev), "suggestedNext": [] as [String],
+                                          "entries": try resolveAliases(in: args["entries"] as? [Any] ?? [], key: "memoryID", resolve: ctx.aliases.memoryID(for:)),
+                                          "resolutions": try resolveAliases(in: rawRes, key: "memoryID", resolve: ctx.aliases.memoryID(for:))]
+            guard let update = StudyAgentProposalDecoding.learningUpdate(from: details) else {
+                throw NativeLLMFailure(code: "invalid_arguments", message: updateShapeError(details, label: "学习记忆", validKind: { LearningMemoryKind(rawValue: $0) != nil }, kindRule: "goal/progress/understood/confusion/nextStep/summary/preference", fallback: "学习记忆写入无法解析。期望 entries 每条含 kind 和 text；更新已有记忆时使用 weibei_read_learning_memory 返回的短别名。"))
             }
-        )
-    }
-
-    private static var visualAsset: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "weibei_visual_asset",
-            description: "按当前材料 assetID 读取本轮受控图像像素。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": ["assetID": ["type": "string"]],
-                "required": ["assetID"],
-            ]),
-            execute: { arguments, context in
-                let assetID = arguments["assetID"] as? String ?? ""
-                guard let asset = context.request.visualAssets.first(where: { $0.id == assetID }) else {
-                    throw NativeLLMFailure(code: "unknown_asset", message: "该 assetID 不是本轮可观察的当前材料图像")
-                }
-                let data = try Data(contentsOf: URL(fileURLWithPath: asset.filePath))
-                if data.isEmpty || data.count > 6_000_000 {
-                    throw NativeLLMFailure(code: "asset_size", message: "当前材料图像必须是 1 到 6000000 字节的普通文件")
-                }
-                guard NativeVisualAssetMagic.matches(data, mediaType: asset.mediaType) else {
-                    throw NativeLLMFailure(code: "asset_format", message: "当前材料图像的真实格式与声明不一致")
-                }
-                let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                return NativeToolExecutionResult(
-                    text: "已读取当前材料图像 \(asset.id)；请只依据可见像素和本轮来源判断，不能把近似观察说成精确测量。",
-                    details: [
-                        "kind": "visual_asset_read",
-                        "assetID": asset.id,
-                        "mediaType": asset.mediaType,
-                        "sha256": sha,
-                        "byteCount": data.count,
-                    ],
-                    image: NativeImagePart(mediaType: asset.mediaType, data: data)
-                )
+            for e in update.entries { try validateMemoryEvidence(e.evidence, origin: e.origin, kind: e.kind, context: ctx) }
+            for r in update.resolutions { try validateMemoryEvidence(r.evidence, origin: .observed, kind: .progress, context: ctx) }
+            return try await persistUpdate(update, details: details, persist: ctx.liveStores.persistLearningUpdate, unavailable: "当前无法保存学习记忆。", appliedKey: "appliedMemoryUpdate") {
+                $0.memoryUpdate.map { appliedDict("memoryIDs", ids: $0.memoryIDs, summary: $0.summary, texts: $0.texts) }
             }
-        )
-    }
-
-    private static let sourceScopeProperties: [String: Any] = [
-        "scope": ["type": "string", "enum": ["material", "course", "library"]],
-        "scopeID": ["type": "string"],
-        "cursor": ["type": "string"],
-        "limit": ["type": "integer", "minimum": 1, "maximum": 100],
+        },
+        tool("weibei_course_profile_update", "把用户自述掌握状态写入课程知识档案。更新已有条目时使用读取结果中的 entryID 短别名；新建时省略 entryID。kind=concept，text 以「用户自述：」开头，checkpoint 用 userRequested。",
+             obj(["checkpoint": str(enum: ["sectionCompleted", "topicCompleted", "crossSourceConnection", "beforeContextSwitch", "userRequested"]),
+                  "entries": arr(obj(["entryID": str("读取结果中的 entryID 短别名；新建时省略。"), "kind": str(enum: ["concept"]), "text": str()], required: ["kind", "text"]).object), "removedEntryIDs": arr(str())], required: ["checkpoint"])) { args, ctx in
+            guard ctx.request.projectScope.courseID != nil else { throw NativeLLMFailure(code: "missing_course", message: "当前没有课程，不能更新课程档案。") }
+            guard let checkpoint = args["checkpoint"] as? String else { throw NativeLLMFailure(code: "invalid_arguments", message: "缺少参数 checkpoint") }
+            let rawRemoved = (args["removedEntryIDs"] as? [String]) ?? (args["removedEntryIDs"] as? [Any])?.compactMap { $0 as? String } ?? []
+            let removed = try rawRemoved.map { alias -> String in
+                guard let id = ctx.aliases.profileID(for: alias) else { throw NativeLLMFailure(code: "invalid_arguments", message: "entryID 不属于当前课程档案") }
+                return id
+            }
+            let details: [String: Any] = ["kind": "course_profile_update", "contextRevision": ctx.request.contextRevision, "profileRevision": NSNumber(value: ctx.request.courseProfile.revision),
+                                          "checkpoint": checkpoint, "entries": try resolveAliases(in: args["entries"] as? [Any] ?? [], key: "entryID", resolve: ctx.aliases.profileID(for:)), "removedEntryIDs": removed]
+            guard let update = StudyAgentProposalDecoding.courseProfileUpdate(from: details) else {
+                throw NativeLLMFailure(code: "invalid_arguments", message: updateShapeError(details, label: "课程知识档案", validKind: { CourseKnowledgeProfileEntryKind(rawValue: $0) != nil }, kindRule: "concept，不要用 userStatement", fallback: "课程知识档案写入无法解析。期望 entries 每条含 kind=concept 和 text（以「用户自述：」开头）。"))
+            }
+            return try await persistUpdate(update, details: details, persist: ctx.liveStores.persistCourseProfileUpdate, unavailable: "当前无法保存课程档案。", appliedKey: "appliedProfileUpdate") {
+                $0.profileUpdate.map { appliedDict("entryIDs", ids: $0.entryIDs, summary: $0.summary, texts: $0.texts) }
+            }
+        },
+        tool("weibei_note_proposal", "整理笔记内容并交给魏碑执行。evidence 是字符串数组，每条须以当前材料、笔记或选区的真实来源标签开头。用户明确要求写进笔记时 userRequested=true；否则传 false，作为待确认建议。",
+             obj(["markdown": str(), "evidence": arr(str()), "userRequested": boolSchema], required: ["markdown", "evidence", "userRequested"])) { args, ctx in
+            let markdown = args["markdown"] as? String ?? "", evidence = (args["evidence"] as? [String])?.compactMap(\.trimmedNonEmpty) ?? (string(args["evidence"]).map { [$0] } ?? [])
+            guard markdown.trimmedNonEmpty != nil, !evidence.isEmpty else { throw NativeLLMFailure(code: "empty_proposal", message: "笔记建议必须包含非空 Markdown 和至少一条证据") }
+            return try await performProposal(.init(markdown: markdown, evidence: evidence, contextRevision: ctx.request.contextRevision, userRequested: args["userRequested"] as? Bool == true), perform: ctx.liveStores.performNoteProposal, unavailable: "当前无法提交笔记内容，尚未保存。", recordPersistedNote: true)
+        },
+        tool("weibei_relation_proposal", "关联本次提问所属课程内已保存的笔记与材料。noteItemID 使用读取结果或当前笔记提示中的短别名。用户明确要求关联时 userRequested=true，实际建立后返回结果；否则传 false，只保留待采用建议。笔记尚未落库时不要调用。",
+             obj(["noteItemID": str(), "sourceItemID": str(), "userRequested": boolSchema], required: ["noteItemID", "sourceItemID", "userRequested"])) { args, ctx in
+            guard let noteAlias = string(args["noteItemID"]), let noteID = ctx.aliases.itemID(for: noteAlias), let sourceAlias = string(args["sourceItemID"]) else {
+                throw NativeLLMFailure(code: "invalid_arguments", message: "关联需要当前课程内已保存的笔记别名和材料编号。")
+            }
+            return try await performProposal(.init(noteItemID: noteID, sourceItemID: ctx.aliases.itemID(for: sourceAlias) ?? sourceAlias, contextRevision: ctx.request.contextRevision, userRequested: args["userRequested"] as? Bool == true), perform: ctx.liveStores.performRelationProposal, unavailable: "当前无法提交关联，尚未建立。", recordPersistedNote: false)
+        },
     ]
 
-    private static func sourceScope(_ arguments: [String: Any], _ context: NativeToolExecutionContext) throws -> (StudyAgentSourceScope, String?) {
-        guard let raw = string(arguments["scope"]), let scope = StudyAgentSourceScope(rawValue: raw) else {
-            throw NativeLLMFailure(code: "invalid_arguments", message: "选择材料、课程或整个资料库的查询范围")
+    static func sha256Hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    static func sortedJSON(_ object: Any) throws -> String { String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self) }
+    private static func appliedDict(_ idKey: String, ids: [UUID], summary: String, texts: [String]) -> [String: Any] { [idKey: ids.map { $0.uuidString.lowercased() }, "summary": summary, "texts": texts] }
+    private static func userEvidence(for ctx: NativeToolExecutionContext) -> [String: String] { ctx.userEvidence.merging(["[用户：本轮]": ctx.request.question]) { _, new in new } }
+    private static func tool(_ name: String, _ desc: String, _ schema: NativeJSONSchema, _ execute: @escaping @Sendable ([String: Any], NativeToolExecutionContext) async throws -> NativeToolExecutionResult) -> NativeToolDefinition { .init(name: name, description: desc, schema: schema, execute: execute) }
+    private static func obj(_ props: [String: Any], required: [String] = []) -> NativeJSONSchema { .init(schema("object", ("properties", props), ("required", required.isEmpty ? nil : required))) }
+    private static func arr(_ items: [String: Any]) -> [String: Any] { ["type": "array", "items": items] }
+    private static func str(_ desc: String? = nil, enum values: [String]? = nil, minLength: Int? = nil) -> [String: Any] { schema("string", ("description", desc), ("enum", values), ("minLength", minLength)) }
+    private static func intSchema(min: Int? = nil, max: Int? = nil) -> [String: Any] { schema("integer", ("minimum", min), ("maximum", max)) }
+    private static func schema(_ type: String, _ extra: (String, Any?)...) -> [String: Any] { extra.reduce(into: ["type": type] as [String: Any]) { if let v = $1.1 { $0[$1.0] = v } } }
+    private static func resolveItemID(_ id: String, in ctx: NativeToolExecutionContext) -> String { ctx.stateAliases?.itemID(for: id) ?? ctx.persistentAssetIDsByContextID[id] ?? id }
+    private static func string(_ raw: Any?) -> String? { (raw as? String)?.trimmedNonEmpty }
+
+    private static func persistUpdate<T>(_ update: T, details: [String: Any], persist: (@Sendable (T) async -> NativeStorePersistReceipt)?, unavailable: String, appliedKey: String, extract: (NativeStorePersistReceipt) -> [String: Any]?) async throws -> NativeToolExecutionResult {
+        guard let persist else { throw NativeLLMFailure(code: "store_unavailable", message: unavailable) }
+        let receipt = await persist(update)
+        guard receipt.accepted, let applied = extract(receipt) else { return .init(text: try receiptText(receipt), isError: true) }
+        var out = details
+        out[appliedKey] = applied
+        return .init(text: try receiptText(receipt), details: out)
+    }
+
+    private static func performProposal<T>(_ proposal: T, perform: (@Sendable (T) async -> NativeStorePersistReceipt)?, unavailable: String, recordPersistedNote: Bool) async throws -> NativeToolExecutionResult {
+        guard let perform else { throw NativeLLMFailure(code: "store_unavailable", message: unavailable) }
+        let receipt = await perform(proposal)
+        var result = NativeToolExecutionResult(text: try receiptText(receipt), isError: !receipt.accepted)
+        if recordPersistedNote, receipt.action?.state == .executed, let noteID = receipt.action?.targetItemID { result.details["persistedNote"] = StudyAgentPersistedNoteRef(itemID: noteID, title: receipt.message) }
+        return result
+    }
+
+    private static func hostTool(_ name: String, _ desc: String, _ schema: NativeJSONSchema, _ makeRequest: @escaping @Sendable ([String: Any], NativeToolExecutionContext) throws -> StudyAgentHostToolRequest) -> NativeToolDefinition {
+        tool(name, desc, schema) { args, ctx in
+            guard let handler = ctx.hostToolHandler else { throw NativeLLMFailure(code: "no_host", message: "当前 Chat 没有可用的课程查询宿主") }
+            let projected = ctx.aliases.projected(try await handler(try makeRequest(args, ctx)))
+            var result = NativeToolExecutionResult(text: String(decoding: try JSONEncoder().encode(projected), as: UTF8.self), details: ["kind": name.replacingOccurrences(of: "weibei_", with: ""), "contextRevision": ctx.request.contextRevision])
+            result.hostResult = projected
+            return result
         }
-        let current = scope == .material
-            ? (context.request.selectionSources.first?.itemID ?? context.request.focus?.materialItemID ?? context.request.courseContext.items.first(where: \.isCurrentNote)?.id)
-            : context.request.projectScope.courseID
-        let requestedID = string(arguments["scopeID"])
-        let aliases = context.stateAliases ?? NativeStateAliases(request: context.request)
-        let id = requestedID.flatMap { aliases.itemID(for: $0) ?? $0 }
-            ?? current
-        guard scope == .library || id != nil else {
-            throw NativeLLMFailure(code: "invalid_arguments", message: "当前没有这个范围的资料，请提供范围编号")
-        }
+    }
+
+    private static func sourceScope(_ arguments: [String: Any], _ ctx: NativeToolExecutionContext) throws -> (StudyAgentSourceScope, String?) {
+        guard let raw = string(arguments["scope"]), let scope = StudyAgentSourceScope(rawValue: raw) else { throw NativeLLMFailure(code: "invalid_arguments", message: "选择材料、课程或整个资料库的查询范围") }
+        let current = scope == .material ? (ctx.request.selectionSources.first?.itemID ?? ctx.request.focus?.materialItemID ?? ctx.request.courseContext.items.first(where: \.isCurrentNote)?.id) : ctx.request.projectScope.courseID
+        let id = string(arguments["scopeID"]).flatMap { ctx.aliases.itemID(for: $0) ?? $0 } ?? current
+        guard scope == .library || id != nil else { throw NativeLLMFailure(code: "invalid_arguments", message: "当前没有这个范围的资料，请提供范围编号") }
         return (scope, scope == .library ? nil : id)
     }
 
     private static func positiveCount(_ raw: Any?, default fallback: Int, maximum: Int) throws -> Int {
         guard let raw else { return fallback }
-        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-              number.doubleValue > 0, number.doubleValue.rounded() == number.doubleValue,
-              let value = Int(exactly: number.doubleValue) else {
-            throw NativeLLMFailure(code: "invalid_arguments", message: "数量需要是正整数")
-        }
-        return min(value, maximum)
-    }
-
-    private static var courseMap: NativeToolDefinition {
-        var properties = sourceScopeProperties
-        properties["name"] = ["type": "string"]
-        return hostTool(
-            name: "weibei_course_map",
-            description: "列出材料与编号；scope=material 时列出该材料的页/章节位置。scopeID 省略时使用当前材料或课程。name 仅筛选材料名称。nextCursor 表示还有目录，可按需要续页。目录没有正文引用标签。",
-            schema: NativeJSONSchema(["type": "object", "properties": properties, "required": ["scope"]]),
-            makeRequest: { arguments, context in
-                let (scope, id) = try sourceScope(arguments, context)
-                return .courseMap(scope: scope, scopeID: id, name: string(arguments["name"]),
-                    cursor: string(arguments["cursor"]), limit: try positiveCount(arguments["limit"], default: 40, maximum: 100))
-            }
-        )
-    }
-
-    private static var workspaceSearch: NativeToolDefinition {
-        var properties = sourceScopeProperties
-        properties["query"] = ["type": "string", "minLength": 1]
-        return hostTool(
-            name: "weibei_search_workspace",
-            description: "在指定材料、课程或整个资料库的原文中查找连续文字，不区分大小写，不拆词。结果带命中页/章节、附近原文和引用标签。可换词或改变范围再查；nextCursor 表示还有结果，按需要续页。",
-            schema: NativeJSONSchema(["type": "object", "properties": properties, "required": ["query", "scope"]]),
-            makeRequest: { arguments, context in
-                let (scope, id) = try sourceScope(arguments, context)
-                guard let query = arguments["query"] as? String, !query.isEmpty else {
-                    throw NativeLLMFailure(code: "invalid_arguments", message: "查询文字不能为空")
-                }
-                return .workspaceSearch(query: query, scope: scope, scopeID: id,
-                    cursor: string(arguments["cursor"]), limit: try positiveCount(arguments["limit"], default: 20, maximum: 100))
-            }
-        )
-    }
-
-    private static var courseRead: NativeToolDefinition {
-        hostTool(
-            name: "weibei_course_read",
-            description: "按 itemID 读取连续原文。编号可来自当前位置、选区、目录或搜索。PDF 使用结果条目的 page（从1开始）；章节 location 使用返回的完整标识，同时传入时以 page 为准。未指定位置时从开头读。maximumCharacters 是本次正文额度，nextCursor 可用于按需续读。覆盖信息说明哪些页尚未取得正文。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "itemID": ["type": "string"], "page": ["type": "integer", "minimum": 1],
-                    "location": ["type": "string"], "cursor": ["type": "string"],
-                    "maximumCharacters": ["type": "integer", "minimum": 1, "maximum": 12_000],
-                ],
-                "required": ["itemID"],
-            ]),
-            makeRequest: { arguments, context in
-                guard let id = string(arguments["itemID"]) else {
-                    throw NativeLLMFailure(code: "invalid_arguments", message: "读取需要材料编号")
-                }
-                let page = try arguments["page"].map { try positiveCount($0, default: 1, maximum: Int.max) }
-                let location = page == nil ? string(arguments["location"]) : nil
-                let resolvedID = context.stateAliases?.itemID(for: id)
-                    ?? context.persistentAssetIDsByContextID[id]
-                    ?? id
-                return .courseRead(itemID: resolvedID,
-                    page: page, location: location, cursor: string(arguments["cursor"]),
-                    maximumCharacters: try positiveCount(arguments["maximumCharacters"], default: 12_000, maximum: 12_000))
-            }
-        )
-    }
-
-    private static var discussionSearch: NativeToolDefinition {
-        hostTool(
-            name: "weibei_find_discussions",
-            description: "查找之前的聊天和原文旁的问答。用户提到刚才、之前的解释或需要综合几段讨论时使用。省略 query 列出当前主会话及当前资料的相关讨论，按用户提问时间倒序；query 按文字查找，itemID 指定资料，allChats=true 查找其他会话。用返回的 id 读取实际问答。",
-            schema: NativeJSONSchema(["type": "object", "properties": [
-                "query": ["type": "string"], "itemID": ["type": "string"],
-                "allChats": ["type": "boolean"],
-            ]]),
-            makeRequest: { arguments, context in
-                let aliases = context.stateAliases ?? NativeStateAliases(request: context.request)
-                let itemID = string(arguments["itemID"])
-                    .flatMap { aliases.itemID(for: $0) ?? $0 }
-                return .discussionSearch(query: string(arguments["query"]), itemID: itemID,
-                    allChats: arguments["allChats"] as? Bool ?? false)
-            }
-        )
-    }
-
-    private static var discussionRead: NativeToolDefinition {
-        hostTool(
-            name: "weibei_read_discussion",
-            description: "按聊天 id 读取真实问答，包括追问、修正和回答状态。返回的讨论引用标签可以用于回答，让用户点回具体问答；原资料仍可通过资料读取工具查看。",
-            schema: NativeJSONSchema(["type": "object", "properties": ["chatID": ["type": "string"]],
-                "required": ["chatID"]]),
-            makeRequest: { arguments, _ in
-                guard let raw = string(arguments["chatID"]), let id = UUID(uuidString: raw) else {
-                    throw NativeLLMFailure(code: "invalid_arguments", message: "需要返回结果中的聊天编号")
-                }
-                return .discussionRead(chatID: id)
-            }
-        )
-    }
-
-    private static var webOpen: NativeToolDefinition {
-        hostTool(
-            name: "weibei_web_open",
-            description: "读取用户本轮明确贴出、原生网页搜索返回，或已成功读取页面中真实链接指向的 HTTPS 网页。单次读取有字符预算；返回 nextCursor 时，必须原样传回 cursor 继续读取，直到 nextCursor 为空。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "url": ["type": "string"],
-                    "cursor": ["type": "string"],
-                    "maximumCharacters": ["type": "integer"],
-                ],
-                "required": ["url"],
-            ]),
-            makeRequest: { arguments, _ in
-                .webOpen(
-                    url: string(arguments["url"]) ?? "",
-                    cursor: string(arguments["cursor"]),
-                    maximumCharacters: int(arguments["maximumCharacters"], default: 12_000, range: 1_000...20_000)
-                )
-            }
-        )
-    }
-
-    private static var retryFailedPDFPages: NativeToolDefinition {
-        hostTool(
-            name: "weibei_course_retry_failed_pdf_pages",
-            description: "用户本轮明确要求重试或重新索引 PDF 失败页时使用。itemID 可来自当前位置、目录或搜索。后端仅在当前文件确有失败页时重建这些页的索引，不改原文件；普通搜索和普通问答不得调用。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": ["itemID": ["type": "string"]],
-                "required": ["itemID"],
-            ]),
-            makeRequest: { arguments, context in
-                let itemID = string(arguments["itemID"])
-                    ?? ""
-                guard !itemID.isEmpty else {
-                    throw NativeLLMFailure(code: "invalid_arguments", message: "重新索引失败页需要材料编号")
-                }
-                return .retryFailedPDFPages(
-                    itemID: context.stateAliases?.itemID(for: itemID)
-                        ?? context.persistentAssetIDsByContextID[itemID]
-                        ?? itemID
-                )
-            }
-        )
-    }
-
-    private static var learningMemory: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "weibei_read_learning_memory",
-            description: "读取当前可用的全局或课程学习记忆、上次位置和课程知识档案。更新已有条目使用读取结果中的短别名，新建省略别名。",
-            schema: NativeJSONSchema(["type": "object", "properties": [:]]),
-            execute: { _, context in
-                var object = (context.stateAliases ?? NativeStateAliases(request: context.request))
-                    .projectedLearningContext(context.request)
-                var evidence = context.userEvidence
-                evidence["[用户：本轮]"] = context.request.question
-                object["availableUserEvidence"] = evidence
-                let payload = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-                let text = String(data: payload, encoding: .utf8) ?? "{}"
-                return NativeToolExecutionResult(
-                    text: text,
-                    details: ["kind": "learning_memory", "memoryRevision": NSNumber(value: context.request.learningContext.memoryRevision)]
-                )
-            }
-        )
-    }
-
-    private static var learningUpdate: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "weibei_update_learning_memory",
-            description: "记录或更新学习记忆。未选课程时保存到全局，已选课程时保存到该课程。先读取记忆再更新，已有条目使用读取结果中的 memoryID 短别名，新建省略。每条含 kind、text、origin 和 evidence。origin 区分 userStatement（用户自述）、observed（用户实际作答）和 agentInference（推断）。evidence 必须是可用来源标签加逐字引用；用户证据标签见读取结果，当前提问可用 [用户：本轮]。助手讲解不能证明用户已掌握。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "entries": [
-                        "type": "array",
-                        "items": [
-                            "type": "object",
-                            "properties": [
-                                "memoryID": [
-                                    "type": "string",
-                                    "description": "读取结果中的 memoryID 短别名；新建时省略。",
-                                ],
-                                "kind": [
-                                    "type": "string",
-                                    "enum": [
-                                        "goal",
-                                        "progress",
-                                        "understood",
-                                        "confusion",
-                                        "nextStep",
-                                        "summary",
-                                        "preference",
-                                    ],
-                                ],
-                                "text": ["type": "string"],
-                                "origin": ["type": "string", "enum": ["userStatement", "observed", "agentInference"]],
-                                "evidence": ["type": "string", "description": "真实来源标签加原文摘录，不得自行生成引文"],
-                            ],
-                            "required": ["kind", "text", "origin", "evidence"],
-                        ],
-                    ],
-                    "resolutions": [
-                        "type": "array",
-                        "items": [
-                            "type": "object",
-                            "properties": [
-                                "memoryID": [
-                                    "type": "string",
-                                    "description": "读取结果中的现有 memoryID 短别名。",
-                                ],
-                                "text": ["type": "string"],
-                                "evidence": ["type": "string"],
-                            ],
-                            "required": ["memoryID", "evidence"],
-                        ],
-                    ],
-                ],
-                "required": ["entries"],
-            ]),
-            execute: { arguments, context in
-                try requireNonBlankResolutionIDs(arguments["resolutions"] as? [Any] ?? [])
-                guard let revision = context.lastReadMemoryRevision else {
-                    throw NativeLLMFailure(code: "read_required", message: "请先读取学习记忆，再提交更新。")
-                }
-                guard revision == context.request.learningContext.memoryRevision else {
-                    throw NativeLLMFailure(code: "revision_mismatch", message: "学习记忆已变化，请重新读取后更新。")
-                }
-                let aliases = context.stateAliases ?? NativeStateAliases(request: context.request)
-                let entries = try resolveAliases(in: arguments["entries"] as? [Any] ?? [], key: "memoryID", resolve: aliases.memoryID(for:))
-                let resolutions = try resolveAliases(in: arguments["resolutions"] as? [Any] ?? [], key: "memoryID", resolve: aliases.memoryID(for:))
-                var details: [String: Any] = [
-                    "kind": "learning_update",
-                    "contextRevision": context.request.contextRevision,
-                    "memoryRevision": NSNumber(value: revision),
-                    "suggestedNext": [],
-                    "entries": omittingBlankIDs(in: entries, key: "memoryID"),
-                    "resolutions": resolutions,
-                ]
-                try requireDecodableLearningUpdate(details)
-                guard let persist = context.liveStores.persistLearningUpdate,
-                      let update = StudyAgentProposalDecoding.learningUpdate(from: details) else {
-                    throw NativeLLMFailure(code: "store_unavailable", message: "当前无法保存学习记忆。")
-                }
-                for entry in update.entries {
-                    try validateMemoryEvidence(entry.evidence, origin: entry.origin, kind: entry.kind, context: context)
-                }
-                for resolution in update.resolutions {
-                    try validateMemoryEvidence(resolution.evidence, origin: .observed, kind: .progress, context: context)
-                }
-                let receipt = await persist(update)
-                guard receipt.accepted, let applied = receipt.memoryUpdate else {
-                    return NativeToolExecutionResult(text: try receiptText(receipt), isError: true)
-                }
-                details["appliedMemoryUpdate"] = [
-                    "memoryIDs": applied.memoryIDs.map { $0.uuidString.lowercased() },
-                    "summary": applied.summary,
-                    "texts": applied.texts,
-                ]
-                return NativeToolExecutionResult(
-                    text: try receiptText(receipt),
-                    details: details
-                )
-            }
-        )
-    }
-
-    private static var courseProfileUpdate: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "weibei_course_profile_update",
-            description: "把用户自述掌握状态写入课程知识档案。更新已有条目时使用读取结果中的 entryID 短别名；新建时省略 entryID。kind=concept，text 以「用户自述：」开头，checkpoint 用 userRequested。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "checkpoint": [
-                        "type": "string",
-                        "enum": [
-                            "sectionCompleted",
-                            "topicCompleted",
-                            "crossSourceConnection",
-                            "beforeContextSwitch",
-                            "userRequested",
-                        ],
-                    ],
-                    "entries": [
-                        "type": "array",
-                        "items": [
-                            "type": "object",
-                            "properties": [
-                                "entryID": [
-                                    "type": "string",
-                                    "description": "读取结果中的 entryID 短别名；新建时省略。",
-                                ],
-                                "kind": [
-                                    "type": "string",
-                                    "enum": ["concept"],
-                                ],
-                                "text": ["type": "string"],
-                            ],
-                            "required": ["kind", "text"],
-                        ],
-                    ],
-                    "removedEntryIDs": ["type": "array", "items": ["type": "string"]],
-                ],
-                "required": ["checkpoint"],
-            ]),
-            execute: { arguments, context in
-                guard context.request.projectScope.courseID != nil else {
-                    throw NativeLLMFailure(code: "missing_course", message: "当前没有课程，不能更新课程档案。")
-                }
-                guard let checkpoint = arguments["checkpoint"] as? String else {
-                    throw NativeLLMFailure(
-                        code: "invalid_arguments",
-                        message: "缺少参数 checkpoint"
-                    )
-                }
-                let aliases = context.stateAliases ?? NativeStateAliases(request: context.request)
-                let entries = try resolveAliases(
-                    in: arguments["entries"] as? [Any] ?? [],
-                    key: "entryID",
-                    resolve: aliases.profileID(for:)
-                )
-                let removedEntryIDs = try ((arguments["removedEntryIDs"] as? [String])
-                    ?? (arguments["removedEntryIDs"] as? [Any])?.compactMap { $0 as? String }
-                    ?? []).map { alias in
-                        guard let id = aliases.profileID(for: alias) else {
-                            throw NativeLLMFailure(code: "invalid_arguments", message: "entryID 不属于当前课程档案")
-                        }
-                        return id
-                    }
-                var details: [String: Any] = [
-                    "kind": "course_profile_update",
-                    "contextRevision": context.request.contextRevision,
-                    "profileRevision": NSNumber(value: context.request.courseProfile.revision),
-                    "checkpoint": checkpoint,
-                    "entries": entries,
-                    "removedEntryIDs": removedEntryIDs,
-                ]
-                try requireDecodableCourseProfileUpdate(details)
-                guard let persist = context.liveStores.persistCourseProfileUpdate,
-                      let update = StudyAgentProposalDecoding.courseProfileUpdate(from: details) else {
-                    throw NativeLLMFailure(code: "store_unavailable", message: "当前无法保存课程档案。")
-                }
-                let receipt = await persist(update)
-                guard receipt.accepted, let applied = receipt.profileUpdate else {
-                    return NativeToolExecutionResult(text: try receiptText(receipt), isError: true)
-                }
-                details["appliedProfileUpdate"] = [
-                    "entryIDs": applied.entryIDs.map { $0.uuidString.lowercased() },
-                    "summary": applied.summary,
-                    "texts": applied.texts,
-                ]
-                return NativeToolExecutionResult(
-                    text: try receiptText(receipt),
-                    details: details
-                )
-            }
-        )
-    }
-
-    private static var noteProposal: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "weibei_note_proposal",
-            description: "整理笔记内容并交给魏碑执行。evidence 是字符串数组，每条须以当前材料、笔记或选区的真实来源标签开头。用户明确要求写进笔记时 userRequested=true；否则传 false，作为待确认建议。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "markdown": ["type": "string"],
-                    "evidence": ["type": "array", "items": ["type": "string"]],
-                    "userRequested": ["type": "boolean"],
-                ],
-                "required": ["markdown", "evidence", "userRequested"],
-            ]),
-            execute: { arguments, context in
-                let markdown = arguments["markdown"] as? String ?? ""
-                let evidence = stringList(arguments["evidence"])
-                let userRequested = arguments["userRequested"] as? Bool == true
-                guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !evidence.isEmpty else {
-                    throw NativeLLMFailure(code: "empty_proposal", message: "笔记建议必须包含非空 Markdown 和至少一条证据")
-                }
-                let proposal = StudyAgentNoteProposal(markdown: markdown, evidence: evidence,
-                    contextRevision: context.request.contextRevision, userRequested: userRequested)
-                guard let perform = context.liveStores.performNoteProposal else {
-                    throw NativeLLMFailure(code: "store_unavailable", message: "当前无法提交笔记内容，尚未保存。")
-                }
-                let receipt = await perform(proposal)
-                var result = NativeToolExecutionResult(text: try receiptText(receipt), isError: !receipt.accepted)
-                if receipt.action?.state == .executed, let noteID = receipt.action?.targetItemID {
-                    result.details["persistedNote"] = StudyAgentPersistedNoteRef(itemID: noteID, title: receipt.message)
-                }
-                return result
-            }
-        )
-    }
-
-    private static var relationProposal: NativeToolDefinition {
-        NativeToolDefinition(
-            name: "weibei_relation_proposal",
-            description: "关联本次提问所属课程内已保存的笔记与材料。noteItemID 使用读取结果或当前笔记提示中的短别名。用户明确要求关联时 userRequested=true，实际建立后返回结果；否则传 false，只保留待采用建议。笔记尚未落库时不要调用。",
-            schema: NativeJSONSchema([
-                "type": "object",
-                "properties": [
-                    "noteItemID": ["type": "string"],
-                    "sourceItemID": ["type": "string"],
-                    "userRequested": ["type": "boolean"],
-                ],
-                "required": ["noteItemID", "sourceItemID", "userRequested"],
-            ]),
-            execute: { arguments, context in
-                let aliases = context.stateAliases ?? NativeStateAliases(request: context.request)
-                guard let noteAlias = string(arguments["noteItemID"]),
-                      let noteID = aliases.itemID(for: noteAlias),
-                      let sourceAlias = string(arguments["sourceItemID"]) else {
-                    throw NativeLLMFailure(code: "invalid_arguments", message: "关联需要当前课程内已保存的笔记别名和材料编号。")
-                }
-                let sourceID = aliases.itemID(for: sourceAlias) ?? sourceAlias
-                let proposal = StudyAgentRelationProposal(noteItemID: noteID, sourceItemID: sourceID,
-                    contextRevision: context.request.contextRevision, userRequested: arguments["userRequested"] as? Bool == true)
-                guard let perform = context.liveStores.performRelationProposal else {
-                    throw NativeLLMFailure(code: "store_unavailable", message: "当前无法提交关联，尚未建立。")
-                }
-                let receipt = await perform(proposal)
-                return NativeToolExecutionResult(text: try receiptText(receipt), isError: !receipt.accepted)
-            }
-        )
+        guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue > 0, n.doubleValue.rounded() == n.doubleValue, let v = Int(exactly: n.doubleValue) else { throw NativeLLMFailure(code: "invalid_arguments", message: "数量需要是正整数") }
+        return min(v, maximum)
     }
 
     private static func receiptText(_ receipt: NativeStorePersistReceipt) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        var object = try JSONSerialization.jsonObject(with: encoder.encode(receipt)) as! [String: Any]
-        for (key, ids) in [("memoryUpdate", "memoryIDs"), ("profileUpdate", "entryIDs")] {
-            if var update = object[key] as? [String: Any] {
-                update.removeValue(forKey: ids)
-                object[key] = update
+        var obj: [String: Any] = ["status": receipt.status.rawValue, "message": receipt.message]
+        if let m = receipt.memoryUpdate { obj["memoryUpdate"] = ["summary": m.summary, "texts": m.texts] }
+        if let p = receipt.profileUpdate { obj["profileUpdate"] = ["summary": p.summary, "texts": p.texts] }
+        if let a = receipt.action {
+            var action: [String: Any] = ["state": a.state.rawValue]
+            if let t = a.targetItemID { action["targetItemID"] = t }
+            if let s = a.sourceItemID { action["sourceItemID"] = s }
+            obj["action"] = action
+        }
+        return try sortedJSON(obj)
+    }
+
+    private static func validateMemoryEvidence(_ evidence: String, origin: LearningMemoryOrigin, kind: LearningMemoryKind, context: NativeToolExecutionContext) throws {
+        func quotes(_ label: String, _ text: String) -> Bool { evidence.hasPrefix(label) && (String(evidence.dropFirst(label.count)).trimmedNonEmpty.map(text.contains) ?? false) }
+        if userEvidence(for: context).contains(where: { quotes($0.key, $0.value) }) { return }
+        if origin == .agentInference, kind != .understood, context.request.knownSources.contains(where: { quotes($0.label, $0.excerpt) }) { return }
+        throw NativeLLMFailure(code: "invalid_evidence", message: "证据必须逐字引用实际用户消息或已读取来源。自述、作答表现和已经掌握必须有用户原话，不能用助手讲解代替。")
+    }
+
+    private static func resolveAliases(in entries: [Any], key: String, resolve: (String) -> String?) throws -> [Any] {
+        try entries.map { raw in
+            guard var entry = raw as? [String: Any], let value = entry[key] as? String else { return raw }
+            guard let trimmed = value.trimmedNonEmpty else {
+                entry[key] = nil
+                return entry
             }
-        }
-        if let action = receipt.action {
-            var result: [String: Any] = ["state": action.state.rawValue]
-            result["targetItemID"] = action.targetItemID
-            result["sourceItemID"] = action.sourceItemID
-            object["action"] = result
-        }
-        return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
-    }
-
-    private static func validateMemoryEvidence(
-        _ evidence: String, origin: LearningMemoryOrigin, kind: LearningMemoryKind,
-        context: NativeToolExecutionContext
-    ) throws {
-        var userEvidence = context.userEvidence
-        userEvidence["[用户：本轮]"] = context.request.question
-        func quotes(_ label: String, _ text: String) -> Bool {
-            guard evidence.hasPrefix(label) else { return false }
-            let quote = evidence.dropFirst(label.count).trimmingCharacters(in: .whitespacesAndNewlines)
-            return !quote.isEmpty && text.contains(quote)
-        }
-        if userEvidence.contains(where: { quotes($0.key, $0.value) }) { return }
-        if origin == .agentInference, kind != .understood,
-           context.request.knownSources.contains(where: { quotes($0.label, $0.excerpt) }) { return }
-        throw NativeLLMFailure(code: "invalid_evidence",
-            message: "证据必须逐字引用实际用户消息或已读取来源。自述、作答表现和已经掌握必须有用户原话，不能用助手讲解代替。")
-    }
-
-    private static func hostTool(
-        name: String,
-        description: String,
-        schema: NativeJSONSchema,
-        makeRequest: @escaping @Sendable ([String: Any], NativeToolExecutionContext) throws -> StudyAgentHostToolRequest
-    ) -> NativeToolDefinition {
-        NativeToolDefinition(
-            name: name,
-            description: description,
-            schema: schema,
-            execute: { arguments, context in
-                guard let handler = context.hostToolHandler else {
-                    throw NativeLLMFailure(code: "no_host", message: "当前 Chat 没有可用的课程查询宿主")
-                }
-                let request = try makeRequest(arguments, context)
-                let result = (context.stateAliases ?? NativeStateAliases(request: context.request))
-                    .projected(try await handler(request))
-                let data = try JSONEncoder().encode(result)
-                let text = String(data: data, encoding: .utf8) ?? "{}"
-                return NativeToolExecutionResult(
-                    text: text,
-                    details: [
-                        "kind": name.replacingOccurrences(of: "weibei_", with: ""),
-                        "contextRevision": context.request.contextRevision,
-                    ]
-                )
-            }
-        )
-    }
-
-    private static func string(_ raw: Any?) -> String? {
-        guard let value = raw as? String else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func stringList(_ raw: Any?) -> [String] {
-        if let values = raw as? [String] {
-            return values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        }
-        if let value = string(raw) {
-            return [value]
-        }
-        return []
-    }
-
-    private static func omittingBlankIDs(in entries: [Any], key: String) -> [Any] {
-        entries.map { raw in
-            guard var entry = raw as? [String: Any] else { return raw }
-            if let value = entry[key] as? String,
-               value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                entry.removeValue(forKey: key)
-            }
-            return entry
-        }
-    }
-
-    private static func resolveAliases(
-        in entries: [Any],
-        key: String,
-        resolve: (String) -> String?
-    ) throws -> [Any] {
-        try omittingBlankIDs(in: entries, key: key).map { raw in
-            guard var entry = raw as? [String: Any], let alias = string(entry[key]) else { return raw }
-            guard let id = resolve(alias) else {
-                throw NativeLLMFailure(code: "invalid_arguments", message: "\(key) 不属于当前范围")
-            }
+            guard let id = resolve(trimmed) else { throw NativeLLMFailure(code: "invalid_arguments", message: "\(key) 不属于当前范围") }
             entry[key] = id
             return entry
         }
     }
 
-    private static func requireNonBlankResolutionIDs(_ resolutions: [Any]) throws {
-        for (index, raw) in resolutions.enumerated() {
-            guard let resolution = raw as? [String: Any] else { continue }
-            let memoryID = (resolution["memoryID"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if memoryID.isEmpty {
-                throw NativeLLMFailure(
-                    code: "invalid_arguments",
-                    message: "resolutions[\(index)].memoryID 必须是 weibei_read_learning_memory 返回的现有 id，不能为空，也不能自己编。"
-                )
-            }
+    private static func updateShapeError(_ details: [String: Any], label: String, validKind: (String) -> Bool, kindRule: String, fallback: String) -> String {
+        guard let rawEntries = details["entries"] as? [Any] else { return "\(label)写入无法解析：entries 必须是数组。" }
+        let problems = rawEntries.enumerated().flatMap { i, raw -> [String] in
+            guard let e = raw as? [String: Any] else { return ["entries[\(i)] 必须是对象"] }
+            return (!validKind(e["kind"] as? String ?? "") ? ["entries[\(i)].kind 必须是 \(kindRule)"] : []) + (e["text"] as? String == nil ? ["entries[\(i)].text 必须是字符串"] : [])
         }
-    }
-
-    private static func requireDecodableLearningUpdate(_ details: [String: Any]) throws {
-        guard StudyAgentProposalDecoding.learningUpdate(from: details) != nil else {
-            throw NativeLLMFailure(code: "invalid_arguments", message: learningUpdateShapeError(details))
-        }
-    }
-
-    private static func requireDecodableCourseProfileUpdate(_ details: [String: Any]) throws {
-        guard StudyAgentProposalDecoding.courseProfileUpdate(from: details) != nil else {
-            throw NativeLLMFailure(code: "invalid_arguments", message: courseProfileUpdateShapeError(details))
-        }
-    }
-
-    private static func learningUpdateShapeError(_ details: [String: Any]) -> String {
-        var problems: [String] = []
-        if details["suggestedNext"] as? [String] == nil {
-            problems.append("suggestedNext 必须是字符串数组")
-        }
-        if details["resolutions"] as? [Any] == nil {
-            problems.append("resolutions 必须是数组")
-        }
-        guard let rawEntries = details["entries"] as? [Any] else {
-            problems.append("entries 必须是数组")
-            return "学习记忆写入无法解析：\(problems.joined(separator: "；"))。每条 entries 需要 kind（goal/progress/understood/confusion/nextStep/summary/preference）和 text。"
-        }
-        for (index, raw) in rawEntries.enumerated() {
-            guard let entry = raw as? [String: Any] else {
-                problems.append("entries[\(index)] 必须是对象")
-                continue
-            }
-            let kind = entry["kind"] as? String ?? ""
-            if LearningMemoryKind(rawValue: kind) == nil {
-                problems.append("entries[\(index)].kind 必须是 goal/progress/understood/confusion/nextStep/summary/preference")
-            }
-            if entry["text"] as? String == nil {
-                problems.append("entries[\(index)].text 必须是字符串")
-            }
-        }
-        if problems.isEmpty {
-            return "学习记忆写入无法解析。期望 entries 每条含 kind 和 text；更新已有记忆时使用 weibei_read_learning_memory 返回的短别名。"
-        }
-        return "学习记忆写入无法解析：\(problems.joined(separator: "；"))。每条 entries 需要 kind 和 text。"
-    }
-
-    private static func courseProfileUpdateShapeError(_ details: [String: Any]) -> String {
-        var problems: [String] = []
-        let rawEntries: [Any]
-        if let typed = details["entries"] as? [Any] {
-            rawEntries = typed
-        } else if details["entries"] == nil {
-            rawEntries = []
-        } else {
-            problems.append("entries 必须是对象数组")
-            rawEntries = []
-        }
-        for (index, raw) in rawEntries.enumerated() {
-            guard let entry = raw as? [String: Any] else {
-                problems.append("entries[\(index)] 必须是对象")
-                continue
-            }
-            let kind = entry["kind"] as? String ?? ""
-            if CourseKnowledgeProfileEntryKind(rawValue: kind) == nil {
-                problems.append("entries[\(index)].kind 必须是 concept，不要用 userStatement")
-            }
-            if entry["text"] as? String == nil {
-                problems.append("entries[\(index)].text 必须是字符串")
-            }
-        }
-        if problems.isEmpty {
-            return "课程知识档案写入无法解析。期望 entries 每条含 kind=concept 和 text（以「用户自述：」开头）。"
-        }
-        return "课程知识档案写入无法解析：\(problems.joined(separator: "；"))。自述掌握用 kind=concept、text 以「用户自述：」开头。"
-    }
-
-    private static func bool(_ raw: Any?, default defaultValue: Bool) -> Bool {
-        if let value = raw as? Bool { return value }
-        if let text = string(raw)?.lowercased() {
-            if text == "true" || text == "1" { return true }
-            if text == "false" || text == "0" { return false }
-        }
-        return defaultValue
-    }
-
-    private static func int(_ raw: Any?, default defaultValue: Int, range: ClosedRange<Int>? = nil) -> Int {
-        let value: Int
-        if let number = raw as? Int {
-            value = number
-        } else if let number = raw as? NSNumber, !(raw is Bool) {
-            value = number.intValue
-        } else {
-            value = defaultValue
-        }
-        if let range { return min(max(value, range.lowerBound), range.upperBound) }
-        return value
+        return problems.isEmpty ? fallback : "\(label)写入无法解析：\(problems.joined(separator: "；"))。"
     }
 }
 
-
 /// User-facing activity details use selected fields, never whole tool payloads.
 public enum NativeToolActivityPresentation {
-    public static func activity(id: String, name: String, arguments: [String: Any],
-                                context: NativeToolExecutionContext, result: NativeToolExecutionResult? = nil, textOffset: Int? = nil) -> AgentToolActivity {
-        func text(_ key: String) -> String? { arguments[key] as? String }
-        func short(_ value: String) -> String { String(value.prefix(240)) }
-        func ui(_ chinese: String, _ english: String) -> String { context.request.language.text(chinese, english) }
-        func item(_ key: String) -> String {
-            guard let id = text(key) else { return context.request.materialTitle.isEmpty ? ui("当前文稿", "Current document") : context.request.materialTitle }
-            let persistent = context.persistentAssetIDsByContextID[id] ?? id
-            return context.request.courseContext.items.first { $0.id == id || $0.id == persistent }?.title
-                ?? context.request.projectScope.items.first { $0.itemID == persistent }?.title ?? ui("指定文稿", "Chosen document")
+    private static let staticDetails: [String: (String, String)] = ["render_ui": ("当前回答中的互动内容", "Interactive content in this answer"), "weibei_read_discussion": ("读取选定讨论中的真实问答", "Reading the selected discussion")]
+    private static let staticSummaries: [String: (String, String)] = ["weibei_relation_proposal": ("关联建议已准备，尚未建立关系", "Link suggestion is ready and not applied yet"), "render_ui": ("互动内容已提交到当前回答", "Interactive content added to this answer"), "$web_search": ("搜索参数已回传，等待服务端结果", "Search sent, waiting for the service")]
+
+    public static func activity(id: String, name: String, arguments: [String: Any], context: NativeToolExecutionContext, result: NativeToolExecutionResult? = nil, textOffset: Int? = nil) -> AgentToolActivity {
+        let ui = context.request.language.text
+        func text(_ k: String) -> String? { arguments[k] as? String }
+        func short(_ v: String) -> String { String(v.prefix(240)) }
+        func item(_ k: String) -> String {
+            guard let id = text(k) else { return context.request.materialTitle.isEmpty ? ui("当前文稿", "Current document") : context.request.materialTitle }
+            let p = context.persistentAssetIDsByContextID[id] ?? id
+            return context.request.courseContext.items.first { $0.id == id || $0.id == p }?.title ?? context.request.projectScope.items.first { $0.itemID == p }?.title ?? ui("指定文稿", "Chosen document")
         }
-        let scope: String
-        switch text("scope") {
-        case "library": scope = ui("整个资料库", "Whole library")
-        case "material": scope = item("scopeID")
-        default: scope = context.request.projectScope.courseTitle ?? ui("当前课程", "Current course")
-        }
-        let entries = arguments["entries"] as? [[String: Any]] ?? []
-        let entryText = entries.compactMap { $0["text"] as? String }.joined(separator: "；")
-        let detail: String
-        switch name {
-        case "load_skill":
-            let name = text("id").flatMap { context.liveStores.skillRegistry.pack(named: $0)?.manifest.name } ?? ui("指定技能", "Chosen skill")
-            detail = name + (text("resource") == nil ? "" : ui(" · 参考指引", " · reference"))
-        case "create_document": detail = (text("title") ?? ui("新文稿", "New document")) + " · " + (text("format") ?? "markdown")
-        case "delegate": detail = text("task") ?? ui("子任务", "Subtask")
-        case "render_ui": detail = ui("当前回答中的互动内容", "Interactive content in this answer")
-        case "weibei_visual_asset": detail = context.request.materialTitle.isEmpty ? ui("当前文稿图像", "Current document image") : context.request.materialTitle + ui(" · 图像", " · image")
-        case "weibei_course_map": detail = scope + (text("name").map { " · " + $0 } ?? ui(" · 文稿目录", " · document list"))
-        case "weibei_search_workspace": detail = scope + " · “" + (text("query") ?? "") + "”"
-        case "weibei_course_read":
-            detail = item("itemID") + ((arguments["page"] as? Int).map { ui(" · 第 \($0) 页", " · page \($0)") }
-                ?? text("location").map { " · " + $0 } ?? (text("cursor") == nil ? ui(" · 从开头读取", " · from the start") : ui(" · 继续读取", " · continue reading")))
-        case "weibei_find_discussions":
-            detail = (arguments["allChats"] as? Bool == true ? ui("全部对话", "All chats") : ui("当前相关讨论", "Related discussion")) + (text("query").map { " · “" + $0 + "”" } ?? "")
-        case "weibei_read_discussion": detail = ui("读取选定讨论中的真实问答", "Reading the selected discussion")
-        case "weibei_web_open": detail = text("url") ?? ui("指定网页", "Chosen page")
-        case "weibei_course_retry_failed_pdf_pages": detail = item("itemID") + ui(" · 识别失败的页面", " · pages that failed to read")
-        case "weibei_read_learning_memory": detail = (context.request.projectScope.courseTitle ?? ui("当前课程", "Current course")) + ui(" · 学习记忆与上次位置", " · study memory and last position")
-        case "weibei_update_learning_memory", "weibei_course_profile_update":
-            detail = entryText.isEmpty ? ui("更新已记录的学习状态", "Updating recorded study status") : entryText
-        case "weibei_note_proposal":
-            detail = (context.request.noteTitle.isEmpty ? ui("目标笔记", "Target note") : context.request.noteTitle) + " · " + (text("markdown") ?? "")
-        case "weibei_relation_proposal": detail = item("noteItemID") + " ↔ " + item("sourceItemID")
-        case "$web_search": detail = text("query") ?? ui("模型请求的网络搜索", "Web search requested by the model")
-        default: detail = ui("工具请求", "Tool request")
+        let scope = text("scope") == "library" ? ui("整个资料库", "Whole library") : text("scope") == "material" ? item("scopeID") : (context.request.projectScope.courseTitle ?? ui("当前课程", "Current course"))
+        let entryText = (arguments["entries"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "；")
+        let detail: String = if let pair = staticDetails[name] { ui(pair.0, pair.1) } else {
+            switch name {
+            case "load_skill": (text("id").flatMap { context.liveStores.skillRegistry.pack(named: $0)?.manifest.name } ?? ui("指定技能", "Chosen skill")) + (text("resource") == nil ? "" : ui(" · 参考指引", " · reference"))
+            case "create_document": (text("title") ?? ui("新文稿", "New document")) + " · " + (text("format") ?? "markdown")
+            case "delegate": text("task") ?? ui("子任务", "Subtask")
+            case "weibei_visual_asset": context.request.materialTitle.isEmpty ? ui("当前文稿图像", "Current document image") : context.request.materialTitle + ui(" · 图像", " · image")
+            case "weibei_course_map": scope + (text("name").map { " · " + $0 } ?? ui(" · 文稿目录", " · document list"))
+            case "weibei_search_workspace": scope + " · “" + (text("query") ?? "") + "”"
+            case "weibei_course_read": item("itemID") + ((arguments["page"] as? Int).map { ui(" · 第 \($0) 页", " · page \($0)") } ?? text("location").map { " · " + $0 } ?? (text("cursor") == nil ? ui(" · 从开头读取", " · from the start") : ui(" · 继续读取", " · continue reading")))
+            case "weibei_find_discussions": (arguments["allChats"] as? Bool == true ? ui("全部对话", "All chats") : ui("当前相关讨论", "Related discussion")) + (text("query").map { " · “" + $0 + "”" } ?? "")
+            case "weibei_web_open": text("url") ?? ui("指定网页", "Chosen page")
+            case "weibei_course_retry_failed_pdf_pages": item("itemID") + ui(" · 识别失败的页面", " · pages that failed to read")
+            case "weibei_read_learning_memory": (context.request.projectScope.courseTitle ?? ui("当前课程", "Current course")) + ui(" · 学习记忆与上次位置", " · study memory and last position")
+            case "weibei_update_learning_memory", "weibei_course_profile_update": entryText.isEmpty ? ui("更新已记录的学习状态", "Updating recorded study status") : entryText
+            case "weibei_note_proposal": (context.request.noteTitle.isEmpty ? ui("目标笔记", "Target note") : context.request.noteTitle) + " · " + (text("markdown") ?? "")
+            case "weibei_relation_proposal": item("noteItemID") + " ↔ " + item("sourceItemID")
+            case "$web_search": text("query") ?? ui("模型请求的网络搜索", "Web search requested by the model")
+            default: ui("工具请求", "Tool request")
+            }
         }
         var activity = AgentToolActivity(id: id, name: name, state: .running, detail: short(detail), textOffset: textOffset)
         guard let result else { return activity }
         activity.state = result.isError ? .failed : result.details["cancelled"] as? Bool == true ? .cancelled : .completed
-        if result.isError {
-            WeiBeiLog.workspace.error("code=tool_failed name=\(name, privacy: .public) detail=\(WeiBeiLog.truncated(result.text), privacy: .public)")
-            activity.resultSummary = ui("未能完成", "Could not finish")
+        if result.isError || activity.state == .cancelled {
+            if result.isError { WeiBeiLog.workspace.error("code=tool_failed name=\(name, privacy: .public) detail=\(WeiBeiLog.truncated(result.text), privacy: .public)") }
+            activity.resultSummary = result.isError ? ui("未能完成", "Could not finish") : short(result.text)
             return activity
         }
-        if activity.state == .cancelled {
-            activity.resultSummary = short(result.text)
-            return activity
-        }
-        let host = try? JSONDecoder().decode(StudyAgentHostToolResult.self, from: Data(result.text.utf8))
-        if let host {
-            let continuation = host.nextCursor == nil ? "" : ui(" · 还有内容可继续读取", " · more remains")
-            let titles = host.items.map { $0.item.title }.filter { !$0.isEmpty }.prefix(3).joined(separator: "、")
-            switch name {
-            case "weibei_course_map": activity.resultSummary = ui("返回 \(host.items.count) 项", "Returned \(host.items.count) items") + continuation
-            case "weibei_search_workspace": activity.resultSummary = ui("本次返回 \(host.items.count) 条", "Returned \(host.items.count) matches") + continuation
-            case "weibei_find_discussions": activity.resultSummary = ui("找到 \(host.discussions?.count ?? 0) 段讨论", "Found \(host.discussions?.count ?? 0) discussions")
-            case "weibei_read_discussion":
-                let discussions = host.discussions ?? []
-                activity.detail = short(discussions.map(\.title).joined(separator: "、"))
-                activity.resultSummary = ui("读取 \(discussions.reduce(0) { $0 + ($1.messages?.count ?? 0) }) 条消息", "Read \(discussions.reduce(0) { $0 + ($1.messages?.count ?? 0) }) messages")
-            case "weibei_web_open":
-                activity.resultSummary = short(host.webPages.map(\.title).joined(separator: "、")) + " · 返回 \(host.webPages.reduce(0) { $0 + $1.text.count }) 字" + continuation
-                activity.sourceURLs = host.webPages.map(\.url)
-            case "weibei_course_retry_failed_pdf_pages":
-                activity.resultSummary = short(host.query)
-            default: activity.resultSummary = ui("返回 \(host.items.count) 段文稿", "Returned \(host.items.count) documents") + continuation
+        if let host = result.decodedHostResult {
+            let more = host.nextCursor == nil ? "" : ui(" · 还有内容可继续读取", " · more remains"), titles = host.items.map(\.item.title).filter { !$0.isEmpty }.prefix(3).joined(separator: "、")
+            if name == "weibei_read_discussion" { activity.detail = short((host.discussions ?? []).map(\.title).joined(separator: "、")) }
+            if name == "weibei_web_open" { activity.sourceURLs = host.webPages.map(\.url) }
+            let hostSummary: String = switch name {
+            case "weibei_course_map": ui("返回 \(host.items.count) 项", "Returned \(host.items.count) items") + more
+            case "weibei_search_workspace": ui("本次返回 \(host.items.count) 条", "Returned \(host.items.count) matches") + more
+            case "weibei_find_discussions": ui("找到 \(host.discussions?.count ?? 0) 段讨论", "Found \(host.discussions?.count ?? 0) discussions")
+            case "weibei_read_discussion": ui("读取 \((host.discussions ?? []).reduce(0) { $0 + ($1.messages?.count ?? 0) }) 条消息", "Read \((host.discussions ?? []).reduce(0) { $0 + ($1.messages?.count ?? 0) }) messages")
+            case "weibei_web_open": short(host.webPages.map(\.title).joined(separator: "、")) + " · 返回 \(host.webPages.reduce(0) { $0 + $1.text.count }) 字" + more
+            case "weibei_course_retry_failed_pdf_pages": short(host.query)
+            default: ui("返回 \(host.items.count) 段文稿", "Returned \(host.items.count) documents") + more
             }
-            if !titles.isEmpty { activity.resultSummary = (activity.resultSummary ?? "") + " · " + short(titles) }
+            activity.resultSummary = titles.isEmpty ? hostSummary : hostSummary + " · " + short(titles)
             return activity
         }
-        switch name {
-        case "load_skill": activity.resultSummary = result.details["alreadyLoaded"] as? Bool == true ? ui("本对话已加载，无需重复读取", "Already loaded in this chat") : ui("技能指引已加载", "Skill guidance loaded")
-        case "weibei_read_learning_memory": activity.resultSummary = ui("读取 \(context.request.learningContext.memories.count) 条学习记忆", "Read \(context.request.learningContext.memories.count) study memories")
-        case "weibei_update_learning_memory":
-            activity.resultSummary = rememberedSummary(result, key: "appliedMemoryUpdate", waiting: ui("更新已校验，等待保存", "Update checked, waiting to save"))
-        case "weibei_course_profile_update":
-            activity.resultSummary = rememberedSummary(result, key: "appliedProfileUpdate", waiting: ui("档案更新已校验，等待保存", "Profile update checked, waiting to save"))
-        case "weibei_note_proposal":
-            activity.resultSummary = arguments["userRequested"] as? Bool == true ? ui("写入请求已登记，等待笔记保存回执", "Write requested, waiting for the note to save") : ui("建议已准备，尚未写入笔记", "Suggestion is ready and not in the note yet")
-        case "weibei_relation_proposal": activity.resultSummary = ui("关联建议已准备，尚未建立关系", "Link suggestion is ready and not applied yet")
-        case "create_document": activity.resultSummary = ui("文稿已创建 · \(result.details["byteCount"] as? Int ?? 0) 字节", "Document created · \(result.details["byteCount"] as? Int ?? 0) bytes")
-        case "delegate": activity.resultSummary = (result.details["partial"] as? Bool == true ? ui("子任务部分完成 · ", "Subtask partly done · ") : ui("子任务已返回 · ", "Subtask returned · ")) + visibleResult(result.text, fallback: ui("已返回", "Returned"))
-        case "render_ui": activity.resultSummary = ui("互动内容已提交到当前回答", "Interactive content added to this answer")
-        case "weibei_visual_asset": activity.resultSummary = ui("文稿图像已读取 · \(result.details["byteCount"] as? Int ?? 0) 字节", "Document image read · \(result.details["byteCount"] as? Int ?? 0) bytes")
-        case "$web_search": activity.resultSummary = ui("搜索参数已回传，等待服务端结果", "Search sent, waiting for the service")
-        default: activity.resultSummary = visibleResult(result.text, fallback: ui("已完成", "Done"))
+        let bytes = result.details["byteCount"] as? Int ?? 0
+        func visible(_ fallback: String) -> String { result.text.contains("{") ? fallback : short(result.text) }
+        func remembered(_ key: String, waiting: String) -> String {
+            guard let a = result.details[key] as? [String: Any] else { return waiting }
+            if let s = (a["summary"] as? String)?.trimmedNonEmpty, !s.contains("{") { return short(s) }
+            let n = (a["memoryIDs"] as? [String])?.count ?? (a["texts"] as? [String])?.count ?? (a["entryIDs"] as? [String])?.count ?? 0
+            return n > 0 ? "已记住 \(n) 条" : waiting
         }
+        let summary: String = if let pair = staticSummaries[name] { ui(pair.0, pair.1) } else {
+            switch name {
+            case "load_skill": result.details["alreadyLoaded"] as? Bool == true ? ui("本对话已加载，无需重复读取", "Already loaded in this chat") : ui("技能指引已加载", "Skill guidance loaded")
+            case "weibei_read_learning_memory": ui("读取 \(context.request.learningContext.memories.count) 条学习记忆", "Read \(context.request.learningContext.memories.count) study memories")
+            case "weibei_update_learning_memory": remembered("appliedMemoryUpdate", waiting: ui("更新已校验，等待保存", "Update checked, waiting to save"))
+            case "weibei_course_profile_update": remembered("appliedProfileUpdate", waiting: ui("档案更新已校验，等待保存", "Profile update checked, waiting to save"))
+            case "weibei_note_proposal": arguments["userRequested"] as? Bool == true ? ui("写入请求已登记，等待笔记保存回执", "Write requested, waiting for the note to save") : ui("建议已准备，尚未写入笔记", "Suggestion is ready and not in the note yet")
+            case "create_document": ui("文稿已创建 · \(bytes) 字节", "Document created · \(bytes) bytes")
+            case "delegate": (result.details["partial"] as? Bool == true ? ui("子任务部分完成 · ", "Subtask partly done · ") : ui("子任务已返回 · ", "Subtask returned · ")) + visible(ui("已返回", "Returned"))
+            case "weibei_visual_asset": ui("文稿图像已读取 · \(bytes) 字节", "Document image read · \(bytes) bytes")
+            default: visible(ui("已完成", "Done"))
+            }
+        }
+        activity.resultSummary = summary
         return activity
-    }
-
-    private static func rememberedSummary(_ result: NativeToolExecutionResult, key: String, waiting: String) -> String {
-        guard let applied = result.details[key] as? [String: Any] else { return waiting }
-        if let summary = applied["summary"] as? String {
-            let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !trimmed.contains("{") { return String(trimmed.prefix(240)) }
-        }
-        let count = (applied["memoryIDs"] as? [String])?.count
-            ?? (applied["texts"] as? [String])?.count
-            ?? (applied["entryIDs"] as? [String])?.count
-            ?? 0
-        return count > 0 ? "已记住 \(count) 条" : waiting
-    }
-
-    private static func visibleResult(_ text: String, fallback: String) -> String {
-        text.contains("{") ? fallback : String(text.prefix(240))
     }
 }

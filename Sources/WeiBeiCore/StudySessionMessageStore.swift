@@ -1,53 +1,26 @@
 import Foundation
 
-/// Per-session chat body stored beside `workspace.json`.
 public struct PersistedStudySessionMessages: Codable, Sendable {
     public static let currentSchemaVersion = 1
-
     public var schemaVersion: Int
     public var sessionID: UUID
     public var messages: [AgentMessage]
-
-    public init(
-        schemaVersion: Int = currentSchemaVersion,
-        sessionID: UUID,
-        messages: [AgentMessage]
-    ) {
-        self.schemaVersion = schemaVersion
-        self.sessionID = sessionID
-        self.messages = messages
+    public init(schemaVersion: Int = currentSchemaVersion, sessionID: UUID, messages: [AgentMessage]) {
+        (self.schemaVersion, self.sessionID, self.messages) = (schemaVersion, sessionID, messages)
     }
 }
 
 public enum StudySessionMessageFile {
-    public static let directoryName = "Sessions"
-    public static let backupFileName = "workspace.json.pre-externalization"
-
-    public static func directory(in workspaceDirectory: URL) -> URL {
-        workspaceDirectory.appendingPathComponent(directoryName, isDirectory: true)
-    }
-
-    public static func fileURL(sessionID: UUID, in workspaceDirectory: URL) -> URL {
-        directory(in: workspaceDirectory)
-            .appendingPathComponent(
-                "\(sessionID.uuidString.lowercased()).json",
-                isDirectory: false
-            )
-    }
-
-    public static func backupURL(in workspaceDirectory: URL) -> URL {
-        workspaceDirectory.appendingPathComponent(backupFileName, isDirectory: false)
-    }
-
+    public static let directoryName = "Sessions", backupFileName = "workspace.json.pre-externalization"
+    public static func directory(in workspaceDirectory: URL) -> URL { workspaceDirectory.appendingPathComponent(directoryName, isDirectory: true) }
+    public static func fileURL(sessionID: UUID, in workspaceDirectory: URL) -> URL { directory(in: workspaceDirectory).appendingPathComponent("\(sessionID.uuidString.lowercased()).json", isDirectory: false) }
+    public static func backupURL(in workspaceDirectory: URL) -> URL { workspaceDirectory.appendingPathComponent(backupFileName, isDirectory: false) }
     public static func encoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return encoder
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys]
+        return e
     }
-
-    public static func decoder() -> JSONDecoder {
-        JSONDecoder()
-    }
+    public static func decoder() -> JSONDecoder { JSONDecoder() }
 }
 
 public struct StudySessionMessageFingerprint: Equatable, Sendable {
@@ -55,58 +28,30 @@ public struct StudySessionMessageFingerprint: Equatable, Sendable {
     public var messageCount: Int
     public var lastMessageRole: AgentRole?
     public var lastMessageText: String?
-
     public init(sessionID: UUID, messages: [AgentMessage]) {
-        self.sessionID = sessionID
-        self.messageCount = messages.count
-        self.lastMessageRole = messages.last?.role
-        self.lastMessageText = messages.last?.text
+        (self.sessionID, self.messageCount, self.lastMessageRole, self.lastMessageText) = (sessionID, messages.count, messages.last?.role, messages.last?.text)
     }
-
-    public init(payload: PersistedStudySessionMessages) {
-        self.init(sessionID: payload.sessionID, messages: payload.messages)
-    }
+    public init(payload: PersistedStudySessionMessages) { self.init(sessionID: payload.sessionID, messages: payload.messages) }
 }
 
 public enum StudySessionMessageMigration {
-    /// Session count, per-session message count, and last-message role+text must match.
-    public static func validate(
-        expectedSessions: [StudySession],
-        written: [UUID: PersistedStudySessionMessages]
-    ) -> Bool {
-        guard written.count == expectedSessions.count else { return false }
-        for session in expectedSessions {
-            guard let payload = written[session.id],
-                  payload.sessionID == session.id else {
-                return false
-            }
-            let expected = StudySessionMessageFingerprint(
-                sessionID: session.id,
-                messages: session.messages
-            )
-            guard expected == StudySessionMessageFingerprint(payload: payload) else {
-                return false
-            }
+    public static func validate(expectedSessions: [StudySession], written: [UUID: PersistedStudySessionMessages]) -> Bool {
+        written.count == expectedSessions.count && expectedSessions.allSatisfy { s in
+            guard let payload = written[s.id], payload.sessionID == s.id else { return false }
+            return StudySessionMessageFingerprint(sessionID: s.id, messages: s.messages) == StudySessionMessageFingerprint(payload: payload)
         }
-        return true
     }
 }
 
 extension PersistedWorkspace {
     public func strippingEmbeddedStudySessionMessages() -> PersistedWorkspace {
         var next = self
-        next.studySessions = (studySessions ?? []).map { session in
-            var stripped = session
-            stripped.messageCount = session.messages.isEmpty
-                ? session.messageCount
-                : session.messages.count
-            stripped.messages = []
+        next.studySessions = (studySessions ?? []).map { s in
+            var stripped = s
+            (stripped.messageCount, stripped.messages) = (s.messages.isEmpty ? s.messageCount : s.messages.count, [])
             return stripped
         }
         return next
     }
-
-    public var hasEmbeddedStudySessionMessages: Bool {
-        (studySessions ?? []).contains { !$0.messages.isEmpty }
-    }
+    public var hasEmbeddedStudySessionMessages: Bool { (studySessions ?? []).contains { !$0.messages.isEmpty } }
 }

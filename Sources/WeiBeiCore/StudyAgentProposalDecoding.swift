@@ -1,138 +1,53 @@
 import Foundation
 
 /// Shared proposal-details decoders used by Agent side effects.
-/// Shape only — no mechanical limits.
 public enum StudyAgentProposalDecoding {
-    public static func learningUpdate(from details: [String: Any]) -> StudyAgentLearningUpdate? {
-        guard details["kind"] as? String == "learning_update",
-              let revision = details["contextRevision"] as? String,
-              let memoryRevision = uint64(details["memoryRevision"]),
-              let rawEntries = details["entries"] as? [Any],
-              let rawResolutions = details["resolutions"] as? [Any],
-              let suggestedNext = details["suggestedNext"] as? [String] else {
-            return nil
+    private struct LearningPayload: Decodable {
+        struct Resolution: Decodable {
+            let memoryID, evidence: String
+            let text: String?
         }
+        let kind, contextRevision: String
+        let memoryRevision: UInt64
         let sessionSummary: String?
-        if let raw = details["sessionSummary"] {
-            guard let value = raw as? String else { return nil }
-            sessionSummary = value
-        } else {
-            sessionSummary = nil
-        }
         let suggestedPhase: StudyPhase?
-        if let raw = details["suggestedPhase"] {
-            guard let value = raw as? String, let phase = StudyPhase(rawValue: value) else { return nil }
-            suggestedPhase = phase
-        } else {
-            suggestedPhase = nil
-        }
-        var entries: [StudyAgentMemoryUpdateEntry] = []
-        for rawEntry in rawEntries {
-            guard let entry = rawEntry as? [String: Any],
-                  let kindRaw = entry["kind"] as? String,
-                  let kind = LearningMemoryKind(rawValue: kindRaw),
-                  let text = entry["text"] as? String,
-                  let evidence = entry["evidence"] as? String,
-                  let originRaw = entry["origin"] as? String,
-                  let origin = LearningMemoryOrigin(rawValue: originRaw) else {
-                return nil
-            }
-            let memoryID: String?
-            if let rawMemoryID = entry["memoryID"] {
-                guard let value = rawMemoryID as? String else { return nil }
-                memoryID = value
-            } else {
-                memoryID = nil
-            }
-            entries.append(
-                StudyAgentMemoryUpdateEntry(
-                    memoryID: memoryID,
-                    kind: kind,
-                    text: text,
-                    evidence: evidence,
-                    origin: origin
-                )
-            )
-        }
-        var resolutions: [StudyAgentMemoryResolution] = []
-        for rawResolution in rawResolutions {
-            guard let resolution = rawResolution as? [String: Any],
-                  let memoryID = resolution["memoryID"] as? String,
-                  let text = resolution["text"] as? String ?? resolution["evidence"] as? String,
-                  let evidence = resolution["evidence"] as? String else {
-                return nil
-            }
-            resolutions.append(
-                StudyAgentMemoryResolution(memoryID: memoryID, text: text, evidence: evidence)
-            )
-        }
+        let suggestedNext: [String]
+        let entries: [StudyAgentMemoryUpdateEntry]
+        let resolutions: [Resolution]
+    }
+
+    private struct ProfilePayload: Decodable {
+        let kind, contextRevision, checkpoint: String
+        let profileRevision: UInt64
+        let entries: [StudyAgentCourseProfileUpdateEntry]?
+        let removedEntryIDs: [String]?
+    }
+
+    private static let decoder = JSONDecoder()
+    private static func decode<T: Decodable>(_ type: T.Type, from details: [String: Any]) -> T? {
+        guard JSONSerialization.isValidJSONObject(details),
+              let data = try? JSONSerialization.data(withJSONObject: details) else { return nil }
+        return try? decoder.decode(type, from: data)
+    }
+
+    public static func learningUpdate(from details: [String: Any]) -> StudyAgentLearningUpdate? {
+        guard !(details["sessionSummary"] is NSNull), !(details["suggestedPhase"] is NSNull),
+              !(details["entries"] as? [[String: Any]] ?? []).contains(where: { $0["memoryID"] is NSNull }),
+              let p = decode(LearningPayload.self, from: details), p.kind == "learning_update" else { return nil }
         return StudyAgentLearningUpdate(
-            contextRevision: revision,
-            memoryRevision: memoryRevision,
-            sessionSummary: sessionSummary,
-            suggestedPhase: suggestedPhase,
-            suggestedNext: suggestedNext,
-            entries: entries,
-            resolutions: resolutions
+            contextRevision: p.contextRevision, memoryRevision: p.memoryRevision,
+            sessionSummary: p.sessionSummary, suggestedPhase: p.suggestedPhase,
+            suggestedNext: p.suggestedNext, entries: p.entries,
+            resolutions: p.resolutions.map { .init(memoryID: $0.memoryID, text: $0.text ?? $0.evidence, evidence: $0.evidence) }
         )
     }
 
     public static func courseProfileUpdate(from details: [String: Any]) -> StudyAgentCourseProfileUpdate? {
-        guard details["kind"] as? String == "course_profile_update",
-              let revision = details["contextRevision"] as? String,
-              let profileRevision = uint64(details["profileRevision"]),
-              let checkpoint = details["checkpoint"] as? String else {
-            return nil
-        }
-        let rawEntries: [Any]
-        if let typed = details["entries"] as? [[String: Any]] {
-            rawEntries = typed
-        } else if let any = details["entries"] as? [Any] {
-            rawEntries = any
-        } else if details["entries"] == nil {
-            rawEntries = []
-        } else {
-            return nil
-        }
-        let removedEntryIDs: [String]
-        if let ids = details["removedEntryIDs"] as? [String] {
-            removedEntryIDs = ids
-        } else if details["removedEntryIDs"] == nil {
-            removedEntryIDs = []
-        } else {
-            return nil
-        }
-        var entries: [StudyAgentCourseProfileUpdateEntry] = []
-        for raw in rawEntries {
-            guard let rawEntry = raw as? [String: Any],
-                  let kindRaw = rawEntry["kind"] as? String,
-                  let kind = CourseKnowledgeProfileEntryKind(rawValue: kindRaw),
-                  let text = rawEntry["text"] as? String else {
-                return nil
-            }
-            entries.append(
-                StudyAgentCourseProfileUpdateEntry(
-                    entryID: rawEntry["entryID"] as? String,
-                    kind: kind,
-                    text: text
-                )
-            )
-        }
+        guard !(details["entries"] is NSNull), !(details["removedEntryIDs"] is NSNull),
+              let p = decode(ProfilePayload.self, from: details), p.kind == "course_profile_update" else { return nil }
         return StudyAgentCourseProfileUpdate(
-            contextRevision: revision,
-            profileRevision: profileRevision,
-            checkpoint: checkpoint,
-            entries: entries,
-            removedEntryIDs: removedEntryIDs
+            contextRevision: p.contextRevision, profileRevision: p.profileRevision,
+            checkpoint: p.checkpoint, entries: p.entries ?? [], removedEntryIDs: p.removedEntryIDs ?? []
         )
-    }
-
-    private static func uint64(_ raw: Any?) -> UInt64? {
-        if let number = raw as? NSNumber, !(raw is Bool), number.int64Value >= 0 {
-            return number.uint64Value
-        }
-        if let value = raw as? UInt64 { return value }
-        if let value = raw as? Int, value >= 0 { return UInt64(value) }
-        return nil
     }
 }

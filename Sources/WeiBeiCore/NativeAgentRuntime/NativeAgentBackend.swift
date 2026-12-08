@@ -1,9 +1,7 @@
 import Foundation
 
 public struct NativeStorePersistReceipt: Codable, Sendable {
-    public enum Status: String, Codable, Sendable {
-        case saved, unchanged, pending, rejected, failed
-    }
+    public enum Status: String, Codable, Sendable { case saved, unchanged, pending, rejected, failed }
     public var status: Status
     public var accepted: Bool { status == .saved || status == .unchanged || status == .pending }
     public var message: String
@@ -11,24 +9,13 @@ public struct NativeStorePersistReceipt: Codable, Sendable {
     public var profileUpdate: AgentReplyProfileUpdate?
     public var action: AgentReplyAction?
 
-    public init(
-        status: Status,
-        message: String,
-        memoryUpdate: AgentReplyMemoryUpdate? = nil,
-        profileUpdate: AgentReplyProfileUpdate? = nil,
-        action: AgentReplyAction? = nil
-    ) {
-        self.status = status
-        self.message = message
-        self.memoryUpdate = memoryUpdate
-        self.profileUpdate = profileUpdate
-        self.action = action
+    public init(status: Status, message: String, memoryUpdate: AgentReplyMemoryUpdate? = nil, profileUpdate: AgentReplyProfileUpdate? = nil, action: AgentReplyAction? = nil) {
+        (self.status, self.message, self.memoryUpdate, self.profileUpdate, self.action) = (status, message, memoryUpdate, profileUpdate, action)
     }
 
-    public static func rejected(_ message: String) -> NativeStorePersistReceipt {
-        NativeStorePersistReceipt(status: .rejected, message: message)
-    }
+    public static func rejected(_ message: String) -> NativeStorePersistReceipt { .init(status: .rejected, message: message) }
 }
+
 public struct NativeLiveStores: Sendable {
     public var learning: (@Sendable () async -> StudyAgentLearningContext)?
     public var profile: (@Sendable () async -> StudyAgentCourseProfileContext)?
@@ -40,31 +27,18 @@ public struct NativeLiveStores: Sendable {
     public var documentsRoot: URL?
     public var skillRegistry: NativeSkillRegistry
     public var startSubagent: (@Sendable (NativeSubagentRequest) async -> NativeSubagentResult)?
-    /// 写盘前的用户确认：宿主弹出确认浮层，返回 true 才落盘；false 表示用户取消。
+    public static let empty = NativeLiveStores()
 
     public init(
-        learning: (@Sendable () async -> StudyAgentLearningContext)? = nil,
-        profile: (@Sendable () async -> StudyAgentCourseProfileContext)? = nil,
+        learning: (@Sendable () async -> StudyAgentLearningContext)? = nil, profile: (@Sendable () async -> StudyAgentCourseProfileContext)? = nil,
         persistLearningUpdate: (@Sendable (StudyAgentLearningUpdate) async -> NativeStorePersistReceipt)? = nil,
         persistCourseProfileUpdate: (@Sendable (StudyAgentCourseProfileUpdate) async -> NativeStorePersistReceipt)? = nil,
         performNoteProposal: (@Sendable (StudyAgentNoteProposal) async -> NativeStorePersistReceipt)? = nil,
         performRelationProposal: (@Sendable (StudyAgentRelationProposal) async -> NativeStorePersistReceipt)? = nil,
         displayVisualization: (@Sendable (AgentVisualization, [AgentMessageContentBlock]) async -> NativeToolExecutionResult)? = nil,
-        documentsRoot: URL? = nil,
-        skillRegistry: NativeSkillRegistry = NativeSkillRegistry(),
-        startSubagent: (@Sendable (NativeSubagentRequest) async -> NativeSubagentResult)? = nil,
+        documentsRoot: URL? = nil, skillRegistry: NativeSkillRegistry = NativeSkillRegistry(), startSubagent: (@Sendable (NativeSubagentRequest) async -> NativeSubagentResult)? = nil
     ) {
-        self.learning = learning
-        self.profile = profile
-        self.persistLearningUpdate = persistLearningUpdate
-        self.persistCourseProfileUpdate = persistCourseProfileUpdate
-        self.performNoteProposal = performNoteProposal
-        self.performRelationProposal = performRelationProposal
-        self.displayVisualization = displayVisualization
-        self.documentsRoot = documentsRoot
-        self.skillRegistry = skillRegistry
-        self.startSubagent = startSubagent
+        (self.learning, self.profile, self.persistLearningUpdate, self.persistCourseProfileUpdate, self.performNoteProposal) = (learning, profile, persistLearningUpdate, persistCourseProfileUpdate, performNoteProposal)
+        (self.performRelationProposal, self.displayVisualization, self.documentsRoot, self.skillRegistry, self.startSubagent) = (performRelationProposal, displayVisualization, documentsRoot, skillRegistry, startSubagent)
     }
-
-    public static let empty = NativeLiveStores()
 }

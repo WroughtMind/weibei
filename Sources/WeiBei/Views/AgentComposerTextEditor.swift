@@ -3,17 +3,14 @@ import AppKit
 import SwiftUI
 
 final class AgentComposerNativeScrollView: NSScrollView {
-    private var appliedFocusRequest = 0
-    private var pendingFocusRequest = 0
+    private var appliedFocusRequest = 0, pendingFocusRequest = 0
 
     func applyFocusRequest(_ request: Int) {
         pendingFocusRequest = request
-        guard request != appliedFocusRequest else { return }
-        guard let textView = documentView as? NSTextView,
+        guard request != appliedFocusRequest, let textView = documentView as? NSTextView,
               let window, window.makeFirstResponder(textView) else { return }
         appliedFocusRequest = request
     }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         applyFocusRequest(pendingFocusRequest)
@@ -21,8 +18,6 @@ final class AgentComposerNativeScrollView: NSScrollView {
 }
 
 struct AgentComposerTextEditor: NSViewRepresentable {
-    /// App-wide text tier multiplier — the native input must track the same
-    /// tier as the weiBeiText-scaled placeholder drawn above it.
     @Environment(\.weiBeiTextScale) private var textScale
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
@@ -33,47 +28,25 @@ struct AgentComposerTextEditor: NSViewRepresentable {
     var focusRequest: Int
     var appearanceMode: WeiBeiAppearanceMode
     var accessibilityLabel: String
-    /// 摘抄框与对话输入框共用这个视图。只有对话输入框才响应菜单里的 ⌘↩。
     var submitsAgentDraft = true
     var acceptSuggestion: (() -> Bool)? = nil
     var submit: () -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> AgentComposerNativeScrollView {
-        let scrollView = AgentComposerNativeScrollView()
-        scrollView.borderType = .noBorder
-        scrollView.drawsBackground = false
-        scrollView.hasHorizontalScroller = false
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-
-        let textView = AgentComposerNativeTextView()
-        textView.delegate = context.coordinator
-        textView.focusChanged = { [weak coordinator = context.coordinator] focused in
-            coordinator?.setFocused(focused)
+        let scrollView = AgentComposerNativeScrollView(), textView = AgentComposerNativeTextView()
+        (scrollView.borderType, scrollView.drawsBackground, scrollView.hasHorizontalScroller, scrollView.hasVerticalScroller, scrollView.autohidesScrollers) =
+            (.noBorder, false, false, true, true)
+        (textView.delegate, textView.drawsBackground, textView.isRichText, textView.allowsUndo, textView.isHorizontallyResizable, textView.isVerticallyResizable) =
+            (context.coordinator, false, false, true, false, true)
+        (textView.autoresizingMask, textView.minSize, textView.textContainerInset, textView.string) = ([.width], .zero, .zero, text)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.focusChanged = { [weak coordinator = context.coordinator] in coordinator?.setFocused($0) }
+        if let container = textView.textContainer {
+            (container.lineFragmentPadding, container.widthTracksTextView, container.containerSize) =
+                (0, true, NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         }
-        textView.drawsBackground = false
-        textView.isRichText = false
-        textView.allowsUndo = true
-        textView.isHorizontallyResizable = false
-        textView.isVerticallyResizable = true
-        textView.autoresizingMask = [.width]
-        textView.minSize = .zero
-        textView.maxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        textView.textContainerInset = .zero
-        textView.textContainer?.lineFragmentPadding = 0
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(
-            width: 0,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        textView.string = text
         textView.setAccessibilityIdentifier("agent-composer-input")
         scrollView.documentView = textView
         applyPresentation(to: textView)
@@ -89,18 +62,15 @@ struct AgentComposerTextEditor: NSViewRepresentable {
         if !textView.hasMarkedText(), textView.string != text {
             let acceptedSuggestion = textView.string.isEmpty && hadSuggestion
             textView.string = text
-            if acceptedSuggestion {
-                textView.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
-            }
+            if acceptedSuggestion { textView.setSelectedRange(NSRange(location: text.utf16.count, length: 0)) }
         }
-        updateFocus(of: textView)
+        guard focused.wrappedValue, textView.window?.firstResponder !== textView else { return }
+        DispatchQueue.main.async { [weak textView] in
+            if let textView, self.focused.wrappedValue { textView.window?.makeFirstResponder(textView) }
+        }
     }
 
-    func sizeThatFits(
-        _ proposal: ProposedViewSize,
-        nsView scrollView: AgentComposerNativeScrollView,
-        context: Context
-    ) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView scrollView: AgentComposerNativeScrollView, context: Context) -> CGSize? {
         guard let textView = scrollView.documentView as? NSTextView else { return nil }
         let width = max(proposal.width ?? scrollView.bounds.width, 1)
         let heights = Self.heights(for: textView, width: width, lineLimit: lineLimit)
@@ -109,115 +79,51 @@ struct AgentComposerTextEditor: NSViewRepresentable {
         return CGSize(width: width, height: heights.fitted)
     }
 
-    static func heights(
-        for textView: NSTextView,
-        width: CGFloat,
-        lineLimit: ClosedRange<Int>?
-    ) -> (content: CGFloat, fitted: CGFloat) {
-        guard let textContainer = textView.textContainer,
-              let layoutManager = textView.layoutManager else {
-            return (1, 1)
-        }
+    static func heights(for textView: NSTextView, width: CGFloat, lineLimit: ClosedRange<Int>?) -> (content: CGFloat, fitted: CGFloat) {
+        guard let textContainer = textView.textContainer, let layoutManager = textView.layoutManager else { return (1, 1) }
         let resolvedWidth = max(width, 1)
-        textView.frame.size.width = resolvedWidth
-        textContainer.containerSize = NSSize(
-            width: resolvedWidth,
-            height: CGFloat.greatestFiniteMagnitude
-        )
+        (textView.frame.size.width, textContainer.containerSize) = (resolvedWidth, NSSize(width: resolvedWidth, height: CGFloat.greatestFiniteMagnitude))
         layoutManager.ensureLayout(for: textContainer)
-
-        let font = textView.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let lineHeight = layoutManager.defaultLineHeight(for: font)
-        let contentHeight = max(
-            layoutManager.usedRect(for: textContainer).height,
-            layoutManager.extraLineFragmentRect.maxY,
-            lineHeight
-        )
-        guard let lineLimit else {
-            return (contentHeight, contentHeight)
-        }
-        let minimumHeight = lineHeight * CGFloat(lineLimit.lowerBound)
-        let maximumHeight = lineHeight * CGFloat(lineLimit.upperBound)
-        return (
-            contentHeight,
-            min(max(contentHeight, minimumHeight), maximumHeight)
-        )
+        let lineHeight = layoutManager.defaultLineHeight(for: textView.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize))
+        let contentHeight = max(layoutManager.usedRect(for: textContainer).height, layoutManager.extraLineFragmentRect.maxY, lineHeight)
+        guard let lineLimit else { return (contentHeight, contentHeight) }
+        return (contentHeight, min(max(contentHeight, lineHeight * CGFloat(lineLimit.lowerBound)), lineHeight * CGFloat(lineLimit.upperBound)))
     }
 
     private func applyPresentation(to textView: NSTextView) {
-        textView.font = NSFont.systemFont(ofSize: fontSize * textScale)
-        textView.textColor = WeiBeiNativePalette.ink(for: appearanceMode)
-        textView.insertionPointColor = WeiBeiNativePalette.ink(for: appearanceMode)
+        let ink = WeiBeiNativePalette.ink(for: appearanceMode)
+        (textView.font, textView.textColor, textView.insertionPointColor) = (NSFont.systemFont(ofSize: fontSize * textScale), ink, ink)
         textView.setAccessibilityLabel(accessibilityLabel)
-    }
-
-    private func updateFocus(of textView: NSTextView) {
-        guard focused.wrappedValue,
-              textView.window?.firstResponder !== textView else { return }
-        DispatchQueue.main.async { [weak textView] in
-            guard let textView, self.focused.wrappedValue else { return }
-            textView.window?.makeFirstResponder(textView)
-        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: AgentComposerTextEditor
-
-        init(_ parent: AgentComposerTextEditor) {
-            self.parent = parent
-        }
+        init(_ parent: AgentComposerTextEditor) { self.parent = parent }
 
         func setFocused(_ value: Bool) {
-            if parent.active != value {
-                parent.active = value
-            }
-            if parent.focused.wrappedValue != value {
-                parent.focused.wrappedValue = value
-            }
+            if parent.active != value { parent.active = value }
+            if parent.focused.wrappedValue != value { parent.focused.wrappedValue = value }
         }
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            if parent.text != textView.string {
-                parent.text = textView.string
-            }
-            reportCurrentHeight(for: textView)
+            if parent.text != textView.string { parent.text = textView.string }
+            guard let scrollView = textView.enclosingScrollView, scrollView.bounds.width > 1 else { return }
+            report(height: AgentComposerTextEditor.heights(for: textView, width: scrollView.bounds.width, lineLimit: parent.lineLimit).fitted)
         }
 
         func report(height: CGFloat) {
-            guard height.isFinite,
-                  abs(parent.measuredHeight - height) > 0.5 else { return }
+            guard height.isFinite, abs(parent.measuredHeight - height) > 0.5 else { return }
             let measuredHeight = parent.$measuredHeight
-            DispatchQueue.main.async {
-                if abs(measuredHeight.wrappedValue - height) > 0.5 {
-                    measuredHeight.wrappedValue = height
-                }
-            }
-        }
-
-        private func reportCurrentHeight(for textView: NSTextView) {
-            guard let scrollView = textView.enclosingScrollView,
-                  scrollView.bounds.width > 1 else { return }
-            report(height: AgentComposerTextEditor.heights(
-                for: textView,
-                width: scrollView.bounds.width,
-                lineLimit: parent.lineLimit
-            ).fitted)
+            DispatchQueue.main.async { if abs(measuredHeight.wrappedValue - height) > 0.5 { measuredHeight.wrappedValue = height } }
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             if commandSelector == #selector(NSResponder.insertTab(_:)),
-               textView.string.isEmpty, !textView.hasMarkedText(),
-               parent.acceptSuggestion?() == true {
-                return true
-            }
+               textView.string.isEmpty, !textView.hasMarkedText(), parent.acceptSuggestion?() == true { return true }
             let isReturn = commandSelector == #selector(NSResponder.insertNewline(_:))
                 || commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))
-            guard isReturn,
-                  !textView.hasMarkedText(),
-                  NSApp.currentEvent?.modifierFlags.contains(.shift) != true else {
-                return false
-            }
+            guard isReturn, !textView.hasMarkedText(), NSApp.currentEvent?.modifierFlags.contains(.shift) != true else { return false }
             parent.submit()
             return true
         }
@@ -226,18 +132,15 @@ struct AgentComposerTextEditor: NSViewRepresentable {
 
 private final class AgentComposerNativeTextView: NSTextView {
     var focusChanged: ((Bool) -> Void)?
-
     override func becomeFirstResponder() -> Bool {
-        let became = super.becomeFirstResponder()
-        if became { focusChanged?(true) }
-        return became
+        let ok = super.becomeFirstResponder()
+        if ok { focusChanged?(true) }
+        return ok
     }
-
     override func resignFirstResponder() -> Bool {
-        let resigned = super.resignFirstResponder()
-        if resigned { focusChanged?(false) }
-        return resigned
+        let ok = super.resignFirstResponder()
+        if ok { focusChanged?(false) }
+        return ok
     }
 }
-
 #endif
