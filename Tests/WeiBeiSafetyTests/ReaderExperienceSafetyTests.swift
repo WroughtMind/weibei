@@ -27,8 +27,14 @@ final class ReaderExperienceSafetyTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(hover.expandedID, "second")
 
+        let folded = expectation(description: "Leaving both regions folds the paper")
+        withObservationTracking {
+            _ = hover.expandedID
+        } onChange: {
+            folded.fulfill()
+        }
         hover.update(false, itemID: "second", in: .unfolded)
-        try await Task.sleep(for: .milliseconds(200))
+        await fulfillment(of: [folded], timeout: 2)
         XCTAssertNil(hover.expandedID)
     }
 

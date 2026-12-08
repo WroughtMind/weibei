@@ -278,9 +278,10 @@ final class ReaderMaterialTabHover {
             hoveredIDs[region] = nil
             guard expandedID == itemID, !hoveredIDs.values.contains(itemID) else { return }
             foldTask?.cancel()
+            // The grace starts at the pointer exit, even if the main actor is busy.
+            let deadline = ContinuousClock.now + .milliseconds(80)
             foldTask = Task { @MainActor [weak self] in
-                // Give the pointer time to cross from the exposed edge onto the paper.
-                try? await Task.sleep(for: .milliseconds(80))
+                try? await Task.sleep(until: deadline, clock: .continuous)
                 guard !Task.isCancelled else { return }
                 self?.dismiss()
             }

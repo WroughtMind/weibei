@@ -196,8 +196,9 @@ final class WorkspaceToolbarAutoHide {
             setVisible(true)
             return
         }
+        let deadline = ContinuousClock.now + ToolbarHoverTiming.delay(showing: inside)
         hoverTask = Task { [weak self] in
-            try? await Task.sleep(for: ToolbarHoverTiming.delay(showing: inside))
+            try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, let self, self.pointerInside == inside else { return }
             if !inside && self.keyboardFocused && self.hasToolbarFocus { return }
             self.setVisible(inside)

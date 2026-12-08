@@ -8,24 +8,26 @@ struct ToolbarHoverRegion: ViewModifier {
     @Binding var visible: Bool
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @State private var inside = false
+    @State private var crossedAt = ContinuousClock.now
     @State private var fadeOutEnds = ContinuousClock.now
 
     func body(content: Content) -> some View {
         content
             .background {
 #if targetEnvironment(macCatalyst)
-                HoverPassThroughRegion(topEdgeInset: topEdgeInset, identifier: identifier) { inside = $0 }
+                HoverPassThroughRegion(topEdgeInset: topEdgeInset, identifier: identifier, onHoverChange: pointerChanged)
 #else
-                HoverPassThroughRegion(identifier: identifier) { inside = $0 }
+                HoverPassThroughRegion(identifier: identifier, onHoverChange: pointerChanged)
 #endif
             }
-            .task(id: inside) {
+            .task(id: crossedAt) {
                 guard inside != visible else { return }
                 // A returning pointer can still see the controls during a fade.
                 // Reverse that fade immediately, even after the leave grace.
-                let reversingFade = inside && ContinuousClock.now < fadeOutEnds
+                let reversingFade = inside && crossedAt < fadeOutEnds
                 if !reversingFade {
-                    try? await Task.sleep(for: ToolbarHoverTiming.delay(showing: inside))
+                    let deadline = crossedAt + ToolbarHoverTiming.delay(showing: inside)
+                    try? await Task.sleep(until: deadline, clock: .continuous)
                 }
                 guard !Task.isCancelled else { return }
                 let duration = ToolbarHoverTiming.duration(showing: inside, reduceMotion: reduceMotion)
@@ -34,6 +36,12 @@ struct ToolbarHoverRegion: ViewModifier {
                     .animation(duration)
                 withAnimation(reduceMotion ? nil : animation) { visible = inside }
             }
+    }
+
+    private func pointerChanged(_ isInside: Bool) {
+        guard inside != isInside else { return }
+        crossedAt = .now
+        inside = isInside
     }
 }
 
