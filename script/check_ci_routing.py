@@ -169,7 +169,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'code=true' in output.splitlines(), '移走原有应用代码仍需触发编译'
 
 # 定向诊断只运行选择的架构/场景，不覆盖 PR 门禁或启动完整检查。
-for scenario in ('picker', 'conversation', 'business'):
+for scenario in ('picker', 'toolbar', 'conversation', 'business'):
     diagnostic_jobs, _ = selected({}, event='workflow_dispatch', diagnostic=scenario)
     assert diagnostic_jobs == {'diagnostic'}
 

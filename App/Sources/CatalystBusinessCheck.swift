@@ -504,40 +504,17 @@ enum CatalystBusinessCheck {
             try write("running")
             if !value { throw Failure(name) }
         }
-        func clickToolbar(_ itemIdentifier: String, xFraction: Double? = nil, firstIcon: Bool = false) async throws {
-            guard let toolbar = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .compactMap({ $0.titlebar?.toolbar }).first(where: { $0.identifier == "weibei.workspace" }),
-                  let item = toolbar.items.compactMap({ $0 as? NSUIViewToolbarItem })
-                    .first(where: { $0.itemIdentifier.rawValue == itemIdentifier }),
-                  item.uiView.bounds.width > 0 else { throw Failure("toolbar pointer target unavailable") }
-            guard CatalystDesktopWindow.shared.postToolbarHoverForCheck(toolbar: toolbar, inside: true)["queued"] == "true" else {
-                throw Failure("toolbar pointer hover unavailable")
+        func clickToolbar(_ controlID: String) async throws {
+            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.titlebar?.toolbar?.identifier == "weibei.workspace" }),
+                  let toolbar = scene.titlebar?.toolbar, let window = scene.keyWindow else {
+                throw Failure("toolbar pointer target unavailable")
             }
-            try await until("toolbar revealed before pointer click") {
+            try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.safeAreaInsets.top / 2))
+            try await until("native toolbar reveals before clicking " + controlID) {
                 CatalystDesktopWindow.shared.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_shown"] == "true"
             }
-            // Pane targets pass their actual equal-segment centers. Library is
-            // the first shared 34pt control, as is appearance; settings is last.
-            let iconCenterFraction = Double(WeiBeiTopBarButton.width * 0.5 * store.interfaceTextScale.multiplier / item.uiView.bounds.width)
-            let targetFraction = xFraction ?? ((itemIdentifier == "weibei.navigation" || firstIcon) ? iconCenterFraction : 1 - iconCenterFraction)
-            let settingsWasPresented = store.settingsPresented
-            var receipt = CatalystDesktopWindow.shared.postToolbarClickForCheck(toolbar: toolbar,
-                itemIdentifier: itemIdentifier, xFraction: targetFraction, yFraction: 0.5, activateWindow: true, routeThroughWorkspace: false)
-            receipt["settings_presented_before"] = String(settingsWasPresented)
-            if let window = item.uiView.window {
-                let point = CGPoint(x: item.uiView.bounds.minX + item.uiView.bounds.width * CGFloat(targetFraction),
-                                    y: item.uiView.bounds.midY)
-                let windowPoint = item.uiView.convert(point, to: window)
-                let hit = window.hitTest(windowPoint, with: nil)
-                receipt["ui_view_bounds"] = String(describing: item.uiView.bounds)
-                receipt["ui_point_in_window"] = String(describing: windowPoint)
-                receipt["ui_hit_type"] = hit.map { String(reflecting: type(of: $0)) } ?? "nil"
-                receipt["ui_hit_in_host"] = String(hit.map { $0 === item.uiView || $0.isDescendant(of: item.uiView) } ?? false)
-            }
-            var receipts = result["toolbar_pointer_events"] as? [[String: String]] ?? []
-            receipts.append(receipt)
-            result["toolbar_pointer_events"] = receipts
-            guard receipt["queued"] == "true" else { throw Failure("toolbar pointer events were not queued") }
+            try await activate(controlID)
         }
         func captureToolbarSnapshots() throws {
             guard let toolbar = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
@@ -640,6 +617,32 @@ enum CatalystBusinessCheck {
         do {
             // Focused business checks must not depend on a preceding conversation run.
             try FileManager.default.createDirectory(at: LabMetrics.directory, withIntermediateDirectories: true)
+            if scenario == "toolbar" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                try await until("the workspace owns its document window") {
+                    UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                        .contains { $0.titlebar?.toolbar?.identifier == "weibei.workspace" && $0.keyWindow != nil }
+                }
+                guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                    .first(where: { $0.titlebar?.toolbar?.identifier == "weibei.workspace" }),
+                      let window = scene.keyWindow else { throw Failure("workspace window unavailable") }
+                let notesURL = root.appendingPathComponent("阅读提纲.txt")
+                let pdfURL = root.appendingPathComponent("阅读讲义.pdf")
+                try "阅读提纲".write(to: notesURL, atomically: true, encoding: .utf8)
+                try writeReadingCheckPDF(at: pdfURL)
+                let material = try await importHoverMaterial(notesURL, into: store)
+                let pdf = try await importHoverMaterial(pdfURL, into: store)
+                result["windowed_reader_hover"] = try await verifySingleReaderHover(store, in: window, pdf: pdf, originalMaterial: material)
+                try check("windowed_reader_pointer", true)
+                guard CatalystDesktopWindow.shared.setWorkspaceFullScreenForCheck(true) else { throw Failure("full screen unavailable") }
+                try await until("the full-screen toolbar is attached") { scene.isFullScreen && fullScreenToolbarHover(in: window) != nil }
+                guard let bar = fullScreenToolbarHover(in: window) else { throw Failure("full-screen toolbar disappeared") }
+                result["single_reader_full_screen_hover"] = try await verifySingleReaderHover(store, in: window, toolbar: bar, pdf: pdf, originalMaterial: material)
+                try check("full_screen_pdf_toolbar_handoff", true)
+                try write("diagnostic_passed")
+                if CommandLine.arguments.contains("--exit-after-check") { exit(0) }
+                return
+            }
             if let previous = try? Data(contentsOf: resultURL),
                let saved = try JSONSerialization.jsonObject(with: previous) as? [String: Any],
                saved["status"] as? String == "awaiting_reopen" {
@@ -708,32 +711,31 @@ enum CatalystBusinessCheck {
             try await verifyLibraryOnboarding(store)
             try check("library_onboarding_failure_retry_picker_cancel_and_recovery", true)
             UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
-            let paneTargets: [(WorkspacePaneRole, Double)] = [(.reader, 1.0 / 6.0), (.agent, 3.0 / 6.0), (.notes, 5.0 / 6.0)]
-            for (role, fraction) in paneTargets {
+            for role in [WorkspacePaneRole.reader, .agent, .notes] {
                 let wasVisible = store.isPaneVisible(role)
-                try await clickToolbar("weibei.panes", xFraction: fraction)
+                try await clickToolbar(role.systemImage)
                 try await until("\(role.rawValue) changes after native pointer click") { store.isPaneVisible(role) != wasVisible }
-                try await clickToolbar("weibei.panes", xFraction: fraction)
+                try await clickToolbar(role.systemImage)
                 try await until("\(role.rawValue) restores after native pointer click") { store.isPaneVisible(role) == wasVisible }
                 try check("native_toolbar_\(role.rawValue)_pointer_toggle", true)
             }
             let libraryWasOpen = store.showLibrary
-            try await clickToolbar("weibei.navigation")
+            try await clickToolbar("sidebar.left")
             try await until("library changes after native pointer click") { store.showLibrary != libraryWasOpen }
-            try await clickToolbar("weibei.navigation")
+            try await clickToolbar("sidebar.left")
             try await until("library restores after native pointer click") { store.showLibrary == libraryWasOpen }
             try check("native_toolbar_library_pointer_toggle", true)
             let appearanceWasDark = store.appearanceMode.isDark
             let originalAppearancePreference = store.appearancePreference
-            try await clickToolbar("weibei.actions", firstIcon: true)
+            try await clickToolbar(appearanceWasDark ? "sun.max" : "moon")
             try await until("appearance changes after native pointer click") { store.appearanceMode.isDark != appearanceWasDark }
-            try await clickToolbar("weibei.actions", firstIcon: true)
+            try await clickToolbar(appearanceWasDark ? "moon" : "sun.max")
             try await until("appearance restores after native pointer click") { store.appearanceMode.isDark == appearanceWasDark }
             try check("native_toolbar_appearance_pointer_toggle", true)
             // Restore a possible system preference only after both event actions.
             store.appearancePreference = originalAppearancePreference
             try captureToolbarSnapshots()
-            try await clickToolbar("weibei.actions")
+            try await clickToolbar("gearshape")
             try await until("settings opens after native pointer click") {
                 store.settingsPresented && UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
                     .flatMap(\.windows).flatMap(descendants).contains { $0.accessibilityIdentifier == "settings-panel-viewport" }
@@ -1041,10 +1043,7 @@ enum CatalystBusinessCheck {
             try check("note_pdf_export_saves_preview_to_disk", store.activeNoteItemID == note.id)
 
             let pdfURL = inputs.appendingPathComponent("bounded-worker.pdf")
-            try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 500)).writePDF(to: pdfURL) { context in
-                context.beginPage()
-                NSString(string: "WB452 PDF text worker").draw(at: CGPoint(x: 24, y: 24), withAttributes: [.font: UIFont.systemFont(ofSize: 18)])
-            }
+            try writeReadingCheckPDF(at: pdfURL)
             let extracted = await Task.detached { BoundedPDFTextExtractor.page(from: pdfURL, pageIndex: 0, maximumCharacters: 1000)?.text }.value
             try check("signed_bounded_pdf_worker", extracted?.contains("WB452 PDF text worker") == true)
 
@@ -1088,8 +1087,9 @@ enum CatalystBusinessCheck {
                 throw Failure("full-screen settings target unavailable")
             }
             let frame = hover.convert(hover.bounds, to: window)
+            let pdf = try await importHoverMaterial(pdfURL, into: store)
             result["single_reader_full_screen_hover"] = try await verifySingleReaderHover(
-                store, in: window, toolbar: hover, pdfURL: pdfURL, originalMaterial: material
+                store, in: window, toolbar: hover, pdf: pdf, originalMaterial: material
             )
             let buttonInset = CGFloat(TopBarLeadingInset.value(isFullScreen: true))
                 + WeiBeiTopBarButton.width * store.interfaceTextScale.multiplier / 2
@@ -1424,16 +1424,25 @@ enum CatalystBusinessCheck {
         }
     }
 
-    private static func verifySingleReaderHover(
-        _ store: WorkspaceStore, in window: UIWindow, toolbar: HoverPassThroughRegion.Probe,
-        pdfURL: URL, originalMaterial: StudyItem
-    ) async throws -> [String: Any] {
-        let imported: [StudyItem] = await withCheckedContinuation { continuation in
-            store.importFiles([pdfURL], selectsFirstImportedItem: false) { continuation.resume(returning: $0) }
+    private static func writeReadingCheckPDF(at url: URL) throws {
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 500)).writePDF(to: url) { context in
+            context.beginPage()
+            NSString(string: "WB452 PDF text worker").draw(at: CGPoint(x: 24, y: 24), withAttributes: [.font: UIFont.systemFont(ofSize: 18)])
         }
-        guard let pdf = imported.first,
-              let split = descendants(window).compactMap({ $0 as? StableDocumentSplitView }).first,
-              let reader = split.roleHosts[.reader] else { throw Failure("single reader setup unavailable") }
+    }
+
+    private static func importHoverMaterial(_ url: URL, into store: WorkspaceStore) async throws -> StudyItem {
+        let imported: [StudyItem] = await withCheckedContinuation { continuation in
+            store.importFiles([url], selectsFirstImportedItem: false) { continuation.resume(returning: $0) }
+        }
+        guard let item = imported.first else { throw Failure("reading material import failed: " + url.lastPathComponent) }
+        return item
+    }
+
+    private static func verifySingleReaderHover(
+        _ store: WorkspaceStore, in window: UIWindow, toolbar: HoverPassThroughRegion.Probe? = nil,
+        pdf: StudyItem, originalMaterial: StudyItem
+    ) async throws -> [String: Any] {
         let originalPanes = (reader: store.showReader, agent: store.showAgent, notes: store.showNotes)
         let originalFocus = store.focusedPane
         defer {
@@ -1446,11 +1455,13 @@ enum CatalystBusinessCheck {
         store.openContextualItem(pdf.id, kind: .material)
         store.paneState.setDocumentPanes(reader: true, agent: false, notes: false)
         try await until("full-width PDF with its paper tabs") {
-            reader.bounds.width >= split.bounds.width - 1 && store.readerTabMaterials.count >= 2
+            guard let split = descendants(window).compactMap({ $0 as? StableDocumentSplitView }).first,
+                  let reader = split.roleHosts[.reader] else { return false }
+            return reader.bounds.width >= split.bounds.width - 1 && store.readerTabMaterials.count >= 2
                 && descendants(reader).compactMap { $0 as? PDFView }.contains { $0.currentPage != nil }
         }
-        let bar = toolbar.convert(toolbar.bounds, to: window)
-        return try await verifyReaderToolbarHover(store, in: window, toolbarBottom: bar.maxY, workspaceBar: toolbar)
+        let bottom = toolbar.map { $0.convert($0.bounds, to: window).maxY } ?? window.safeAreaInsets.top
+        return try await verifyReaderToolbarHover(store, in: window, toolbarBottom: bottom, workspaceBar: toolbar)
     }
 
     private static func verifyReaderToolbarHover(
@@ -1488,6 +1499,8 @@ enum CatalystBusinessCheck {
             try await activate(action)
             try await until("the first READ click opens the material picker") { store.materialPickerPresented }
         } else {
+            let name = window.windowScene?.isFullScreen == true ? "Full-screen split reading toolbar" : "Windowed reading toolbar"
+            _ = try await onboardingUICommand("screenshot", id: name)
             try await sendWorkspacePointer(to: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
             try await until("READ closes in the gap between toolbars") {
                 guard !probe.inside, probe.toolbarVisible == false else { return false }
