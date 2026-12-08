@@ -821,7 +821,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         view.toolbarVisible = toolbarVisible
         view.accessibilityIdentifier = identifier
         view.changed = onHoverChange
-        if fullScreenEdgeInset != nil { view.setNeedsLayout() }
+        if toolbarVisible != nil { view.setNeedsLayout() }
     }
     static func dismantleUIView(_ view: Probe, coordinator: ()) { view.detach() }
     final class Probe: UIView, UIGestureRecognizerDelegate {
@@ -829,7 +829,6 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         private weak var observedView: UIView?
         var fullScreenEdgeInset: CGFloat?
         private var windowObserver: NSObject?
-        private var observedFrame: CGRect?
         private weak var observedToolbar: NSToolbar?
         private weak var readerSurface: ReaderToolbarSurfaceView?
         var toolbarVisible: Bool?
@@ -840,19 +839,14 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             super.didMoveToWindow()
             detach()
             guard window != nil else { return }
-            if fullScreenEdgeInset != nil {
+            if toolbarVisible != nil {
+                attachReaderSurface()
                 setNeedsLayout()
                 return
-            } else if toolbarVisible != nil {
-                // The document and its revealed toolbar can have different hosts.
-                // Both belong to this window throughout the handoff.
-                attachReaderSurface()
-                observedView = window
-            } else {
-                var responder = next
-                while let value = responder, !(value is UIViewController) { responder = value.next }
-                observedView = (responder as? UIViewController)?.view
             }
+            var responder = next
+            while let value = responder, !(value is UIViewController) { responder = value.next }
+            observedView = (responder as? UIViewController)?.view
             hover.cancelsTouchesInView = false
             hover.delegate = self
             observedView?.addGestureRecognizer(hover)
@@ -862,15 +856,15 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             if toolbarVisible != nil, fullScreenEdgeInset == nil, readerSurface == nil {
                 attachReaderSurface()
             }
-            guard let inset = fullScreenEdgeInset, let window,
+            guard toolbarVisible != nil, let window,
                   let toolbar = window.windowScene?.titlebar?.toolbar, !bounds.isEmpty else { return }
-            let frame = convert(bounds.inset(by: UIEdgeInsets(top: inset, left: 0, bottom: 0, right: 0)), to: window)
-            guard windowObserver == nil || observedFrame != frame || observedToolbar !== toolbar else { return }
-            if let windowObserver { CatalystDesktopWindow.shared.removeFullScreenToolbarObserver(windowObserver) }
-            observedFrame = frame
+            guard windowObserver == nil || observedToolbar !== toolbar else { return }
+            if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
             observedToolbar = toolbar
-            windowObserver = CatalystDesktopWindow.shared.observeFullScreenToolbar(toolbar: toolbar, frameInWindow: frame) { [weak self] in
-                self?.setInside($0)
+            windowObserver = CatalystDesktopWindow.shared.observeToolbarPointer(toolbar: toolbar) { [weak self] point, active in
+                guard let self, let window = self.window else { return }
+                let trigger = bounds.inset(by: UIEdgeInsets(top: fullScreenEdgeInset ?? 0, left: 0, bottom: 0, right: 0))
+                setInside(active && trigger.contains(convert(point, from: window)))
             }
         }
         private func attachReaderSurface() {
@@ -883,9 +877,8 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         func detach() {
             if readerSurface?.region === self { readerSurface?.region = nil }
             readerSurface = nil
-            if let windowObserver { CatalystDesktopWindow.shared.removeFullScreenToolbarObserver(windowObserver) }
+            if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
             windowObserver = nil
-            observedFrame = nil
             observedToolbar = nil
             observedView?.removeGestureRecognizer(hover); observedView = nil
             setInside(false)

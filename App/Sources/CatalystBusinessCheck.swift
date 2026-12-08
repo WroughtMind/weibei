@@ -1537,11 +1537,14 @@ enum CatalystBusinessCheck {
             var target = window.hitTest(point, with: nil)
             var hierarchy: [String] = []
             while let view = target { hierarchy.append(String(describing: type(of: view))); target = view.superview }
-            throw Failure("\(error.localizedDescription); point=\(point) hit=\(hierarchy) READ visible=\(probe.toolbarVisible == true)")
+            let received = CatalystDesktopWindow.shared.toolbarClickReceiptForCheck()
+            throw Failure("\(error.localizedDescription); click=\(click) window=\(received) hit=\(hierarchy) READ visible=\(probe.toolbarVisible == true)")
         }
         evidence["first_click_opened_material_picker"] = true
         evidence["click_point"] = String(describing: point)
         evidence["accessibility_hittable_at_click"] = click["accessibility_hittable"]
+        evidence["click_input"] = click["input"]
+        evidence["window_received_click"] = CatalystDesktopWindow.shared.toolbarClickReceiptForCheck()
         let name = workspaceBar == nil ? "Windowed material picker after first READ click" : "Material picker after first READ click"
         _ = try await onboardingUICommand("screenshot", id: name)
         return evidence

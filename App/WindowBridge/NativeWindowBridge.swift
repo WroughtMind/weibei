@@ -15,6 +15,8 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
     private var floatingResizeMonitor: Any?
     private var floatingResizeSession: NativeFloatingResizeSession?
 #if WEIBEI_ACCEPTANCE_CHECKS
+    private var toolbarClickReceipt: [String: String] = [:]
+    @MainActor func toolbarClickReceiptForCheck() -> [String: String] { toolbarClickReceipt }
     private var fileDropCheckBoard: NSPasteboard?
     private weak var checkedFullScreenWorkspace: NSWindow?
     private var checkedFullScreenEntered = false
@@ -513,32 +515,39 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         toolbarAutoHide.removeObject(forKey: toolbar)
         toolbarVisibility.removeObject(forKey: toolbar)
     }
-    @MainActor func observeFullScreenToolbar(toolbar: NSObject, frameInWindow: CGRect,
-        changed: @MainActor @escaping (Bool) -> Void) -> NSObject? {
+    @MainActor func observeToolbarPointer(toolbar: NSObject,
+        changed: @MainActor @escaping (CGPoint, Bool) -> Void) -> NSObject? {
         guard let toolbar = toolbar as? NSToolbar,
               let window = NSApp.windows.first(where: { $0.toolbar === toolbar }) else { return nil }
-        var inside: Bool?
-        // At the top of a full-screen PDF, the system title bar and the PDF
-        // can take turns owning hover. Both use the same physical window point.
-        let sample: @MainActor () -> Void = { [weak window] in
+        // AppKit also sees mouse movement over an embedded PDF or web view.
+        // The Catalyst view checks its current bounds, including after a Space change.
+        let sample: @MainActor (NSEvent?) -> Void = { [weak self, weak window] event in
             guard let window else { return }
-            let location = window.mouseLocationOutsideOfEventStream
+            let location: NSPoint
+            if let event, event.window === window { location = event.locationInWindow }
+            else { location = window.mouseLocationOutsideOfEventStream }
             let point = CGPoint(x: location.x, y: window.frame.height - location.y)
-            let next = frameInWindow.contains(point) && NSEvent.pressedMouseButtons == 0
-                && NSApp.isActive && window.isVisible && window.isOnActiveSpace && window.styleMask.contains(.fullScreen)
-            if next != inside { inside = next; changed(next) }
+#if WEIBEI_ACCEPTANCE_CHECKS
+            if let event, event.window === window, event.type == .leftMouseDown || event.type == .leftMouseUp {
+                let phase = event.type == .leftMouseDown ? "down" : "up"
+                if phase == "down" { self?.toolbarClickReceipt = [:] }
+                self?.toolbarClickReceipt[phase + "_point"] = NSStringFromPoint(point)
+                self?.toolbarClickReceipt[phase + "_active"] = String(NSApp.isActive && window.isKeyWindow)
+            }
+#endif
+            changed(point, NSApp.isActive && window.isVisible && window.isOnActiveSpace && window.isMainWindow)
         }
-        let observer = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .leftMouseUp]) { event in
-            MainActor.assumeIsolated { sample() }
+        let observer = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .leftMouseDown, .leftMouseUp]) { event in
+            MainActor.assumeIsolated { sample(event) }
             return event
         }
         guard let token = observer as? NSObject else { return nil }
         DispatchQueue.main.async { [weak token] in
-            if token != nil { sample() }
+            if token != nil { sample(nil) }
         }
         return token
     }
-    @MainActor func removeFullScreenToolbarObserver(_ observer: NSObject) {
+    @MainActor func removeToolbarPointerObserver(_ observer: NSObject) {
         NSEvent.removeMonitor(observer)
     }
     private func updateFileDrops() {
