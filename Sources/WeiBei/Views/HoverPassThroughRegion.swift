@@ -5,22 +5,29 @@ import SwiftUI
 struct ToolbarHoverRegion: ViewModifier {
     let identifier: String
     var topEdgeInset: CGFloat = 0
+    var controlsInteractive: Bool
     @Binding var visible: Bool
     @Environment(\.weibeiReduceMotion) private var reduceMotion
-    @State private var inside = false
+    private enum Target { case probe, controls }
+    @State private var targets: Set<Target> = []
     @State private var crossedAt = ContinuousClock.now
     @State private var fadeOutEnds = ContinuousClock.now
 
     func body(content: Content) -> some View {
         content
+            .onHover { pointerChanged(.controls, inside: $0) }
+            .allowsHitTesting(controlsInteractive)
             .background {
 #if targetEnvironment(macCatalyst)
-                HoverPassThroughRegion(topEdgeInset: topEdgeInset, identifier: identifier, onHoverChange: pointerChanged)
+                HoverPassThroughRegion(topEdgeInset: topEdgeInset, identifier: identifier, toolbarVisible: controlsInteractive) {
+                    pointerChanged(.probe, inside: $0)
+                }
 #else
-                HoverPassThroughRegion(identifier: identifier, onHoverChange: pointerChanged)
+                HoverPassThroughRegion(identifier: identifier) { pointerChanged(.probe, inside: $0) }
 #endif
             }
             .task(id: crossedAt) {
+                let inside = !targets.isEmpty
                 guard inside != visible else { return }
                 // A returning pointer can still see the controls during a fade.
                 // Reverse that fade immediately, even after the leave grace.
@@ -38,10 +45,12 @@ struct ToolbarHoverRegion: ViewModifier {
             }
     }
 
-    private func pointerChanged(_ isInside: Bool) {
-        guard inside != isInside else { return }
-        crossedAt = .now
-        inside = isInside
+    private func pointerChanged(_ target: Target, inside: Bool) {
+        guard targets.contains(target) != inside else { return }
+        let wasEmpty = targets.isEmpty
+        if inside { targets.insert(target) } else { targets.remove(target) }
+        // A newly interactive button can take hover from the underlying document.
+        if wasEmpty != targets.isEmpty { crossedAt = .now }
     }
 }
 

@@ -154,11 +154,10 @@ final class OnboardingUITests: XCTestCase {
                 let start = element.coordinate(withNormalizedOffset: CGVector(dx: positions[0], dy: 0.5))
                 let end = element.coordinate(withNormalizedOffset: CGVector(dx: positions[1], dy: 0.5))
                 start.press(forDuration: 0.1, thenDragTo: end)
-            case "hover-window-point", "drag-window-point":
+            case "hover-window-point", "click-window-point", "drag-window-point":
                 let values = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
-                let isHover = action == "hover-window-point"
                 guard element.exists, element.elementType == .window,
-                      values.count == (isHover ? 2 : 4), values.allSatisfy(\.isFinite) else {
+                      values.count == (action == "drag-window-point" ? 4 : 2), values.allSatisfy(\.isFinite) else {
                     throw DriverFailure(errorDescription: "Window pointer has no valid target or coordinates")
                 }
                 let bounds = CGRect(origin: .zero, size: element.frame.size)
@@ -168,9 +167,20 @@ final class OnboardingUITests: XCTestCase {
                 }
                 let origin = element.coordinate(withNormalizedOffset: .zero)
                 let start = origin.withOffset(CGVector(dx: startPoint.x, dy: startPoint.y))
-                if isHover {
+                if action == "hover-window-point" {
                     _ = dismissPythonLocalNetworkPromptIfPresent()
+                    // XCTest synthesizes its own pointer. Keep the WindowServer
+                    // cursor over the same point after the gesture has completed.
+                    let screenPoint = CGPoint(x: element.frame.minX + startPoint.x, y: element.frame.minY + startPoint.y)
+                    guard CGWarpMouseCursorPosition(screenPoint) == .success else {
+                        throw DriverFailure(errorDescription: "Could not position the system pointer in the test window")
+                    }
                     start.hover()
+                    if let position = CGEvent(source: nil)?.location {
+                        print("Workspace hover at \(screenPoint), system pointer at \(position)")
+                    }
+                } else if action == "click-window-point" {
+                    start.click()
                 } else {
                     let endPoint = CGPoint(x: values[0] + values[2], y: values[1] + values[3])
                     guard bounds.contains(endPoint) else {

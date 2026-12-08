@@ -88,11 +88,11 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
     var body: some View {
         let material = ImmersiveTitleMaterial(isDark: appearanceMode.isDark)
         let showsTitle = visible || isPinned || titleRename?.isEditing == true
-        Group {
+        ZStack(alignment: .top) {
             if let readerTabHover {
                 readerTitleControls
                     .contentShape(Rectangle())
-                    .modifier(PaneHeaderReorderModifier(role: showsTitle ? reorderRole : nil, liftsContent: false))
+                    .modifier(PaneHeaderReorderModifier(role: reorderRole, liftsContent: false))
                     .modifier(ReaderMaterialTabs(hover: readerTabHover, showsTitle: showsTitle))
             } else {
                 titleControls
@@ -100,14 +100,15 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
                     .modifier(material)
                     .contentShape(Rectangle())
                     // 编辑期间禁用整条拖拽重排，避免高优先级 DragGesture 劫持文本框内的点选。
-                    .modifier(PaneHeaderReorderModifier(role: showsTitle && titleRename?.isEditing != true ? reorderRole : nil))
+                    .modifier(PaneHeaderReorderModifier(role: titleRename?.isEditing == true ? nil : reorderRole, liftsContent: false))
                     .opacity(showsTitle ? 1 : 0)
                     .allowsHitTesting(showsTitle)
                     .accessibilityHidden(!showsTitle)
             }
         }
         // Install before centering: only the paper and its controls wake the title.
-        .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", visible: $visible))
+        .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover",
+                                     controlsInteractive: showsTitle || readerTabHover?.expandedID != nil, visible: $visible))
         .padding(.top, readerTabHover == nil ? 7 : 0)
         .frame(maxWidth: .infinity, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)

@@ -595,10 +595,8 @@ enum CatalystBusinessCheck {
                 if inFullScreen, let fullScreenHover, let fullScreenFrame {
                     let point = CGPoint(x: fullScreenFrame.midX,
                                         y: inside ? fullScreenFrame.midY : fullScreenFrame.maxY + 40)
-                    guard CatalystDesktopWindow.shared.postFullScreenToolbarPointerForCheck(
-                        toolbar: toolbar, at: point, click: false
-                    ) else { throw Failure("full-screen workspace hover event unavailable") }
-                    try await until("\(name) in-content hover \(inside)") { fullScreenHover.inside == inside }
+                    try await sendWorkspacePointer(to: point)
+                    try await until("\(name) in-content hover \(inside)") { fullScreenHover.toolbarVisible == inside }
                 } else {
                     let receipt = CatalystDesktopWindow.shared.postToolbarHoverForCheck(toolbar: toolbar, inside: inside)
                     guard receipt["queued"] == "true" else { throw Failure("toolbar hover event unavailable") }
@@ -1086,7 +1084,7 @@ enum CatalystBusinessCheck {
                 workspaceScene.titlebar?.toolbar?.items.isEmpty == true && fullScreenToolbarHover(in: window) != nil
             }
             try await verifyToolbarAutoHide(in: window, name: "native_toolbar_full_screen_auto_hide_stable_reading")
-            guard let toolbar = workspaceScene.titlebar?.toolbar, let hover = fullScreenToolbarHover(in: window) else {
+            guard let hover = fullScreenToolbarHover(in: window) else {
                 throw Failure("full-screen settings target unavailable")
             }
             let frame = hover.convert(hover.bounds, to: window)
@@ -1096,14 +1094,9 @@ enum CatalystBusinessCheck {
             let buttonInset = CGFloat(TopBarLeadingInset.value(isFullScreen: true))
                 + WeiBeiTopBarButton.width * store.interfaceTextScale.multiplier / 2
             let settingsPoint = CGPoint(x: frame.maxX - buttonInset, y: frame.midY)
-            guard CatalystDesktopWindow.shared.postFullScreenToolbarPointerForCheck(
-                toolbar: toolbar, at: settingsPoint, click: false
-            ) else { throw Failure("full-screen settings hover unavailable") }
-            try await until("full-screen settings hover reaches the workspace") { hover.inside }
-            try await Task.sleep(for: .milliseconds(180))
-            guard CatalystDesktopWindow.shared.postFullScreenToolbarPointerForCheck(
-                toolbar: toolbar, at: settingsPoint, click: true
-            ) else { throw Failure("full-screen settings click unavailable") }
+            try await sendWorkspacePointer(to: settingsPoint)
+            try await until("full-screen settings hover reveals the controls") { hover.toolbarVisible == true }
+            try await sendWorkspacePointer(to: settingsPoint, click: true)
             try await until("connection cards inside the original workspace") {
                 store.settingsPresented && descendants(window).contains { $0.accessibilityIdentifier == "settings-panel-viewport" }
                     && !AgentAccountService.shared.isRefreshingModels
@@ -1398,6 +1391,7 @@ enum CatalystBusinessCheck {
                     if let hover = view as? HoverPassThroughRegion.Probe {
                         state["hover_target"] = hover.accessibilityIdentifier
                         state["pointer_inside"] = String(hover.inside)
+                        state["toolbar_visible"] = hover.toolbarVisible.map { String($0) }
                     }
                     return state
                 }
@@ -1474,37 +1468,38 @@ enum CatalystBusinessCheck {
             throw Failure("READ target crowds the workspace toolbar: \(frame), bottom \(toolbarBottom)")
         }
 
-        func hover(at point: CGPoint) async throws {
-            let coordinates = [point.x, point.y].map { String(Double($0)) }.joined(separator: ",")
-            _ = try await onboardingUICommand("hover-window-point", id: "SceneWindow", value: coordinates)
-        }
         let action = "contextual-material-list-button"
         let readPoint = CGPoint(x: frame.midX, y: frame.midY)
-        try await hover(at: readPoint)
-        try await until("the system pointer enters READ at \(frame)") { probe.inside }
+        try await sendWorkspacePointer(to: readPoint)
+        try await until("the system pointer reveals READ at \(frame)") { probe.toolbarVisible == true }
         try await waitForOnboardingControl(action)
-        guard probe.inside else { throw Failure("READ controls appeared outside their hover target") }
+        guard probe.toolbarVisible == true else { throw Failure("READ closed under a stationary pointer") }
         if let workspaceBar {
-            guard !workspaceBar.inside else { throw Failure("the workspace toolbar intercepted the PDF toolbar") }
+            guard workspaceBar.toolbarVisible == false else { throw Failure("the workspace toolbar intercepted the PDF toolbar") }
             _ = try await onboardingUICommand("screenshot", id: "Full-screen PDF reading toolbar")
             let bar = workspaceBar.convert(workspaceBar.bounds, to: window)
-            try await hover(at: CGPoint(x: bar.midX, y: bar.midY))
+            try await sendWorkspacePointer(to: CGPoint(x: bar.midX, y: bar.midY))
             try await until("moving to the workspace buttons releases READ") {
-                guard workspaceBar.inside, !probe.inside else { return false }
-                return try await accessibilityElement(action) == nil
+                guard workspaceBar.toolbarVisible == true, probe.toolbarVisible == false else { return false }
+                return try await accessibilityElement(action, forInteraction: true)?["hittable"] != "true"
             }
             _ = try await onboardingUICommand("screenshot", id: "Full-screen workspace toolbar")
-            try await hover(at: readPoint)
+            try await sendWorkspacePointer(to: readPoint)
             try await activate(action)
             try await until("the first READ click opens the material picker") { store.materialPickerPresented }
         } else {
-            try await hover(at: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
+            try await sendWorkspacePointer(to: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
             try await until("READ closes in the gap between toolbars") {
-                guard !probe.inside else { return false }
-                return try await accessibilityElement(action) == nil
+                guard !probe.inside, probe.toolbarVisible == false else { return false }
+                return try await accessibilityElement(action, forInteraction: true)?["hittable"] != "true"
             }
         }
         return ["read_frame": String(describing: frame), "workspace_bottom_pt": Double(toolbarBottom), "gap_pt": Double(gap)]
+    }
+
+    private static func sendWorkspacePointer(to point: CGPoint, click: Bool = false) async throws {
+        let coordinates = [point.x, point.y].map { String(Double($0)) }.joined(separator: ",")
+        _ = try await onboardingUICommand(click ? "click-window-point" : "hover-window-point", id: "SceneWindow", value: coordinates)
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {

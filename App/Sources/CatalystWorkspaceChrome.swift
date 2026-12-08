@@ -248,9 +248,9 @@ struct CatalystFullScreenToolbar: View {
         .frame(height: height)
         .opacity(visible ? 1 : 0)
         .weiBeiFadeWhenReducingMotion(visible)
-        .allowsHitTesting(visible)
         .accessibilityHidden(!visible)
-        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", topEdgeInset: 4, visible: $visible))
+        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", topEdgeInset: 4,
+                                     controlsInteractive: visible, visible: $visible))
     }
 }
 
@@ -757,10 +757,16 @@ struct CourseDrawerHost: UIViewRepresentable {
 struct HoverPassThroughRegion: UIViewRepresentable {
     var topEdgeInset: CGFloat = 0
     var identifier: String? = nil
+    var toolbarVisible: Bool? = nil
     var onHoverChange: (Bool) -> Void
-    func makeUIView(context: Context) -> Probe { Probe() }
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.toolbarVisible = toolbarVisible
+        return probe
+    }
     func updateUIView(_ view: Probe, context: Context) {
         view.topEdgeInset = topEdgeInset
+        view.toolbarVisible = toolbarVisible
         view.accessibilityIdentifier = identifier
         view.changed = onHoverChange
     }
@@ -769,6 +775,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         var changed: ((Bool) -> Void)?
         private weak var observedView: UIView?
         var topEdgeInset: CGFloat = 0
+        var toolbarVisible: Bool?
         private(set) var inside = false
         private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(moved(_:)))
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
@@ -776,11 +783,15 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             super.didMoveToWindow()
             detach()
             guard window != nil else { return }
-            // The owning content view receives hover for its descendants and
-            // follows this pane's lifetime, including the initially empty pane.
-            var responder = next
-            while let value = responder, !(value is UIViewController) { responder = value.next }
-            observedView = (responder as? UIViewController)?.view
+            if toolbarVisible != nil {
+                // The document and its revealed toolbar can have different hosts.
+                // Both belong to this window throughout the handoff.
+                observedView = window
+            } else {
+                var responder = next
+                while let value = responder, !(value is UIViewController) { responder = value.next }
+                observedView = (responder as? UIViewController)?.view
+            }
             hover.cancelsTouchesInView = false
             hover.delegate = self
             observedView?.addGestureRecognizer(hover)
