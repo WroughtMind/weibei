@@ -33,6 +33,10 @@ final class OnboardingUITests: XCTestCase {
             value.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"")
                 .replacingOccurrences(of: "’", with: "'").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         }
+        func hasSystemText(_ element: XCUIElement, _ text: String) -> Bool {
+            // AppKit buttons may carry their on-screen caption in AXTitle.
+            [element.title, element.label, element.value as? String ?? ""].contains { normalizedSystemText($0) == text }
+        }
         func dismissPythonLocalNetworkPromptIfPresent() -> Bool {
             guard canDeclineExternalPythonNetwork, !decliningExternalPrompt else { return false }
             decliningExternalPrompt = true
@@ -42,10 +46,8 @@ final class OnboardingUITests: XCTestCase {
             let dialogs = notifications.dialogs.allElementsBoundByIndex
             guard dialogs.count == 1, let dialog = dialogs.first else { return false }
             let title = "Allow \"Python\" to find devices on local networks?"
-            let titles = dialog.staticTexts.allElementsBoundByIndex.filter {
-                normalizedSystemText($0.label) == title || normalizedSystemText($0.value as? String ?? "") == title
-            }
-            let buttons = dialog.buttons.allElementsBoundByIndex.filter { normalizedSystemText($0.label) == "Don't Allow" }
+            let titles = dialog.staticTexts.allElementsBoundByIndex.filter { hasSystemText($0, title) }
+            let buttons = dialog.buttons.allElementsBoundByIndex.filter { hasSystemText($0, "Don't Allow") }
             guard titles.count == 1, buttons.count == 1, let decline = buttons.first,
                   decline.isEnabled, decline.isHittable else { return false }
             let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -53,7 +55,8 @@ final class OnboardingUITests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
             decline.click()
-            let dismissed = !dialog.exists
+            let dismissed = dialog.waitForNonExistence(timeout: 3)
+            if dismissed { app.activate() }
             print("CI external Python network request declined: dismissed=\(dismissed), request=\(currentRequest)")
             return dismissed
         }
@@ -152,22 +155,67 @@ final class OnboardingUITests: XCTestCase {
                 let start = element.coordinate(withNormalizedOffset: CGVector(dx: positions[0], dy: 0.5))
                 let end = element.coordinate(withNormalizedOffset: CGVector(dx: positions[1], dy: 0.5))
                 start.press(forDuration: 0.1, thenDragTo: end)
-            case "drag-window-point":
+            case "click-control-center":
+                let window = app.windows.matching(identifier: "SceneWindow").firstMatch
+                guard window.exists, element.exists, element.isEnabled, !element.frame.isEmpty else {
+                    throw DriverFailure(errorDescription: "Missing mounted button: " + id)
+                }
+                let bounds = window.frame
+                let target = element.frame
+                let center = CGPoint(x: target.midX, y: target.midY)
+                guard bounds.contains(center) else { throw DriverFailure(errorDescription: "Button outside workspace: " + id) }
+                let point = CGVector(dx: center.x - bounds.minX, dy: center.y - bounds.minY)
+                let coordinate = window.coordinate(withNormalizedOffset: .zero).withOffset(point)
+                guard CGWarpMouseCursorPosition(center) == .success else {
+                    throw DriverFailure(errorDescription: "Could not move the system pointer onto " + id)
+                }
+                coordinate.hover()
+                response["window_x"] = Double(point.dx)
+                response["window_y"] = Double(point.dy)
+                response["accessibility_hittable"] = element.isHittable
+                coordinate.press(forDuration: 0.08)
+            case "hover-window-point", "click-window-point", "drag-window-point":
                 let values = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
-                guard element.exists, element.elementType == .window,
-                      values.count == 4, values.allSatisfy(\.isFinite) else {
-                    throw DriverFailure(errorDescription: "Window drag has no valid target or coordinates")
+                guard values.count == (action == "drag-window-point" ? 4 : 2), values.allSatisfy(\.isFinite) else {
+                    throw DriverFailure(errorDescription: "Invalid window pointer coordinates: \(values)")
                 }
-                let bounds = CGRect(origin: .zero, size: element.frame.size)
+                // The workspace can be briefly absent from accessibility as
+                // WindowServer transfers it to the full-screen Space.
+                let window = app.windows.matching(identifier: id).firstMatch
+                guard window.exists || window.waitForExistence(timeout: 20) else {
+                    let snapshot = try app.snapshot()
+                    throw DriverFailure(errorDescription: "Window \(id) unavailable for \(action): \(snapshot.children.map(\.identifier))")
+                }
+                let frame = window.frame
+                let bounds = CGRect(origin: .zero, size: frame.size)
                 let startPoint = CGPoint(x: values[0], y: values[1])
-                let endPoint = CGPoint(x: values[0] + values[2], y: values[1] + values[3])
-                guard bounds.contains(startPoint), bounds.contains(endPoint) else {
-                    throw DriverFailure(errorDescription: "Window drag left the test window")
+                guard bounds.contains(startPoint) else {
+                    throw DriverFailure(errorDescription: "Pointer target is outside the test window")
                 }
-                let origin = element.coordinate(withNormalizedOffset: .zero)
+                let origin = window.coordinate(withNormalizedOffset: .zero)
                 let start = origin.withOffset(CGVector(dx: startPoint.x, dy: startPoint.y))
-                let end = origin.withOffset(CGVector(dx: endPoint.x, dy: endPoint.y))
-                start.press(forDuration: 0.1, thenDragTo: end)
+                if action == "hover-window-point" {
+                    _ = dismissPythonLocalNetworkPromptIfPresent()
+                    // XCTest synthesizes its own pointer. Keep the WindowServer
+                    // cursor over the same point after the gesture has completed.
+                    let screenPoint = CGPoint(x: frame.minX + startPoint.x, y: frame.minY + startPoint.y)
+                    guard CGWarpMouseCursorPosition(screenPoint) == .success else {
+                        throw DriverFailure(errorDescription: "Could not position the system pointer in the test window")
+                    }
+                    start.hover()
+                    if let position = CGEvent(source: nil)?.location {
+                        print("Workspace hover at \(screenPoint), system pointer at \(position)")
+                    }
+                } else if action == "click-window-point" {
+                    start.click()
+                } else {
+                    let endPoint = CGPoint(x: values[0] + values[2], y: values[1] + values[3])
+                    guard bounds.contains(endPoint) else {
+                        throw DriverFailure(errorDescription: "Window drag left the test window")
+                    }
+                    let end = origin.withOffset(CGVector(dx: endPoint.x, dy: endPoint.y))
+                    start.press(forDuration: 0.1, thenDragTo: end)
+                }
             case "save-pdf":
                 let folder = try XCTUnwrap(request["value"])
                 _ = dismissPythonLocalNetworkPromptIfPresent()

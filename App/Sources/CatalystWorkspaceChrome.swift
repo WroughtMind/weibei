@@ -4,6 +4,12 @@ import WeiBeiCore
 
 private extension UIView {
     var nearestViewController: UIViewController? { sequence(first: self as UIResponder, next: { $0.next }).dropFirst().compactMap { $0 as? UIViewController }.first }
+    func ancestor<T: UIView>(of type: T.Type) -> T? { superview.flatMap { sequence(first: $0, next: \.superview).compactMap { $0 as? T }.first } }
+    func workspaceToolbarOverlap(fullScreenHeight: CGFloat) -> CGFloat {
+        guard let window, let scene = window.windowScene, scene.titlebar?.toolbar != nil else { return 0 }
+        let bottom = scene.isFullScreen ? max(window.safeAreaInsets.top, fullScreenHeight) : window.safeAreaInsets.top
+        return max(0, bottom - convert(bounds, to: window).minY)
+    }
     func attachChild(_ controller: UIViewController, to parent: UIViewController?, addSubview: Bool = false) {
         guard controller.parent !== parent || (addSubview && parent != nil && controller.view.superview !== self) else { return }
         if controller.parent != nil { controller.willMove(toParent: nil) }
@@ -202,8 +208,6 @@ struct CatalystTopBar: UIViewControllerRepresentable {
 
 struct CatalystFullScreenToolbar: View {
     let leading: AnyView, center: AnyView, trailing: AnyView, height: CGFloat
-    @Environment(\.weibeiReduceMotion) private var reduceMotion
-    @State private var hovering = false
     @State private var visible = false
 
     var body: some View {
@@ -214,14 +218,142 @@ struct CatalystFullScreenToolbar: View {
         }
         .padding(.horizontal, CGFloat(TopBarLeadingInset.value(isFullScreen: true)))
         .overlay { center }.frame(height: height)
-        .opacity(visible ? 1 : 0).weiBeiFadeWhenReducingMotion(visible).allowsHitTesting(visible)
-        .background { HoverPassThroughRegion(topEdgeInset: 4, identifier: "fullscreen-toolbar-hover") { hovering = $0 } }
-        .task(id: hovering) {
-            if !hovering { try? await Task.sleep(for: .milliseconds(180)) }
-            guard !Task.isCancelled else { return }
-            let anim = (hovering ? WeiBeiMotionTokens.easeOut : WeiBeiMotionTokens.easeIn)
-                .animation(hovering ? WeiBeiMotionTokens.durationSmExit : WeiBeiMotionTokens.durationControl)
-            withAnimation(reduceMotion ? nil : anim) { visible = hovering }
+        .opacity(visible ? 1 : 0).weiBeiFadeWhenReducingMotion(visible).accessibilityHidden(!visible)
+        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", fullScreenEdgeInset: 4, controlsInteractive: visible, visible: $visible))
+    }
+}
+
+struct CatalystReaderToolbarPlacement: ViewModifier {
+    static let minimumGap: CGFloat = 12
+    @State private var overlap: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        Surface(controls: content)
+            .padding(.top, overlap + Self.minimumGap)
+            .background { Anchor(overlap: $overlap).allowsHitTesting(false) }
+    }
+
+    private struct Surface<Controls: View>: UIViewControllerRepresentable {
+        let controls: Controls
+        @EnvironmentObject private var store: WorkspaceStore
+        private func root(_ context: Context) -> AnyView {
+            AnyView(controls.environmentObject(store).environment(\.weiBeiTextScale, context.environment.weiBeiTextScale)
+                .environment(\.weibeiReduceMotion, context.environment.weibeiReduceMotion).foregroundStyle(WeiBeiTheme.ink))
+        }
+        func makeUIViewController(context: Context) -> ReaderToolbarController { ReaderToolbarController(root(context)) }
+        func updateUIViewController(_ c: ReaderToolbarController, context: Context) { c.host.rootView = root(context) }
+        func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: ReaderToolbarController, context: Context) -> CGSize? {
+            uiViewController.host.sizeThatFits(in: proposal.replacingUnspecifiedDimensions(by: UIView.layoutFittingExpandedSize))
+        }
+    }
+
+    private struct Anchor: UIViewRepresentable {
+        @Binding var overlap: CGFloat
+        func makeUIView(context: Context) -> ReaderToolbarAnchorView {
+            let v = ReaderToolbarAnchorView()
+            v.isUserInteractionEnabled = false
+            return v
+        }
+        func updateUIView(_ view: ReaderToolbarAnchorView, context: Context) {
+            view.measured = { if overlap != $0 { overlap = $0 } }
+            view.setNeedsLayout()
+        }
+    }
+}
+
+final class ReaderToolbarAnchorView: UIView {
+    var measured: ((CGFloat) -> Void)?
+    override func didMoveToWindow() { super.didMoveToWindow(); setNeedsLayout() }
+    override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); setNeedsLayout() }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let pane = ancestor(of: PersistentPaneHost.Container.self) else { return }
+        pane.readerToolbarAnchor = self
+        measure(in: pane)
+    }
+    func measure(in pane: PersistentPaneHost.Container) {
+        DispatchQueue.main.async { [weak self, weak pane] in
+            guard let self, let pane, window != nil, isDescendant(of: pane) else { return }
+            measured?(workspaceToolbarOverlap(fullScreenHeight: pane.fullScreenToolbarHeight))
+        }
+    }
+}
+
+private final class ReaderToolbarController: UIViewController {
+    let host: UIHostingController<AnyView>
+    init(_ controls: AnyView) {
+        host = UIHostingController(rootView: controls)
+        super.init(nibName: nil, bundle: nil)
+        host.safeAreaRegions = []
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override func loadView() {
+        view = ReaderToolbarSurfaceView()
+        addChild(host)
+        (host.view.backgroundColor, host.view.frame, host.view.autoresizingMask) = (.clear, view.bounds, [.flexibleWidth, .flexibleHeight])
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+    }
+}
+
+private final class ReaderToolbarSurfaceView: UIView {
+    weak var region: HoverPassThroughRegion.Probe?
+    let buttons = NSHashTable<UIButton>.weakObjects()
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard let region, region.toolbarVisible == true else { return false }
+        return region.bounds.contains(region.convert(point, from: self))
+    }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let hit = super.hitTest(point, with: event) else { return nil }
+        for button in buttons.allObjects where button.window === window && !button.isHidden {
+            if let control = button.hitTest(button.convert(point, from: self), with: event) { return control }
+        }
+        return hit
+    }
+}
+
+struct CatalystReaderIconButton: View {
+    let symbol, title, identifier: String
+    var active = false
+    let size: CGFloat
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var pressed = false
+
+    var body: some View {
+        WeiBeiIconButtonBody(label: Image(systemName: symbol).accessibilityHidden(true), isPressed: pressed,
+                             isEnabled: enabled, active: active, size: size, prominence: .neutral, cornerRadius: 6) {
+            Target(title: title, identifier: identifier, enabled: enabled, pressed: $pressed, action: action)
+        }.help(title)
+    }
+
+    private struct Target: UIViewRepresentable {
+        let title, identifier: String
+        let enabled: Bool
+        @Binding var pressed: Bool
+        let action: () -> Void
+        func makeUIView(context: Context) -> Control {
+            let b = Control(type: .custom)
+            b.backgroundColor = UIColor(white: 0, alpha: 1.0 / 255)
+            b.addTarget(b, action: #selector(Control.performAction), for: .primaryActionTriggered)
+            return b
+        }
+        func updateUIView(_ b: Control, context: Context) {
+            (b.accessibilityIdentifier, b.accessibilityLabel, b.isEnabled, b.action) = (identifier, title, enabled, action)
+            b.highlightChanged = { if pressed != $0 { pressed = $0 } }
+        }
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView: Control, context: Context) -> CGSize? { proposal.replacingUnspecifiedDimensions() }
+        final class Control: UIButton {
+            var action: (() -> Void)?, highlightChanged: ((Bool) -> Void)?
+            private weak var surface: ReaderToolbarSurfaceView?
+            override var isHighlighted: Bool { didSet { if oldValue != isHighlighted { highlightChanged?(isHighlighted) } } }
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                surface?.buttons.remove(self)
+                surface = window == nil ? nil : ancestor(of: ReaderToolbarSurfaceView.self)
+                surface?.buttons.add(self)
+            }
+            @objc func performAction() { action?() }
         }
     }
 }
@@ -314,6 +446,8 @@ struct PersistentPaneHost: UIViewRepresentable {
 
     final class Container: UIView {
         var onAttachment: (() -> Void)?
+        weak var readerToolbarAnchor: ReaderToolbarAnchorView?
+        fileprivate weak var readerToolbarSurface: ReaderToolbarSurfaceView?
         var fullScreenToolbarHeight: CGFloat = 0 { didSet { if fullScreenToolbarHeight != oldValue { setNeedsLayout() } } }
         private let toolbarFade: CAGradientLayer = {
             let l = CAGradientLayer()
@@ -330,12 +464,17 @@ struct PersistentPaneHost: UIViewRepresentable {
             super.safeAreaInsetsDidChange()
             setNeedsLayout()
         }
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard let hit = super.hitTest(point, with: event) else { return nil }
+            guard let surface = readerToolbarSurface, !hit.isDescendant(of: surface) else { return hit }
+            return surface.hitTest(surface.convert(point, from: self), with: event) ?? hit
+        }
         private func clearMask() { if layer.mask != nil { (layer.mask, lastFadeTop) = (nil, -1) } }
         override func layoutSubviews() {
             super.layoutSubviews()
+            readerToolbarAnchor?.measure(in: self)
             guard let window, window.windowScene?.titlebar?.toolbar != nil, bounds.height > 0 else { return clearMask() }
-            let inset = window.windowScene?.isFullScreen == true ? max(window.safeAreaInsets.top, fullScreenToolbarHeight) : window.safeAreaInsets.top
-            let top = max(0, inset - convert(bounds, to: window).minY)
+            let top = workspaceToolbarOverlap(fullScreenHeight: fullScreenToolbarHeight)
             guard top > 0 else { return clearMask() }
             guard layer.mask !== toolbarFade || lastFadeBounds != bounds || lastFadeTop != top else { return }
             (lastFadeBounds, lastFadeTop) = (bounds, top)
@@ -623,19 +762,26 @@ struct CourseDrawerHost: UIViewRepresentable {
 }
 
 struct HoverPassThroughRegion: UIViewRepresentable {
-    var topEdgeInset: CGFloat = 0
+    var fullScreenEdgeInset: CGFloat? = nil
     var identifier: String? = nil
+    var toolbarVisible: Bool? = nil
     var onHoverChange: (Bool) -> Void
-    func makeUIView(context: Context) -> Probe { Probe() }
+    func makeUIView(context: Context) -> Probe {
+        let p = Probe()
+        (p.fullScreenEdgeInset, p.toolbarVisible) = (fullScreenEdgeInset, toolbarVisible)
+        return p
+    }
     func updateUIView(_ view: Probe, context: Context) {
-        (view.topEdgeInset, view.changed) = (topEdgeInset, onHoverChange)
+        (view.fullScreenEdgeInset, view.toolbarVisible, view.changed) = (fullScreenEdgeInset, toolbarVisible, onHoverChange)
         if view.accessibilityIdentifier != identifier { view.accessibilityIdentifier = identifier }
+        if toolbarVisible != nil { view.setNeedsLayout() }
     }
     static func dismantleUIView(_ view: Probe, coordinator: ()) { view.detach() }
 
     final class Probe: UIView, UIGestureRecognizerDelegate {
-        var changed: ((Bool) -> Void)?, topEdgeInset: CGFloat = 0
-        private weak var observedView: UIView?
+        var changed: ((Bool) -> Void)?, fullScreenEdgeInset: CGFloat?, toolbarVisible: Bool?
+        private weak var observedView: UIView?, observedToolbar: NSToolbar?, readerSurface: ReaderToolbarSurfaceView?
+        private var windowObserver: NSObject?
         private(set) var inside = false
         private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(moved(_:)))
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
@@ -643,12 +789,37 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             super.didMoveToWindow()
             detach()
             guard window != nil else { return }
+            if toolbarVisible != nil {
+                attachReaderSurface()
+                setNeedsLayout()
+                return
+            }
             (observedView, hover.cancelsTouchesInView, hover.delegate) = (nearestViewController?.view, false, self)
             observedView?.addGestureRecognizer(hover)
         }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if toolbarVisible != nil, fullScreenEdgeInset == nil, readerSurface == nil { attachReaderSurface() }
+            guard toolbarVisible != nil, let window, let toolbar = window.windowScene?.titlebar?.toolbar, !bounds.isEmpty,
+                  windowObserver == nil || observedToolbar !== toolbar else { return }
+            if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
+            observedToolbar = toolbar
+            windowObserver = CatalystDesktopWindow.shared.observeToolbarPointer(toolbar: toolbar) { [weak self] point, active in
+                guard let self, let window = self.window else { return }
+                let trigger = bounds.inset(by: UIEdgeInsets(top: fullScreenEdgeInset ?? 0, left: 0, bottom: 0, right: 0))
+                setInside(active && trigger.contains(convert(point, from: window)))
+            }
+        }
+        private func attachReaderSurface() {
+            guard let surface = ancestor(of: ReaderToolbarSurfaceView.self),
+                  let pane = surface.ancestor(of: PersistentPaneHost.Container.self) else { return }
+            (readerSurface, surface.region, pane.readerToolbarSurface) = (surface, self, surface)
+        }
         func detach() {
+            if readerSurface?.region === self { readerSurface?.region = nil }
+            if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
             observedView?.removeGestureRecognizer(hover)
-            observedView = nil
+            (readerSurface, windowObserver, observedToolbar, observedView) = (nil, nil, nil, nil)
             setInside(false)
         }
         private func setInside(_ next: Bool) {
@@ -657,8 +828,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             changed?(next)
         }
         @objc private func moved(_ r: UIHoverGestureRecognizer) {
-            setInside(r.state != .ended && r.state != .cancelled && window != nil
-                && bounds.inset(by: UIEdgeInsets(top: topEdgeInset, left: 0, bottom: 0, right: 0)).contains(r.location(in: self)))
+            setInside(r.state != .ended && r.state != .cancelled && window != nil && bounds.contains(r.location(in: self)))
         }
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }

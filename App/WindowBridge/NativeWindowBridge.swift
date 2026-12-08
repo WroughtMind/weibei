@@ -39,6 +39,8 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
     @MainActor private lazy var updateService = WeiBeiUpdateService()
     @MainActor private var updateObservation: AnyCancellable?
 #if WEIBEI_ACCEPTANCE_CHECKS
+    private var toolbarClickReceipt: [String: String] = [:]
+    @MainActor func toolbarClickReceiptForCheck() -> [String: String] { toolbarClickReceipt }
     private var fileDropCheckBoard: NSPasteboard?, checkedFullScreenEntered = false, checkedFullScreenExited = false, toolbarClickCheckEventNumber = 1
     private weak var checkedFullScreenWorkspace: NSWindow?, checkedUpdateNotes: NativeUpdateNotesPopover?
 #endif
@@ -191,15 +193,6 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         let rect = ctrl.hoverRegion.convert(ctrl.hoverRegion.bounds, to: nil), win = inside ? host : ws
         let loc = win.convertPoint(fromScreen: host.convertPoint(toScreen: NSPoint(x: rect.midX, y: inside ? rect.midY : rect.minY - 40)))
         return ["queued": String(postMouse(.mouseMoved, in: win, at: loc))]
-    }
-
-    @MainActor func postFullScreenToolbarPointerForCheck(toolbar: NSObject, at point: CGPoint, click: Bool) -> Bool {
-        guard isBusinessCheck, let tb = toolbar as? NSToolbar, let win = workspaceWindow(for: tb),
-              win.styleMask.contains(.fullScreen), win.isVisible, win.isOnActiveSpace, let c = win.contentView else { return false }
-        let target = c.fromUIKit(point)
-        guard c.bounds.contains(target) else { return false }
-        let loc = c.convert(target, to: nil)
-        return click ? postClick(in: win, at: loc, distinctUp: false) : postMouse(.mouseMoved, in: win, at: loc)
     }
 
     @MainActor func toolbarAutoHideStateForCheck(toolbar: NSObject) -> [String: String] {
@@ -401,6 +394,32 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         toolbarAutoHide.removeObject(forKey: tb)
         toolbarVisibility.removeObject(forKey: tb)
     }
+    @MainActor func observeToolbarPointer(toolbar: NSObject, changed: @MainActor @escaping (CGPoint, Bool) -> Void) -> NSObject? {
+        guard let tb = toolbar as? NSToolbar, let win = window(for: tb) else { return nil }
+        let sample: @MainActor (NSEvent?) -> Void = { [weak self, weak win] event in
+            guard let win else { return }
+            let loc = event?.window === win ? event!.locationInWindow : win.mouseLocationOutsideOfEventStream
+            let point = CGPoint(x: loc.x, y: win.frame.height - loc.y)
+#if WEIBEI_ACCEPTANCE_CHECKS
+            if let event, event.window === win, event.type == .leftMouseDown || event.type == .leftMouseUp {
+                let phase = event.type == .leftMouseDown ? "down" : "up"
+                if phase == "down" { self?.toolbarClickReceipt = [:] }
+                self?.toolbarClickReceipt[phase + "_point"] = NSStringFromPoint(point)
+                self?.toolbarClickReceipt[phase + "_active"] = String(NSApp.isActive && win.isKeyWindow)
+            }
+#endif
+            let receivesPointer = event?.window === win || win.isMainWindow
+            changed(point, NSApp.isActive && win.isVisible && win.isOnActiveSpace && receivesPointer)
+        }
+        let observer = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .leftMouseDown, .leftMouseUp]) { event in
+            MainActor.assumeIsolated { sample(event) }
+            return event
+        }
+        guard let token = observer as? NSObject else { return nil }
+        DispatchQueue.main.async { [weak token] in if token != nil { sample(nil) } }
+        return token
+    }
+    @MainActor func removeToolbarPointerObserver(_ observer: NSObject) { NSEvent.removeMonitor(observer) }
     @MainActor private var activeDragBoard: NSPasteboard {
 #if WEIBEI_ACCEPTANCE_CHECKS
         if let board = fileDropCheckBoard { return board }

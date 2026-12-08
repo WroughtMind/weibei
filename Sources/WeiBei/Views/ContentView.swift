@@ -29,6 +29,10 @@ struct ContentView: View {
     @State private var isFileDropTargeted = false
     @State private var documentCanvas = CGSize.zero
 
+    private func topBar(contentInset: CGFloat) -> some View {
+        UnifiedTopBarView(isFullScreen: windowIsFullScreen, contentTopInset: contentInset, searchFocused: $topSearchFocused)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let fitsSidebar = geometry.size.width >= WeiBeiMetric.courseDrawerWidth + WeiBeiMetric.minimumWorkspaceWidth
@@ -37,7 +41,9 @@ struct ContentView: View {
                 WorkspaceChromeBackdrop(isFullScreen: windowIsFullScreen)
                 if store.appearanceMode.isGlass { WeiBeiGlassForegroundSheet(mode: store.appearanceMode) }
                 VStack(spacing: 0) {
-                    UnifiedTopBarView(isFullScreen: windowIsFullScreen, contentTopInset: safeTop, searchFocused: $topSearchFocused)
+#if !targetEnvironment(macCatalyst)
+                    topBar(contentInset: safeTop)
+#endif
                     if store.isCourseLibraryRootVolatile {
                         CourseLibraryVolatilityBanner().padding(.top, catalystSafeTop(safeTop))
                     }
@@ -64,6 +70,9 @@ struct ContentView: View {
                         if store.commandPalettePresented { CommandPaletteView().transition(WeiBeiTransition.commandPalette).zIndex(40) }
                     }
                 }
+#if targetEnvironment(macCatalyst)
+                .overlay(alignment: .top) { topBar(contentInset: safeTop) }
+#endif
                 .weiBeiFadeWhenReducingMotion(store.commandPalettePresented)
                 .allowsHitTesting(!store.courseWorkspacePresented).accessibilityHidden(store.courseWorkspacePresented)
                 .opacity(store.courseWorkspacePresented && store.appearanceMode.isGlass ? 0 : 1)
@@ -692,7 +701,8 @@ private struct UnifiedTopBarView: View {
         let leading = toolbarContent(leftPrimaryControls), center = toolbarContent(paneToggleCluster), trailing = toolbarContent(trailingControls)
         CatalystTopBar(leading: leading, center: center, trailing: trailing, overflowMenus: toolbarOverflowMenus,
                        isVisible: !store.courseWorkspacePresented, isFullScreen: isFullScreen)
-            .frame(height: 0)
+            .allowsHitTesting(false)
+            .frame(height: isFullScreen && !store.courseWorkspacePresented ? barHeight : 0)
             .overlay(alignment: .top) {
                 if isFullScreen && !store.courseWorkspacePresented {
                     CatalystFullScreenToolbar(leading: leading, center: center, trailing: trailing, height: barHeight)

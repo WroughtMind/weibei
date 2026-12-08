@@ -797,41 +797,46 @@ struct WeiBeiIconButtonStyle: ButtonStyle {
     var prominence: WeiBeiIconButtonProminence = .neutral
     var cornerRadius: CGFloat = 6
     func makeBody(configuration: Configuration) -> some View {
-        WeiBeiIconButtonBody(style: self, isEnabled: isEnabled, configuration: configuration)
+        WeiBeiIconButtonBody(label: configuration.label, isPressed: configuration.isPressed, isEnabled: isEnabled,
+                             active: active, size: size, prominence: prominence, cornerRadius: cornerRadius) { EmptyView() }
     }
 }
 
-private struct WeiBeiIconButtonBody: View {
+struct WeiBeiIconButtonBody<Label: View, HitArea: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.weiBeiTextScale) private var textScale
-    let style: WeiBeiIconButtonStyle
-    let isEnabled: Bool
-    let configuration: ButtonStyle.Configuration
+    let label: Label
+    let isPressed, isEnabled, active: Bool
+    let size: CGFloat
+    let prominence: WeiBeiIconButtonProminence
+    let cornerRadius: CGFloat
+    @ViewBuilder var hitArea: () -> HitArea
     @State private var hovering = false
 
     var body: some View {
-        let dark = colorScheme == .dark, pressed = configuration.isPressed
-        let shape = RoundedRectangle(cornerRadius: style.cornerRadius, style: .continuous)
+        let dark = colorScheme == .dark, pressed = isPressed
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let fg: Color = !isEnabled ? WeiBeiTheme.tertiaryInk.opacity(0.58)
-            : style.prominence == .primary ? WeiBeiTheme.onAccent
-            : style.active ? WeiBeiTheme.accent : (pressed || hovering) ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk
+            : prominence == .primary ? WeiBeiTheme.onAccent
+            : active ? WeiBeiTheme.accent : (pressed || hovering) ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk
         let activeAlpha = dark ? (pressed ? 0.72 : hovering ? 0.58 : 0.42) : (pressed ? 0.86 : hovering ? 0.68 : 0.52)
         let fill: Color = !isEnabled ? .clear
-            : style.active ? WeiBeiTheme.accentSoft.opacity(activeAlpha)
+            : active ? WeiBeiTheme.accentSoft.opacity(activeAlpha)
             : pressed ? WeiBeiTheme.paperInset.opacity(0.46) : hovering ? WeiBeiTheme.paperInset.opacity(dark ? 0.34 : 0.28) : .clear
         let border: Color = !isEnabled ? .clear
-            : style.active ? WeiBeiTheme.accent.opacity(hovering ? (dark ? 0.50 : 0.42) : (dark ? 0.34 : 0.25))
+            : active ? WeiBeiTheme.accent.opacity(hovering ? (dark ? 0.50 : 0.42) : (dark ? 0.34 : 0.25))
             : hovering ? WeiBeiTheme.hairline.opacity(dark ? 0.92 : 0.72) : .clear
-        configuration.label.weiBeiText(13, weight: .semibold)
-            .frame(width: style.size * textScale, height: style.size * textScale).contentShape(Rectangle()).foregroundStyle(fg)
+        label.weiBeiText(13, weight: .semibold)
+            .frame(width: size * textScale, height: size * textScale).contentShape(Rectangle()).foregroundStyle(fg)
             .background {
-                if style.prominence == .primary {
+                if prominence == .primary {
                     shape.fill(weiBeiPrimaryFill(isEnabled: isEnabled, pressed: pressed, hovering: hovering, dark: dark, disabledAlpha: 0))
-                } else if style.active || hovering || pressed {
+                } else if active || hovering || pressed {
                     WeiBeiEtchedBackdrop(shape: shape, fill: fill, stroke: border, showsContactShadow: !pressed)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: style.cornerRadius))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay { hitArea() }
             .modifier(WeiBeiButtonChrome(isEnabled: isEnabled, isPressed: pressed, pressedScale: 0.94, hoverScale: 1.015, hovering: $hovering))
     }
 }

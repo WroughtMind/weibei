@@ -1,8 +1,65 @@
-#if !targetEnvironment(macCatalyst)
-import AppKit
 import SwiftUI
 
+/// The probe follows the resting layout of the controls, even while they are
+/// transparent. It never owns clicks on the reading surface.
+struct ToolbarHoverRegion: ViewModifier {
+    let identifier: String
+    var fullScreenEdgeInset: CGFloat? = nil
+    var controlsInteractive: Bool
+    @Binding var visible: Bool
+    @Environment(\.weibeiReduceMotion) private var reduceMotion
+    private enum Target { case probe, controls }
+    @State private var targets: Set<Target> = []
+    @State private var crossedAt = ContinuousClock.now
+    @State private var fadeOutEnds = ContinuousClock.now
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { pointerChanged(.controls, inside: $0) }
+            .allowsHitTesting(controlsInteractive)
+            .background {
+#if targetEnvironment(macCatalyst)
+                HoverPassThroughRegion(fullScreenEdgeInset: fullScreenEdgeInset, identifier: identifier, toolbarVisible: controlsInteractive) {
+                    pointerChanged(.probe, inside: $0)
+                }
+                .allowsHitTesting(false)
+#else
+                HoverPassThroughRegion(identifier: identifier) { pointerChanged(.probe, inside: $0) }
+#endif
+            }
+            .task(id: crossedAt) {
+                let inside = !targets.isEmpty
+                guard inside != visible else { return }
+                // A returning pointer can still see the controls during a fade.
+                // Reverse that fade immediately, even after the leave grace.
+                let reversingFade = inside && crossedAt < fadeOutEnds
+                if !reversingFade {
+                    let deadline = crossedAt + ToolbarHoverTiming.delay(showing: inside)
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                }
+                guard !Task.isCancelled else { return }
+                let duration = ToolbarHoverTiming.duration(showing: inside, reduceMotion: reduceMotion)
+                if !inside { fadeOutEnds = .now + .seconds(duration) }
+                let animation = ToolbarHoverTiming.curve(showing: inside)
+                    .animation(duration)
+                withAnimation(reduceMotion ? nil : animation) { visible = inside }
+            }
+    }
+
+    private func pointerChanged(_ target: Target, inside: Bool) {
+        guard targets.contains(target) != inside else { return }
+        let wasEmpty = targets.isEmpty
+        if inside { targets.insert(target) } else { targets.remove(target) }
+        // A newly interactive button can take hover from the underlying document.
+        if wasEmpty != targets.isEmpty { crossedAt = .now }
+    }
+}
+
+#if !targetEnvironment(macCatalyst)
+import AppKit
+
 struct HoverPassThroughRegion: NSViewRepresentable {
+    var identifier: String? = nil
     var onHoverChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> HoverPassThroughTrackingView {
@@ -11,6 +68,7 @@ struct HoverPassThroughRegion: NSViewRepresentable {
 
     func updateNSView(_ view: HoverPassThroughTrackingView, context: Context) {
         view.onHoverChange = onHoverChange
+        view.identifier = identifier.map { NSUserInterfaceItemIdentifier($0) }
     }
 }
 

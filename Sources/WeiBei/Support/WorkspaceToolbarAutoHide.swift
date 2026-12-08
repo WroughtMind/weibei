@@ -1,8 +1,20 @@
-#if !targetEnvironment(macCatalyst)
-import AppKit
-#if SWIFT_PACKAGE
+import Foundation
+#if SWIFT_PACKAGE || targetEnvironment(macCatalyst)
 import WeiBeiCore
 #endif
+
+enum ToolbarHoverTiming {
+    static func delay(showing: Bool) -> Duration { showing ? .milliseconds(120) : .milliseconds(90) }
+    static func duration(showing: Bool, reduceMotion: Bool = false) -> TimeInterval {
+        reduceMotion ? WeiBeiMotionTokens.durationSmExit : (showing ? WeiBeiMotionTokens.durationSm : WeiBeiMotionTokens.durationControl)
+    }
+    static func curve(showing: Bool) -> WeiBeiMotionTokens.Cubic {
+        showing ? WeiBeiMotionTokens.easeOutStrong : WeiBeiMotionTokens.easeOut
+    }
+}
+
+#if !targetEnvironment(macCatalyst)
+import AppKit
 
 /// Windowed toolbar controls animate without changing the reading viewport or hit frames.
 @MainActor
@@ -21,7 +33,7 @@ final class WorkspaceToolbarAutoHide {
     private weak var toolbar: NSToolbar?, window: NSWindow?, navigationView: NSView?
     private var presentations: [Presentation] = []
     private let unclippedAncestors = NSHashTable<NSView>.weakObjects()
-    private var revealTask, hideTask: Task<Void, Never>?
+    private var revealTask, hoverTask: Task<Void, Never>?
     private var inputMonitor: Any?
     private var navigationTravel: CGFloat = 0, fadingOutUntil: TimeInterval = 0
     private var delayingWindowButtons = false, pointerInside = false, keyboardFocused = false
@@ -76,22 +88,32 @@ final class WorkspaceToolbarAutoHide {
 
     func setPointerInside(_ inside: Bool) {
         guard inside != pointerInside || keyboardFocused else { return }
-        hideTask?.cancel()
-        (pointerInside, keyboardFocused, hideTask) = (inside, false, nil)
-        if inside { setVisible(true) } else { scheduleHide() }
+        (pointerInside, keyboardFocused) = (inside, false)
+        scheduleHover(inside)
+    }
+
+    func shouldDeliverMouseDown(at locationInWindow: NSPoint) -> Bool {
+        let lightsWereHidden = !controlsVisible || delayingWindowButtons
+        if !controlsVisible {
+            hoverTask?.cancel()
+            setVisible(true, animated: false)
+        }
+        return !lightsWereHidden || !presentations.contains { item in
+            guard item.isWindowButton, let view = item.view else { return false }
+            return view.bounds.contains(view.convert(locationInWindow, from: nil))
+        }
     }
 
     func detach() {
         cancelReveal()
-        hideTask?.cancel()
+        hoverTask?.cancel()
         if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
         hoverRegion.removeFromSuperview()
         presentations.forEach(restore)
         presentations.removeAll()
-        (navigationView, fadingOutUntil, hideTask, inputMonitor, pointerInside, keyboardFocused, controlsVisible, window) = (nil, 0, nil, nil, false, false, false, nil)
+        (navigationView, fadingOutUntil, hoverTask, inputMonitor, pointerInside, keyboardFocused, controlsVisible, window) = (nil, 0, nil, nil, false, false, false, nil)
     }
 
-    private var fadeDuration: TimeInterval { reduceMotion ? WeiBeiMotionTokens.durationSmExit : WeiBeiMotionTokens.durationControl }
     private var hasToolbarFocus: Bool {
         guard let responder = hoverRegion.window?.firstResponder as? NSView else { return false }
         return presentations.contains { $0.view.map { responder === $0 || responder.isDescendant(of: $0) } ?? false }
@@ -104,24 +126,31 @@ final class WorkspaceToolbarAutoHide {
             let hostPoint = host.convertPoint(fromScreen: eventWindow.convertPoint(toScreen: event.locationInWindow))
             let inside = hoverRegion.bounds.contains(hoverRegion.convert(hostPoint, from: nil))
             setPointerInside(inside)
-            if inside, delayingWindowButtons, event.type == .leftMouseDown || event.type == .rightMouseDown,
-               presentations.contains(where: { $0.isWindowButton && ($0.view.map { $0.bounds.contains($0.convert(hostPoint, from: nil)) } ?? false) }) { return nil }
+            let clicked = event.type == .leftMouseDown || event.type == .rightMouseDown
+            if inside && clicked && !shouldDeliverMouseDown(at: hostPoint) { return nil }
             return event
         }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             keyboardFocused = hasToolbarFocus
-            if keyboardFocused { setVisible(true, animated: false) } else if !pointerInside { scheduleHide() }
+            if keyboardFocused { setVisible(true, animated: false) } else if !pointerInside { scheduleHover(false) }
         }
         return event
     }
 
-    private func scheduleHide() {
-        hideTask?.cancel()
-        hideTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled, let self, !pointerInside else { return }
-            if !(keyboardFocused && hasToolbarFocus) { setVisible(false) }
+    private func scheduleHover(_ inside: Bool) {
+        hoverTask?.cancel()
+        guard controlsVisible != inside else { return }
+        if inside && CACurrentMediaTime() < fadingOutUntil {
+            setVisible(true)
+            return
+        }
+        let deadline = ContinuousClock.now + ToolbarHoverTiming.delay(showing: inside)
+        hoverTask = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled, let self, self.pointerInside == inside else { return }
+            if !inside && self.keyboardFocused && self.hasToolbarFocus { return }
+            self.setVisible(inside)
         }
     }
 
@@ -149,7 +178,7 @@ final class WorkspaceToolbarAutoHide {
             return
         }
         if !visible {
-            fadingOutUntil = CACurrentMediaTime() + fadeDuration
+            fadingOutUntil = CACurrentMediaTime() + ToolbarHoverTiming.duration(showing: false, reduceMotion: reduceMotion)
             fade(presentations, visible: false)
             return
         }
@@ -159,7 +188,7 @@ final class WorkspaceToolbarAutoHide {
         }
         delayingWindowButtons = true
         fade(presentations.filter { !$0.isWindowButton }, visible: true)
-        let delay = WeiBeiMotionTokens.durationSm - fadeDuration
+        let delay = WeiBeiMotionTokens.durationSm - WeiBeiMotionTokens.durationControl
         revealTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
@@ -189,7 +218,7 @@ final class WorkspaceToolbarAutoHide {
         return anim
     }
     private func fade(_ items: [Presentation], visible: Bool) {
-        let curve = visible || reduceMotion ? WeiBeiMotionTokens.easeOut : WeiBeiMotionTokens.easeIn, duration = fadeDuration
+        let curve = ToolbarHoverTiming.curve(showing: visible), duration = ToolbarHoverTiming.duration(showing: visible, reduceMotion: reduceMotion)
         Self.withoutActions {
             for item in items {
                 guard let view = item.view else { continue }

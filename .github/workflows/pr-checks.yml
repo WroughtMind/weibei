@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       diagnostic_scenario:
-        description: "只诊断 picker、conversation 或 business；留空运行正常检查"
+        description: "可选 picker、toolbar、conversation 或 business，留空运行正常检查"
         required: false
         type: string
         default: ""

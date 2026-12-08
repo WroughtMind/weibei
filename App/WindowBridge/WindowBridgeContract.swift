@@ -11,6 +11,8 @@ import Foundation
     func reveal(_ url: URL)
     @MainActor func setWorkspaceToolbarVisible(_ visible: Bool, toolbar: NSObject, reduceMotion: Bool)
     @MainActor func unregisterWorkspaceToolbar(toolbar: NSObject)
+    @MainActor func observeToolbarPointer(toolbar: NSObject, changed: @MainActor @escaping (CGPoint, Bool) -> Void) -> NSObject?
+    @MainActor func removeToolbarPointerObserver(_ observer: NSObject)
     @MainActor func presentUpdateNotes(contentItem: NSObject, anchor: NSObject, sourceRect: CGRect, size: CGSize, dark: Bool, dismissed: @MainActor @escaping () -> Void) -> NSObject?
     @MainActor func updateUpdateNotes(_ presentation: NSObject, sourceRect: CGRect, size: CGSize, dark: Bool)
     @MainActor func dismissUpdateNotes(_ presentation: NSObject)
@@ -28,8 +30,8 @@ import Foundation
     @MainActor func fullScreenWindowStateForCheck() -> [String: Bool]
     @MainActor func fullScreenWindowDiagnosticsForCheck() -> [[String: String]]
     @MainActor func postToolbarHoverForCheck(toolbar: NSObject, inside: Bool) -> [String: String]
-    @MainActor func postFullScreenToolbarPointerForCheck(toolbar: NSObject, at point: CGPoint, click: Bool) -> Bool
     @MainActor func toolbarAutoHideStateForCheck(toolbar: NSObject) -> [String: String]
+    @MainActor func toolbarClickReceiptForCheck() -> [String: String]
     @MainActor func postToolbarClickForCheck(toolbar: NSObject, itemIdentifier: String, xFraction: Double, yFraction: Double, activateWindow: Bool, routeThroughWorkspace: Bool) -> [String: String]
     @MainActor func updateNotesVisibleForCheck() -> Bool
     @MainActor func clickUpdateNotesPageSourceForCheck() -> [String: String]
