@@ -254,17 +254,17 @@ struct CatalystFullScreenToolbar: View {
     }
 }
 
-extension UIView {
-    var enclosingWorkspacePane: PersistentPaneHost.Container? {
+private extension UIView {
+    func ancestor<T: UIView>(of type: T.Type) -> T? {
         var ancestor = superview
         while let view = ancestor {
-            if let pane = view as? PersistentPaneHost.Container { return pane }
+            if let match = view as? T { return match }
             ancestor = view.superview
         }
         return nil
     }
 
-    fileprivate func workspaceToolbarOverlap(fullScreenHeight: CGFloat) -> CGFloat {
+    func workspaceToolbarOverlap(fullScreenHeight: CGFloat) -> CGFloat {
         guard let window, let scene = window.windowScene, scene.titlebar?.toolbar != nil else { return 0 }
         let nativeInset = window.safeAreaInsets.top
         let bottom = scene.isFullScreen ? max(nativeInset, fullScreenHeight) : nativeInset
@@ -277,9 +277,36 @@ struct CatalystReaderToolbarPlacement: ViewModifier {
     @State private var overlap: CGFloat = 0
 
     func body(content: Content) -> some View {
-        content
+        Surface(controls: content)
             .padding(.top, overlap + Self.minimumGap)
             .background { Anchor(overlap: $overlap).allowsHitTesting(false) }
+    }
+
+    /// Keep the actual buttons in their own native view above PDFKit and WebKit.
+    /// SwiftUI still lays out the papers and runs their hover animation.
+    private struct Surface<Controls: View>: UIViewRepresentable {
+        let controls: Controls
+        @EnvironmentObject private var store: WorkspaceStore
+
+        private func root(_ context: Context) -> AnyView {
+            AnyView(controls.environmentObject(store)
+                .environment(\.weiBeiTextScale, context.environment.weiBeiTextScale)
+                .environment(\.weibeiReduceMotion, context.environment.weibeiReduceMotion)
+                .foregroundStyle(WeiBeiTheme.ink))
+        }
+
+        func makeUIView(context: Context) -> ReaderToolbarSurfaceView {
+            let view = ReaderToolbarSurfaceView(root(context))
+            view.controller.safeAreaRegions = []
+            view.clipsToBounds = false
+            return view
+        }
+        func updateUIView(_ view: ReaderToolbarSurfaceView, context: Context) {
+            view.controller.rootView = root(context)
+        }
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView: ReaderToolbarSurfaceView, context: Context) -> CGSize? {
+            uiView.controller.sizeThatFits(in: proposal.replacingUnspecifiedDimensions(by: UIView.layoutFittingExpandedSize))
+        }
     }
 
     private struct Anchor: UIViewRepresentable {
@@ -303,7 +330,7 @@ final class ReaderToolbarAnchorView: UIView {
     override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); setNeedsLayout() }
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard let pane = enclosingWorkspacePane else { return }
+        guard let pane = ancestor(of: PersistentPaneHost.Container.self) else { return }
         pane.readerToolbarAnchor = self
         measure(in: pane)
     }
@@ -316,7 +343,7 @@ final class ReaderToolbarAnchorView: UIView {
 }
 
 /// Keeps each original SwiftUI pane and its editor/controller alive when moving between layouts.
-final class CatalystHostingView: UIView {
+class CatalystHostingView: UIView {
     let controller: UIHostingController<AnyView>
 #if WEIBEI_ACCEPTANCE_CHECKS
     /// Acceptance harness only: main-thread time of each layout pass of this host.
@@ -357,6 +384,15 @@ final class CatalystHostingView: UIView {
             parent.addChild(controller)
             controller.didMove(toParent: parent)
         }
+    }
+}
+
+private final class ReaderToolbarSurfaceView: CatalystHostingView {
+    weak var region: HoverPassThroughRegion.Probe?
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard let region, region.toolbarVisible == true else { return false }
+        return region.bounds.contains(region.convert(point, from: self))
     }
 }
 
@@ -423,13 +459,18 @@ struct PersistentPaneHost: UIViewRepresentable {
     final class Container: UIView {
         var onAttachment: (() -> Void)?
         weak var readerToolbarAnchor: ReaderToolbarAnchorView?
-        weak var titleHoverRegion: HoverPassThroughRegion.Probe?
+        fileprivate weak var readerToolbarSurface: ReaderToolbarSurfaceView?
         var fullScreenToolbarHeight: CGFloat = 0 {
             didSet { if fullScreenToolbarHeight != oldValue { setNeedsLayout() } }
         }
         private let toolbarFade = CAGradientLayer()
         override func didMoveToWindow() { super.didMoveToWindow(); onAttachment?() }
         override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); setNeedsLayout() }
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard let hit = super.hitTest(point, with: event) else { return nil }
+            guard let surface = readerToolbarSurface, !hit.isDescendant(of: surface) else { return hit }
+            return surface.hitTest(surface.convert(point, from: self), with: event) ?? hit
+        }
         override func layoutSubviews() {
             super.layoutSubviews()
             // Changing Spaces can move the whole pane without resizing its header.
@@ -790,7 +831,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         private var windowObserver: NSObject?
         private var observedFrame: CGRect?
         private weak var observedToolbar: NSToolbar?
-        private weak var pane: PersistentPaneHost.Container?
+        private weak var readerSurface: ReaderToolbarSurfaceView?
         var toolbarVisible: Bool?
         private(set) var inside = false
         private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(moved(_:)))
@@ -805,8 +846,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             } else if toolbarVisible != nil {
                 // The document and its revealed toolbar can have different hosts.
                 // Both belong to this window throughout the handoff.
-                pane = enclosingWorkspacePane
-                pane?.titleHoverRegion = self
+                attachReaderSurface()
                 observedView = window
             } else {
                 var responder = next
@@ -819,9 +859,8 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         }
         override func layoutSubviews() {
             super.layoutSubviews()
-            if toolbarVisible != nil, fullScreenEdgeInset == nil, pane == nil {
-                pane = enclosingWorkspacePane
-                pane?.titleHoverRegion = self
+            if toolbarVisible != nil, fullScreenEdgeInset == nil, readerSurface == nil {
+                attachReaderSurface()
             }
             guard let inset = fullScreenEdgeInset, let window,
                   let toolbar = window.windowScene?.titlebar?.toolbar, !bounds.isEmpty else { return }
@@ -834,9 +873,16 @@ struct HoverPassThroughRegion: UIViewRepresentable {
                 self?.setInside($0)
             }
         }
+        private func attachReaderSurface() {
+            guard let surface = ancestor(of: ReaderToolbarSurfaceView.self),
+                  let pane = surface.ancestor(of: PersistentPaneHost.Container.self) else { return }
+            readerSurface = surface
+            surface.region = self
+            pane.readerToolbarSurface = surface
+        }
         func detach() {
-            if pane?.titleHoverRegion === self { pane?.titleHoverRegion = nil }
-            pane = nil
+            if readerSurface?.region === self { readerSurface?.region = nil }
+            readerSurface = nil
             if let windowObserver { CatalystDesktopWindow.shared.removeFullScreenToolbarObserver(windowObserver) }
             windowObserver = nil
             observedFrame = nil

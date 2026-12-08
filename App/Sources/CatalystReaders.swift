@@ -14,7 +14,6 @@ final class ReaderPDFView: PDFView {
     /// source-reference jump highlight, mirroring the AppKit mouseDown path.
     var handleTapInDocument: (() -> Void)?
     var onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
-    private weak var pane: PersistentPaneHost.Container?
     private var adaptsDocumentColors = true
     private var documentAppearanceMode: WeiBeiAppearanceMode = .paper
     override init(frame: CGRect) {
@@ -28,22 +27,8 @@ final class ReaderPDFView: PDFView {
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        pane = window != nil ? enclosingWorkspacePane : nil
-    }
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        // Let the hosting view deliver a click on the visible title to its
-        // actual SwiftUI button. PDFKit otherwise claims it as page selection.
-        if let title = pane?.titleHoverRegion, title.toolbarVisible == true,
-           title.window === window, title.bounds.contains(title.convert(point, from: self)) {
-            return nil
-        }
-        return super.hitTest(point, with: event)
-    }
     override func layoutSubviews() {
         super.layoutSubviews()
-        if pane == nil { pane = enclosingWorkspacePane }
         configurePaneTopScrollEdges(in: self)
     }
     override func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }

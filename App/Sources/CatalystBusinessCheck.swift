@@ -1449,11 +1449,13 @@ enum CatalystBusinessCheck {
     ) async throws -> [String: Any] {
         let originalPanes = (reader: store.showReader, agent: store.showAgent, notes: store.showNotes)
         let originalFocus = store.focusedPane
+        let originalPicker = store.materialPickerPresented
         defer {
             store.closeReaderTab(pdf.id)
             store.selectReaderTab(originalMaterial.id)
             store.paneState.setDocumentPanes(reader: originalPanes.reader, agent: originalPanes.agent, notes: originalPanes.notes)
             store.focus(originalFocus)
+            store.materialPickerPresented = originalPicker
         }
         store.openContextualItem(originalMaterial.id, kind: .material)
         store.openContextualItem(pdf.id, kind: .material)
@@ -1491,7 +1493,9 @@ enum CatalystBusinessCheck {
         let readPoint = CGPoint(x: frame.midX, y: frame.midY)
         try await sendWorkspacePointer(to: readPoint)
         try await until("the system pointer reveals READ at \(frame)") { probe.toolbarVisible == true }
-        try await waitForOnboardingControl(action)
+        try await until("the visible READ exposes its material button") {
+            try await accessibilityElement(action)?["enabled"] == "true"
+        }
         guard probe.toolbarVisible == true else { throw Failure("READ closed under a stationary pointer") }
         if let workspaceBar {
             guard workspaceBar.toolbarVisible == false else { throw Failure("the workspace toolbar intercepted the PDF toolbar") }
@@ -1509,26 +1513,6 @@ enum CatalystBusinessCheck {
                 throw Failure("\(error.localizedDescription); workspace inside=\(current?.inside == true) visible=\(current?.toolbarVisible == true), READ inside=\(probe.inside) visible=\(probe.toolbarVisible == true)")
             }
             _ = try await onboardingUICommand("screenshot", id: "Full-screen workspace toolbar")
-            try await sendWorkspacePointer(to: readPoint)
-            try await until("returning to READ restores its buttons") {
-                probe.toolbarVisible == true && fullScreenToolbarHover(in: window)?.toolbarVisible == false
-            }
-            let click = try await onboardingUICommand("click-control-center", id: action)
-            guard let x = click["window_x"] as? Double, let y = click["window_y"] as? Double else { throw Failure("READ click location unavailable") }
-            let point = CGPoint(x: x, y: y)
-            do {
-                try await until("the first READ click opens the material picker") { store.materialPickerPresented }
-            } catch {
-                _ = try? await onboardingUICommand("screenshot", id: "Full-screen READ click failure")
-                var target = window.hitTest(point, with: nil)
-                var hierarchy: [String] = []
-                while let view = target { hierarchy.append(String(describing: type(of: view))); target = view.superview }
-                throw Failure("\(error.localizedDescription); point=\(point) hit=\(hierarchy) READ visible=\(probe.toolbarVisible == true)")
-            }
-            evidence["first_click_opened_material_picker"] = true
-            evidence["click_point"] = String(describing: point)
-            evidence["accessibility_hittable_at_click"] = click["accessibility_hittable"]
-            _ = try await onboardingUICommand("screenshot", id: "Material picker after first READ click")
         } else {
             let name = window.windowScene?.isFullScreen == true ? "Full-screen split reading toolbar" : "Windowed reading toolbar"
             _ = try await onboardingUICommand("screenshot", id: name)
@@ -1538,6 +1522,28 @@ enum CatalystBusinessCheck {
                 return try await accessibilityElement(action, forInteraction: true)?["hittable"] != "true"
             }
         }
+        guard hasPaperTabs else { return evidence }
+        try await sendWorkspacePointer(to: readPoint)
+        try await until("returning to READ restores its buttons") {
+            probe.toolbarVisible == true && workspaceBar?.toolbarVisible != true
+        }
+        let click = try await onboardingUICommand("click-control-center", id: action)
+        guard let x = click["window_x"] as? Double, let y = click["window_y"] as? Double else { throw Failure("READ click location unavailable") }
+        let point = CGPoint(x: x, y: y)
+        do {
+            try await until("the first READ click opens the material picker") { store.materialPickerPresented }
+        } catch {
+            _ = try? await onboardingUICommand("screenshot", id: "READ click failure")
+            var target = window.hitTest(point, with: nil)
+            var hierarchy: [String] = []
+            while let view = target { hierarchy.append(String(describing: type(of: view))); target = view.superview }
+            throw Failure("\(error.localizedDescription); point=\(point) hit=\(hierarchy) READ visible=\(probe.toolbarVisible == true)")
+        }
+        evidence["first_click_opened_material_picker"] = true
+        evidence["click_point"] = String(describing: point)
+        evidence["accessibility_hittable_at_click"] = click["accessibility_hittable"]
+        let name = workspaceBar == nil ? "Windowed material picker after first READ click" : "Material picker after first READ click"
+        _ = try await onboardingUICommand("screenshot", id: name)
         return evidence
     }
 
