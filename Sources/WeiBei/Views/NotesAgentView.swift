@@ -1122,39 +1122,47 @@ struct FloatingSelectionAgentView: View {
         interaction.activeSelectionAskThreadID.flatMap { store.agentRuns[$0] }.map { store.isFloatingChatRunning && $0.activeAgentReplyMessageID == nil } ?? false
     }
 
-    var body: some View {
-        Group {
-            if interaction.floatingComposerMode == .remark,
-               let record = store.selectionRemarkRecords.first(where: { $0.id == interaction.selectionContext?.id }) {
-                ExcerptRemarkPopover(record: record, close: closeFloatingAgent).id(record.id).weibeiFloatingPanel(cornerRadius: WeiBeiMetric.controlRadius)
-            } else if showsExpandedBody {
-                expandedBody.weibeiFloatingPanel(cornerRadius: WeiBeiMetric.controlRadius)
-            } else if store.selectionContext?.isReplaceableNoteSelection == true {
-                noteFormattingToolbar.weibeiFloatingPanel(cornerRadius: WeiBeiMetric.controlRadius)
-            } else {
-                HStack(spacing: 0) {
-                    Button(store.ui("问", "Ask")) { openFloatingComposer(mode: .ask) }
-                        .accessibilityLabel(Text(store.ui("就这段提问", "Ask about this passage"))).help(store.ui("就这段提问", "Ask about this passage"))
-                    if store.canOpenSelectedSourceReference { Button(store.ui("来源", "Source")) { store.openSelectedSourceReference() } }
-                    if store.selectionContext != nil {
-                        Button(store.ui("记", "Remark")) { openFloatingComposer(mode: .remark) }
-                            .accessibilityLabel(Text(store.ui("记下这段", "Remark on this passage")))
-                            .help(store.ui("记下这段（留空只存原文）", "Remark on this passage (empty saves the passage)"))
-                    }
-                    if let selection = store.selectionContext, selection.source == .document { ReaderSelectionTranslationButton(selection: selection) }
-                }
-                .buttonStyle(SelectionPromptSegmentStyle()).fixedSize()
-                .background(WeiBeiTheme.paperRaised, in: Capsule()).clipShape(Capsule())
-                .overlay { Capsule().strokeBorder(WeiBeiTheme.hairline.opacity(0.85), lineWidth: 1).allowsHitTesting(false) }
-                .shadow(color: WeiBeiTheme.ink.opacity(0.10), radius: 5, y: 2)
-            }
+    @ViewBuilder
+    private var floatingSurface: some View {
+        if interaction.floatingComposerMode == .remark,
+           let record = store.selectionRemarkRecords.first(where: { $0.id == interaction.selectionContext?.id }) {
+            ExcerptRemarkPopover(record: record, close: closeFloatingAgent).id(record.id).weibeiFloatingPanel(cornerRadius: WeiBeiMetric.controlRadius)
+        } else if showsExpandedBody {
+            expandedBody.weibeiFloatingPanel(cornerRadius: WeiBeiMetric.controlRadius)
+        } else if store.selectionContext?.isReplaceableNoteSelection == true {
+            noteFormattingToolbar.weibeiFloatingPanel(cornerRadius: WeiBeiMetric.controlRadius)
+        } else {
+            selectionPromptCapsule
         }
+    }
+
+    private var selectionPromptCapsule: some View {
+        HStack(spacing: 0) {
+            Button(store.ui("问", "Ask")) { openFloatingComposer(mode: .ask) }
+                .accessibilityLabel(Text(store.ui("就这段提问", "Ask about this passage"))).help(store.ui("就这段提问", "Ask about this passage"))
+            if store.canOpenSelectedSourceReference { Button(store.ui("来源", "Source")) { store.openSelectedSourceReference() } }
+            if store.selectionContext != nil {
+                Button(store.ui("记", "Remark")) { openFloatingComposer(mode: .remark) }
+                    .accessibilityLabel(Text(store.ui("记下这段", "Remark on this passage")))
+                    .help(store.ui("记下这段（留空只存原文）", "Remark on this passage (empty saves the passage)"))
+            }
+            if let selection = store.selectionContext, selection.source == .document { ReaderSelectionTranslationButton(selection: selection) }
+        }
+        .buttonStyle(SelectionPromptSegmentStyle()).fixedSize()
+        .background(WeiBeiTheme.paperRaised, in: Capsule()).clipShape(Capsule())
+        .overlay { Capsule().strokeBorder(WeiBeiTheme.hairline.opacity(0.85), lineWidth: 1).allowsHitTesting(false) }
+        .shadow(color: WeiBeiTheme.ink.opacity(0.10), radius: 5, y: 2)
+    }
+
+    var body: some View {
+        floatingSurface
 #if targetEnvironment(macCatalyst)
         .background { ConversationSelectionPanelProbe(position: placedOrigin).allowsHitTesting(false).accessibilityHidden(true) }
 #endif
         .onChange(of: interaction.selectionContext) { prev, next in
-            let same = (prev?.text, prev?.source, prev?.ownerTitle, prev?.isEditable, prev?.itemID, prev?.documentAnchor)
-                == (next?.text, next?.source, next?.ownerTitle, next?.isEditable, next?.itemID, next?.documentAnchor)
+            let same = prev?.text == next?.text && prev?.source == next?.source
+                && prev?.ownerTitle == next?.ownerTitle && prev?.isEditable == next?.isEditable
+                && prev?.itemID == next?.itemID && prev?.documentAnchor == next?.documentAnchor
             guard !same else { return }
             let isReopen = next.map { c in interaction.activeSelectionAskThreadID == c.id || store.selectionRemarkRecords.contains { $0.id == c.id } } ?? false
             if isReopen, interaction.keepFloatingSelectionForAnswer {

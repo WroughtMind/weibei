@@ -430,7 +430,12 @@ struct ReaderView: View {
 
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @Environment(\.weiBeiTextScale) private var textScale
-    var showsFloatingTitle = false, floatingTitleReorderRole: WorkspacePaneRole? = nil
+    var showsFloatingTitle = false
+    var floatingTitleReorderRole: WorkspacePaneRole? = nil
+
+    init(showsFloatingTitle: Bool = false, floatingTitleReorderRole: WorkspacePaneRole? = nil) {
+        (self.showsFloatingTitle, self.floatingTitleReorderRole) = (showsFloatingTitle, floatingTitleReorderRole)
+    }
 
     @EnvironmentObject private var store: WorkspaceStore
     @EnvironmentObject private var paneState: WorkspacePaneState

@@ -69,7 +69,18 @@ struct ReaderTranslationMenu: View {
     private var preferences = ReaderTranslationPreferences()
     @Binding var enabled: Bool
     @Binding var presented: Bool
-    var status: ReaderTranslationStatus, retry: () -> Void, onConnectionChange: (ReaderTranslationService?) -> Void, showsLabel = false
+    var status: ReaderTranslationStatus
+    var retry: () -> Void
+    var onConnectionChange: (ReaderTranslationService?) -> Void
+    var showsLabel = false
+
+    init(
+        enabled: Binding<Bool>, presented: Binding<Bool>, status: ReaderTranslationStatus,
+        retry: @escaping () -> Void, onConnectionChange: @escaping (ReaderTranslationService?) -> Void, showsLabel: Bool = false
+    ) {
+        (_enabled, _presented, self.status, self.retry, self.onConnectionChange, self.showsLabel) =
+            (enabled, presented, status, retry, onConnectionChange, showsLabel)
+    }
 
     private var problem: ReaderTranslationProblem? { if case let .failed(p) = status { p } else { nil } }
 
@@ -135,6 +146,8 @@ struct ReaderSelectionTranslationButton: View {
     @EnvironmentObject private var store: WorkspaceStore
     let selection: SelectionContext
     private var preferences = ReaderTranslationPreferences()
+
+    init(selection: SelectionContext) { self.selection = selection }
 
     var body: some View {
         let label = store.ui("翻译选中文字", "Translate selected text")
