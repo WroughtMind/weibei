@@ -1781,33 +1781,35 @@ struct WeiBeiIconButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         WeiBeiIconButtonBody(
-            configuration: configuration,
+            label: configuration.label, isPressed: configuration.isPressed,
             isEnabled: isEnabled,
             active: active,
             size: size,
             prominence: prominence,
             cornerRadius: cornerRadius
-        )
+        ) { EmptyView() }
     }
 }
 
-private struct WeiBeiIconButtonBody: View {
+struct WeiBeiIconButtonBody<Label: View, HitArea: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.weiBeiTextScale) private var textScale
-    let configuration: ButtonStyle.Configuration
+    let label: Label
+    let isPressed: Bool
     let isEnabled: Bool
     let active: Bool
     let size: CGFloat
     let prominence: WeiBeiIconButtonProminence
     let cornerRadius: CGFloat
+    @ViewBuilder var hitArea: () -> HitArea
     @State private var hovering = false
 
     var body: some View {
-        configuration.label
+        label
             .weiBeiText(13, weight: .semibold)
             .frame(width: size * textScale, height: size * textScale)
             .contentShape(Rectangle())
-            .foregroundStyle(foreground(isPressed: configuration.isPressed))
+            .foregroundStyle(foreground(isPressed: isPressed))
             .background { chromeBackground }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .overlay {
@@ -1816,8 +1818,9 @@ private struct WeiBeiIconButtonBody: View {
                         .stroke(border, lineWidth: 1)
                 }
             }
-            .scaleEffect(configuration.isPressed ? 0.94 : hovering ? 1.015 : 1)
-            .animation(WeiBeiMotion.press, value: configuration.isPressed)
+            .overlay { hitArea() }
+            .scaleEffect(isPressed ? 0.94 : hovering ? 1.015 : 1)
+            .animation(WeiBeiMotion.press, value: isPressed)
             .animation(WeiBeiMotion.hover, value: hovering)
             .onHover { isHovering in
                 hovering = isEnabled && isHovering
@@ -1837,13 +1840,13 @@ private struct WeiBeiIconButtonBody: View {
         let chromeShape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if prominence == .primary {
             chromeShape
-                .fill(background(isPressed: configuration.isPressed))
-        } else if active || hovering || configuration.isPressed {
+                .fill(background(isPressed: isPressed))
+        } else if active || hovering || isPressed {
             WeiBeiEtchedBackdrop(
                 shape: chromeShape,
-                fill: background(isPressed: configuration.isPressed),
+                fill: background(isPressed: isPressed),
                 stroke: border,
-                showsContactShadow: !configuration.isPressed
+                showsContactShadow: !isPressed
             )
         }
     }

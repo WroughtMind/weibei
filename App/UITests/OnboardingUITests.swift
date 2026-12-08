@@ -173,23 +173,7 @@ final class OnboardingUITests: XCTestCase {
                 response["window_x"] = Double(point.dx)
                 response["window_y"] = Double(point.dy)
                 response["accessibility_hittable"] = element.isHittable
-                // Post one mouse-down/up pair at the parked WindowServer pointer.
-                // The macOS UI runner may only be authorized for XCTest input.
-                if CGPreflightPostEventAccess() {
-                    guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
-                          let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) else {
-                        throw DriverFailure(errorDescription: "Could not create a system click on " + id)
-                    }
-                    down.setIntegerValueField(.mouseEventClickState, value: 1)
-                    up.setIntegerValueField(.mouseEventClickState, value: 1)
-                    down.post(tap: .cghidEventTap)
-                    try await Task.sleep(for: .milliseconds(80))
-                    up.post(tap: .cghidEventTap)
-                    response["input"] = "Quartz"
-                } else {
-                    coordinate.press(forDuration: 0.08)
-                    response["input"] = "XCTest"
-                }
+                coordinate.press(forDuration: 0.08)
             case "hover-window-point", "click-window-point", "drag-window-point":
                 let values = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
                 guard values.count == (action == "drag-window-point" ? 4 : 2), values.allSatisfy(\.isFinite) else {

@@ -284,7 +284,7 @@ struct CatalystReaderToolbarPlacement: ViewModifier {
 
     /// Keep the actual buttons in their own native view above PDFKit and WebKit.
     /// SwiftUI still lays out the papers and runs their hover animation.
-    private struct Surface<Controls: View>: UIViewRepresentable {
+    private struct Surface<Controls: View>: UIViewControllerRepresentable {
         let controls: Controls
         @EnvironmentObject private var store: WorkspaceStore
 
@@ -295,17 +295,14 @@ struct CatalystReaderToolbarPlacement: ViewModifier {
                 .foregroundStyle(WeiBeiTheme.ink))
         }
 
-        func makeUIView(context: Context) -> ReaderToolbarSurfaceView {
-            let view = ReaderToolbarSurfaceView(root(context))
-            view.controller.safeAreaRegions = []
-            view.clipsToBounds = false
-            return view
+        func makeUIViewController(context: Context) -> ReaderToolbarController {
+            ReaderToolbarController(root(context))
         }
-        func updateUIView(_ view: ReaderToolbarSurfaceView, context: Context) {
-            view.controller.rootView = root(context)
+        func updateUIViewController(_ controller: ReaderToolbarController, context: Context) {
+            controller.host.rootView = root(context)
         }
-        func sizeThatFits(_ proposal: ProposedViewSize, uiView: ReaderToolbarSurfaceView, context: Context) -> CGSize? {
-            uiView.controller.sizeThatFits(in: proposal.replacingUnspecifiedDimensions(by: UIView.layoutFittingExpandedSize))
+        func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: ReaderToolbarController, context: Context) -> CGSize? {
+            uiViewController.host.sizeThatFits(in: proposal.replacingUnspecifiedDimensions(by: UIView.layoutFittingExpandedSize))
         }
     }
 
@@ -343,7 +340,7 @@ final class ReaderToolbarAnchorView: UIView {
 }
 
 /// Keeps each original SwiftUI pane and its editor/controller alive when moving between layouts.
-class CatalystHostingView: UIView {
+final class CatalystHostingView: UIView {
     let controller: UIHostingController<AnyView>
 #if WEIBEI_ACCEPTANCE_CHECKS
     /// Acceptance harness only: main-thread time of each layout pass of this host.
@@ -387,12 +384,101 @@ class CatalystHostingView: UIView {
     }
 }
 
-private final class ReaderToolbarSurfaceView: CatalystHostingView {
+private final class ReaderToolbarController: UIViewController {
+    let host: UIHostingController<AnyView>
+
+    init(_ controls: AnyView) {
+        host = UIHostingController(rootView: controls)
+        super.init(nibName: nil, bundle: nil)
+        host.safeAreaRegions = []
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override func loadView() {
+        view = ReaderToolbarSurfaceView()
+        addChild(host)
+        host.view.backgroundColor = .clear
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+    }
+}
+
+private final class ReaderToolbarSurfaceView: UIView {
     weak var region: HoverPassThroughRegion.Probe?
+    let buttons = NSHashTable<UIButton>.weakObjects()
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard let region, region.toolbarVisible == true else { return false }
         return region.bounds.contains(region.convert(point, from: self))
+    }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let hit = super.hitTest(point, with: event) else { return nil }
+        for button in buttons.allObjects where button.window === window && !button.isHidden {
+            let local = button.convert(point, from: self)
+            if let control = button.hitTest(local, with: event) { return control }
+        }
+        return hit
+    }
+}
+
+/// Use the shared icon appearance with a native target for mouse, keyboard and accessibility.
+struct CatalystReaderIconButton: View {
+    let symbol: String
+    let title: String
+    let identifier: String
+    var active = false
+    let size: CGFloat
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var pressed = false
+
+    var body: some View {
+        WeiBeiIconButtonBody(label: Image(systemName: symbol).accessibilityHidden(true), isPressed: pressed,
+            isEnabled: enabled, active: active, size: size, prominence: .neutral, cornerRadius: 6) {
+            Target(title: title, identifier: identifier, enabled: enabled, pressed: $pressed, action: action)
+        }
+        .help(title)
+    }
+
+    private struct Target: UIViewRepresentable {
+        let title: String
+        let identifier: String
+        let enabled: Bool
+        @Binding var pressed: Bool
+        let action: () -> Void
+
+        func makeUIView(context: Context) -> Control {
+            let button = Control(type: .custom)
+            button.backgroundColor = UIColor(white: 0, alpha: 1.0 / 255)
+            button.addTarget(button, action: #selector(Control.performAction), for: .primaryActionTriggered)
+            return button
+        }
+        func updateUIView(_ button: Control, context: Context) {
+            button.accessibilityIdentifier = identifier
+            button.accessibilityLabel = title
+            button.isEnabled = enabled
+            button.action = action
+            button.highlightChanged = { if pressed != $0 { pressed = $0 } }
+        }
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView: Control, context: Context) -> CGSize? {
+            proposal.replacingUnspecifiedDimensions()
+        }
+        final class Control: UIButton {
+            var action: (() -> Void)?
+            var highlightChanged: ((Bool) -> Void)?
+            private weak var surface: ReaderToolbarSurfaceView?
+            override var isHighlighted: Bool {
+                didSet { if oldValue != isHighlighted { highlightChanged?(isHighlighted) } }
+            }
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                surface?.buttons.remove(self)
+                surface = window == nil ? nil : ancestor(of: ReaderToolbarSurfaceView.self)
+                surface?.buttons.add(self)
+            }
+            @objc func performAction() { action?() }
+        }
     }
 }
 

@@ -535,7 +535,8 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
                 self?.toolbarClickReceipt[phase + "_active"] = String(NSApp.isActive && window.isKeyWindow)
             }
 #endif
-            changed(point, NSApp.isActive && window.isVisible && window.isOnActiveSpace && window.isMainWindow)
+            let receivesPointer = event?.window === window || window.isMainWindow
+            changed(point, NSApp.isActive && window.isVisible && window.isOnActiveSpace && receivesPointer)
         }
         let observer = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .leftMouseDown, .leftMouseUp]) { event in
             MainActor.assumeIsolated { sample(event) }

@@ -1538,12 +1538,18 @@ struct ReaderView: View {
     }
 
     private var importedDocumentAdaptationControl: some View {
+#if targetEnvironment(macCatalyst)
+        CatalystReaderIconButton(symbol: "eyeglasses", title: importedDocumentAdaptationLabel,
+            identifier: "reader-document-colors-button", active: adaptsSelectedDocumentColors,
+            size: 22, action: toggleDocumentColors)
+#else
         Button(action: toggleDocumentColors) {
             Image(systemName: "eyeglasses")
         }
         .buttonStyle(WeiBeiIconButtonStyle(active: adaptsSelectedDocumentColors, size: 22))
         .accessibilityLabel(Text(importedDocumentAdaptationLabel))
         .help(importedDocumentAdaptationLabel)
+#endif
     }
 
     private func toggleDocumentColors() {
@@ -5732,9 +5738,22 @@ struct ContextualContentListButton: View {
     let kind: ContextualContentKind
 
     var body: some View {
-        Button {
-            store.showContextualBrowser(kind)
-        } label: {
+#if targetEnvironment(macCatalyst)
+        if kind == .material {
+            CatalystReaderIconButton(symbol: "list.bullet", title: accessibilityTitle,
+                identifier: "contextual-material-list-button", size: 24, action: openList)
+        } else {
+            standardButton
+        }
+#else
+        standardButton
+#endif
+    }
+
+    private func openList() { store.showContextualBrowser(kind) }
+
+    private var standardButton: some View {
+        Button(action: openList) {
             Image(systemName: "list.bullet")
         }
         .buttonStyle(WeiBeiIconButtonStyle(size: 24))

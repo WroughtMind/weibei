@@ -1543,10 +1543,25 @@ enum CatalystBusinessCheck {
         evidence["first_click_opened_material_picker"] = true
         evidence["click_point"] = String(describing: point)
         evidence["accessibility_hittable_at_click"] = click["accessibility_hittable"]
-        evidence["click_input"] = click["input"]
         evidence["window_received_click"] = CatalystDesktopWindow.shared.toolbarClickReceiptForCheck()
         let name = workspaceBar == nil ? "Windowed material picker after first READ click" : "Material picker after first READ click"
         _ = try await onboardingUICommand("screenshot", id: name)
+        store.materialPickerPresented = false
+        try await sendWorkspacePointer(to: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
+        try await sendWorkspacePointer(to: readPoint)
+        let colors = "reader-document-colors-button"
+        try await until("returning to the PDF exposes the color button") {
+            try await accessibilityElement(colors)?["enabled"] == "true"
+        }
+        let originalColors = store.adaptImportedDocumentColors
+        defer {
+            if store.adaptImportedDocumentColors != originalColors { store.toggleImportedDocumentColorAdaptation() }
+        }
+        _ = try await onboardingUICommand("click-control-center", id: colors)
+        try await until("the first color button click changes document colors") {
+            store.adaptImportedDocumentColors != originalColors
+        }
+        evidence["first_click_changed_document_colors"] = true
         return evidence
     }
 
