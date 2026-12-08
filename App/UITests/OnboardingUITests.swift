@@ -33,6 +33,10 @@ final class OnboardingUITests: XCTestCase {
             value.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"")
                 .replacingOccurrences(of: "’", with: "'").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         }
+        func hasSystemText(_ element: XCUIElement, _ text: String) -> Bool {
+            // AppKit buttons may carry their on-screen caption in AXTitle.
+            [element.title, element.label, element.value as? String ?? ""].contains { normalizedSystemText($0) == text }
+        }
         func dismissPythonLocalNetworkPromptIfPresent() -> Bool {
             guard canDeclineExternalPythonNetwork, !decliningExternalPrompt else { return false }
             decliningExternalPrompt = true
@@ -42,10 +46,8 @@ final class OnboardingUITests: XCTestCase {
             let dialogs = notifications.dialogs.allElementsBoundByIndex
             guard dialogs.count == 1, let dialog = dialogs.first else { return false }
             let title = "Allow \"Python\" to find devices on local networks?"
-            let titles = dialog.staticTexts.allElementsBoundByIndex.filter {
-                normalizedSystemText($0.label) == title || normalizedSystemText($0.value as? String ?? "") == title
-            }
-            let buttons = dialog.buttons.allElementsBoundByIndex.filter { normalizedSystemText($0.label) == "Don't Allow" }
+            let titles = dialog.staticTexts.allElementsBoundByIndex.filter { hasSystemText($0, title) }
+            let buttons = dialog.buttons.allElementsBoundByIndex.filter { hasSystemText($0, "Don't Allow") }
             guard titles.count == 1, buttons.count == 1, let decline = buttons.first,
                   decline.isEnabled, decline.isHittable else { return false }
             let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -53,7 +55,7 @@ final class OnboardingUITests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
             decline.click()
-            let dismissed = !dialog.exists
+            let dismissed = dialog.waitForNonExistence(timeout: 3)
             print("CI external Python network request declined: dismissed=\(dismissed), request=\(currentRequest)")
             return dismissed
         }
@@ -167,6 +169,7 @@ final class OnboardingUITests: XCTestCase {
                 let origin = element.coordinate(withNormalizedOffset: .zero)
                 let start = origin.withOffset(CGVector(dx: startPoint.x, dy: startPoint.y))
                 if isHover {
+                    _ = dismissPythonLocalNetworkPromptIfPresent()
                     start.hover()
                 } else {
                     let endPoint = CGPoint(x: values[0] + values[2], y: values[1] + values[3])

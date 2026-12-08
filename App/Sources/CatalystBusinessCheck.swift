@@ -1395,6 +1395,10 @@ enum CatalystBusinessCheck {
                     if #available(iOS 26.0, *), let scroll = view as? UIScrollView {
                         state["top_edge_hidden"] = String(scroll.topEdgeEffect.isHidden)
                     }
+                    if let hover = view as? HoverPassThroughRegion.Probe {
+                        state["hover_target"] = hover.accessibilityIdentifier
+                        state["pointer_inside"] = String(hover.inside)
+                    }
                     return state
                 }
             ]
@@ -1477,6 +1481,7 @@ enum CatalystBusinessCheck {
         let action = "contextual-material-list-button"
         let readPoint = CGPoint(x: frame.midX, y: frame.midY)
         try await hover(at: readPoint)
+        try await until("the system pointer enters READ at \(frame)") { probe.inside }
         try await waitForOnboardingControl(action)
         guard probe.inside else { throw Failure("READ controls appeared outside their hover target") }
         if let workspaceBar {
