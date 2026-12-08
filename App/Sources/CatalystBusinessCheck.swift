@@ -633,7 +633,7 @@ enum CatalystBusinessCheck {
             result[name + "_scroll_offsets"] = initialOffsets.map { String(describing: $0) }
             result[name + "_gradient_preserved"] = true
             let toolbarBottom = fullScreenFrame?.maxY ?? window.safeAreaInsets.top
-            result[name + "_reader_hover"] = try await verifyReaderToolbarHover(in: window, toolbarBottom: toolbarBottom)
+            result[name + "_reader_hover"] = try await verifyReaderToolbarHover(store, in: window, toolbarBottom: toolbarBottom)
             guard geometry() == initialFrames, scrollViews.map(\.contentOffset) == initialOffsets else {
                 throw Failure("reading viewport moved during the toolbar handoff")
             }
@@ -1090,6 +1090,9 @@ enum CatalystBusinessCheck {
                 throw Failure("full-screen settings target unavailable")
             }
             let frame = hover.convert(hover.bounds, to: window)
+            result["single_reader_full_screen_hover"] = try await verifySingleReaderHover(
+                store, in: window, toolbar: hover, pdfURL: pdfURL, originalMaterial: material
+            )
             let buttonInset = CGFloat(TopBarLeadingInset.value(isFullScreen: true))
                 + WeiBeiTopBarButton.width * store.interfaceTextScale.multiplier / 2
             let settingsPoint = CGPoint(x: frame.maxX - buttonInset, y: frame.midY)
@@ -1423,7 +1426,39 @@ enum CatalystBusinessCheck {
         }
     }
 
-    private static func verifyReaderToolbarHover(in window: UIWindow, toolbarBottom: CGFloat) async throws -> [String: Any] {
+    private static func verifySingleReaderHover(
+        _ store: WorkspaceStore, in window: UIWindow, toolbar: HoverPassThroughRegion.Probe,
+        pdfURL: URL, originalMaterial: StudyItem
+    ) async throws -> [String: Any] {
+        let imported: [StudyItem] = await withCheckedContinuation { continuation in
+            store.importFiles([pdfURL], selectsFirstImportedItem: false) { continuation.resume(returning: $0) }
+        }
+        guard let pdf = imported.first,
+              let split = descendants(window).compactMap({ $0 as? StableDocumentSplitView }).first,
+              let reader = split.roleHosts[.reader] else { throw Failure("single reader setup unavailable") }
+        let originalPanes = (reader: store.showReader, agent: store.showAgent, notes: store.showNotes)
+        let originalFocus = store.focusedPane
+        defer {
+            store.closeReaderTab(pdf.id)
+            store.selectReaderTab(originalMaterial.id)
+            store.paneState.setDocumentPanes(reader: originalPanes.reader, agent: originalPanes.agent, notes: originalPanes.notes)
+            store.focus(originalFocus)
+        }
+        store.openContextualItem(originalMaterial.id, kind: .material)
+        store.openContextualItem(pdf.id, kind: .material)
+        store.paneState.setDocumentPanes(reader: true, agent: false, notes: false)
+        try await until("full-width PDF with its paper tabs") {
+            reader.bounds.width >= split.bounds.width - 1 && store.readerTabMaterials.count >= 2
+                && descendants(reader).compactMap { $0 as? PDFView }.contains { $0.currentPage != nil }
+        }
+        let bar = toolbar.convert(toolbar.bounds, to: window)
+        return try await verifyReaderToolbarHover(store, in: window, toolbarBottom: bar.maxY, workspaceBar: toolbar)
+    }
+
+    private static func verifyReaderToolbarHover(
+        _ store: WorkspaceStore, in window: UIWindow, toolbarBottom: CGFloat,
+        workspaceBar: HoverPassThroughRegion.Probe? = nil
+    ) async throws -> [String: Any] {
         guard let probe = descendants(window).compactMap({ $0 as? HoverPassThroughRegion.Probe })
             .first(where: { $0.accessibilityIdentifier == "READ-title-hover" && !$0.bounds.isEmpty }) else {
             throw Failure("READ hover target is missing")
@@ -1437,14 +1472,28 @@ enum CatalystBusinessCheck {
             _ = try await onboardingUICommand("hover-window-point", id: "SceneWindow", value: coordinates)
         }
         let action = "contextual-material-list-button"
-        try await hover(at: CGPoint(x: frame.midX, y: frame.midY))
+        let readPoint = CGPoint(x: frame.midX, y: frame.midY)
+        try await hover(at: readPoint)
         try await waitForOnboardingControl(action)
         guard probe.inside else { throw Failure("READ controls appeared outside their hover target") }
-
-        try await hover(at: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
-        try await until("READ closes in the gap between toolbars") {
-            guard !probe.inside else { return false }
-            return try await accessibilityElement(action) == nil
+        if let workspaceBar {
+            guard !workspaceBar.inside else { throw Failure("the workspace toolbar intercepted the PDF toolbar") }
+            _ = try await onboardingUICommand("screenshot", id: "Full-screen PDF reading toolbar")
+            let bar = workspaceBar.convert(workspaceBar.bounds, to: window)
+            try await hover(at: CGPoint(x: bar.midX, y: bar.midY))
+            try await until("moving to the workspace buttons releases READ") {
+                guard workspaceBar.inside, !probe.inside else { return false }
+                return try await accessibilityElement(action) == nil
+            }
+            try await hover(at: readPoint)
+            try await activate(action)
+            try await until("the first READ click opens the material picker") { store.materialPickerPresented }
+        } else {
+            try await hover(at: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
+            try await until("READ closes in the gap between toolbars") {
+                guard !probe.inside else { return false }
+                return try await accessibilityElement(action) == nil
+            }
         }
         return ["read_frame": String(describing: frame), "gap_pt": Double(gap)]
     }

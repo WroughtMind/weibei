@@ -136,23 +136,12 @@ final class WorkspaceToolbarAutoHide {
                 if event.type != .keyDown {
                     if let host = self.hoverRegion.window {
                         let screenPoint = eventWindow.convertPoint(toScreen: event.locationInWindow)
-                        let point = self.hoverRegion.convert(host.convertPoint(fromScreen: screenPoint), from: nil)
+                        let location = host.convertPoint(fromScreen: screenPoint)
+                        let point = self.hoverRegion.convert(location, from: nil)
                         let inside = self.hoverRegion.bounds.contains(point)
                         self.setPointerInside(inside)
                         let clicked = event.type == .leftMouseDown || event.type == .rightMouseDown
-                        if inside && clicked && !self.controlsVisible {
-                            // A deliberate click can arrive before the hover dwell.
-                            self.hoverTask?.cancel()
-                            self.setVisible(true, animated: false)
-                        }
-                        if inside && clicked && self.delayingWindowButtons {
-                            // A click where the sliding capsule just was must
-                            // not activate a window button that has yet to appear.
-                            if self.presentations.contains(where: {
-                                guard $0.isWindowButton, let view = $0.view else { return false }
-                                return view.bounds.contains(view.convert(host.convertPoint(fromScreen: screenPoint), from: nil))
-                            }) { return nil }
-                        }
+                        if inside && clicked && !self.shouldDeliverMouseDown(at: location) { return nil }
                     }
                     return event
                 }
@@ -183,6 +172,20 @@ final class WorkspaceToolbarAutoHide {
         pointerInside = inside
         keyboardFocused = false
         scheduleHover(inside)
+    }
+
+    func shouldDeliverMouseDown(at locationInWindow: NSPoint) -> Bool {
+        let lightsWereHidden = !controlsVisible || delayingWindowButtons
+        if !controlsVisible {
+            // A direct click need not wait for the hover dwell.
+            hoverTask?.cancel()
+            setVisible(true, animated: false)
+        }
+        // Reveal the traffic lights before accepting a click on one of them.
+        return !lightsWereHidden || !presentations.contains { item in
+            guard item.isWindowButton, let view = item.view else { return false }
+            return view.bounds.contains(view.convert(locationInWindow, from: nil))
+        }
     }
 
     private func scheduleHover(_ inside: Bool) {

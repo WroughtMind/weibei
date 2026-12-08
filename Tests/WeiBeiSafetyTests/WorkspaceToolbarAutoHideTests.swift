@@ -117,6 +117,19 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
     }
 
     @MainActor
+    func testClickDuringDwellRevealsHiddenWindowButtonsBeforeTheyCanAct() throws {
+        let items = ToolbarItems()
+        let (window, _, controller) = makeWindow(items)
+        defer { controller.detach(); window.close() }
+        let close = try XCTUnwrap(window.standardWindowButton(.closeButton))
+        let location = close.convert(NSPoint(x: close.bounds.midX, y: close.bounds.midY), to: nil)
+        controller.setPointerInside(true)
+        XCTAssertFalse(controller.shouldDeliverMouseDown(at: location))
+        XCTAssertTrue(controller.controlsVisible)
+        XCTAssertTrue(controller.shouldDeliverMouseDown(at: location))
+    }
+
+    @MainActor
     func testReducingMotionDuringRevealFadesNativeButtonsInPlace() async throws {
         let items = ToolbarItems()
         let (window, toolbar, controller) = makeWindow(items)
