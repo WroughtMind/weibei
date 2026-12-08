@@ -22,6 +22,7 @@ struct ToolbarHoverRegion: ViewModifier {
                 HoverPassThroughRegion(fullScreenEdgeInset: fullScreenEdgeInset, identifier: identifier, toolbarVisible: controlsInteractive) {
                     pointerChanged(.probe, inside: $0)
                 }
+                .allowsHitTesting(false)
 #else
                 HoverPassThroughRegion(identifier: identifier) { pointerChanged(.probe, inside: $0) }
 #endif

@@ -524,9 +524,8 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
             guard let window else { return }
             let location = window.mouseLocationOutsideOfEventStream
             let point = CGPoint(x: location.x, y: window.frame.height - location.y)
-            let next = window.isOnActiveSpace && window.isVisible && NSApp.isActive
-                && window.styleMask.contains(.fullScreen) && NSEvent.pressedMouseButtons == 0
-                && frameInWindow.contains(point)
+            let next = frameInWindow.contains(point) && NSEvent.pressedMouseButtons == 0
+                && NSApp.isActive && window.isVisible && window.isOnActiveSpace && window.styleMask.contains(.fullScreen)
             if next != inside { inside = next; changed(next) }
         }
         let observer = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .leftMouseUp]) { event in

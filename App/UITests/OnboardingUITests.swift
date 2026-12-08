@@ -154,6 +154,20 @@ final class OnboardingUITests: XCTestCase {
                 let start = element.coordinate(withNormalizedOffset: CGVector(dx: positions[0], dy: 0.5))
                 let end = element.coordinate(withNormalizedOffset: CGVector(dx: positions[1], dy: 0.5))
                 start.press(forDuration: 0.1, thenDragTo: end)
+            case "click-control-center":
+                let window = app.windows.matching(identifier: "SceneWindow").firstMatch
+                guard window.exists, element.exists, element.isEnabled, !element.frame.isEmpty else {
+                    throw DriverFailure(errorDescription: "Missing mounted button: " + id)
+                }
+                let bounds = window.frame
+                let target = element.frame
+                let center = CGPoint(x: target.midX, y: target.midY)
+                guard bounds.contains(center) else { throw DriverFailure(errorDescription: "Button outside workspace: " + id) }
+                let point = CGVector(dx: center.x - bounds.minX, dy: center.y - bounds.minY)
+                response["window_x"] = Double(point.dx)
+                response["window_y"] = Double(point.dy)
+                response["accessibility_hittable"] = element.isHittable
+                window.coordinate(withNormalizedOffset: .zero).withOffset(point).click()
             case "hover-window-point", "click-window-point", "drag-window-point":
                 let values = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
                 guard values.count == (action == "drag-window-point" ? 4 : 2), values.allSatisfy(\.isFinite) else {

@@ -263,50 +263,18 @@ private extension UIView {
     }
 }
 
-/// Pane hosts have their own coordinate spaces. Measure at the overlay's
-/// unpadded origin so a native safe-area inset is never reserved twice.
+/// The reader and the top fade share the pane's measured window overlap.
+/// The header itself can keep its size while the window changes Spaces.
+final class ReaderToolbarGeometry: ObservableObject {
+    @Published var overlap: CGFloat = 0
+}
+
 struct CatalystReaderToolbarPlacement: ViewModifier {
     static let minimumGap: CGFloat = 12
-    @Environment(\.weiBeiTextScale) private var textScale
-    @State private var toolbarOverlap: CGFloat = 0
+    @EnvironmentObject private var geometry: ReaderToolbarGeometry
 
     func body(content: Content) -> some View {
-        content
-            .padding(.top, toolbarOverlap + Self.minimumGap)
-            .background {
-                Anchor(fullScreenHeight: WeiBeiMetric.topBarHeight * textScale, overlap: $toolbarOverlap)
-            }
-    }
-
-    private struct Anchor: UIViewRepresentable {
-        let fullScreenHeight: CGFloat
-        @Binding var overlap: CGFloat
-
-        func makeUIView(context: Context) -> Probe {
-            let view = Probe()
-            view.isUserInteractionEnabled = false
-            return view
-        }
-
-        func updateUIView(_ view: Probe, context: Context) {
-            view.fullScreenHeight = fullScreenHeight
-            view.measured = { if overlap != $0 { overlap = $0 } }
-            view.setNeedsLayout()
-        }
-
-        final class Probe: UIView {
-            var fullScreenHeight: CGFloat = 0
-            var measured: ((CGFloat) -> Void)?
-            override func didMoveToWindow() { super.didMoveToWindow(); setNeedsLayout() }
-            override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); setNeedsLayout() }
-            override func layoutSubviews() {
-                super.layoutSubviews()
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, window != nil else { return }
-                    measured?(workspaceToolbarOverlap(fullScreenHeight: fullScreenHeight))
-                }
-            }
-        }
+        content.padding(.top, geometry.overlap + Self.minimumGap)
     }
 }
 
@@ -356,6 +324,7 @@ final class CatalystHostingView: UIView {
 }
 
 final class PersistentPaneHostRegistry: ObservableObject {
+    let readerToolbar = ReaderToolbarGeometry()
     private var hosts: [WorkspacePaneRole: CatalystHostingView] = [:]
     private var owners: [WorkspacePaneRole: OwnerToken] = [:]
     private var sequence = 0
@@ -369,7 +338,7 @@ final class PersistentPaneHostRegistry: ObservableObject {
             host = CatalystHostingView(PersistentPaneRoot(role: role)
                 .environmentObject(store).environmentObject(store.paneState)
                 .environmentObject(store.interaction).environmentObject(store.threePaneReorder)
-                .environmentObject(store.libraryDrawer))
+                .environmentObject(store.libraryDrawer).environmentObject(readerToolbar))
             host.accessibilityIdentifier = "persistent-pane-\(role.rawValue)"
             hosts[role] = host
         }
@@ -405,6 +374,7 @@ struct PersistentPaneHost: UIViewRepresentable {
     }
     func updateUIView(_ view: Container, context: Context) {
         view.isHidden = store.courseWorkspacePresented
+        view.readerToolbar = role == .reader ? registry.readerToolbar : nil
         view.fullScreenToolbarHeight = WeiBeiMetric.topBarHeight * textScale
         if view.window != nil { context.coordinator.attach(role, registry: registry, store: store, view: view) }
     }
@@ -417,6 +387,7 @@ struct PersistentPaneHost: UIViewRepresentable {
     }
     final class Container: UIView {
         var onAttachment: (() -> Void)?
+        weak var readerToolbar: ReaderToolbarGeometry?
         var fullScreenToolbarHeight: CGFloat = 0 {
             didSet { if fullScreenToolbarHeight != oldValue { setNeedsLayout() } }
         }
@@ -432,6 +403,13 @@ struct PersistentPaneHost: UIViewRepresentable {
             // Preserve the reading surface's gradient independently of toolbar
             // control visibility. Neither hover state changes content geometry.
             let top = workspaceToolbarOverlap(fullScreenHeight: fullScreenToolbarHeight)
+            if let readerToolbar, readerToolbar.overlap != top {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, window != nil, let geometry = self.readerToolbar else { return }
+                    let overlap = workspaceToolbarOverlap(fullScreenHeight: fullScreenToolbarHeight)
+                    if geometry.overlap != overlap { geometry.overlap = overlap }
+                }
+            }
             guard top > 0 else { layer.mask = nil; return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
