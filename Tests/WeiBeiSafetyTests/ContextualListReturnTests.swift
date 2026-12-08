@@ -76,11 +76,20 @@ final class ContextualListReturnTests: XCTestCase {
         let store = WorkspaceStore(
             workspaceDirectory: fixture.workspaceDirectory,
             selectionAskThreadDefaults: fixture.selectionAskThreadDefaults,
-            startsAtBlankEntries: true
+            startsAtBlankEntries: true,
+            startsCourseFileMaintenance: false
         )
         // These status-message contracts assert Chinese copy regardless of runner locale.
         store.setInterfaceLanguage(.chinese)
         return (fixture, store, material, noteA, noteB)
+    }
+
+    @MainActor
+    private func waitUntil(timeout: TimeInterval = 2, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+        }
     }
 
     /// 文稿区/笔记区解耦:在文稿侧选中一篇笔记(selectMeasured opensNotebook:false,
@@ -193,7 +202,7 @@ final class ContextualListReturnTests: XCTestCase {
             let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host
             host.layoutSubtreeIfNeeded()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            waitUntil(timeout: 0.2) { !host.needsLayout && !host.needsDisplay }
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
@@ -242,9 +251,8 @@ final class ContextualListReturnTests: XCTestCase {
         XCTAssertTrue(store.noteSelectionStatusMessage?.contains("保存") == true, "卡死期间应显示保存中提示,实际:\(store.noteSelectionStatusMessage ?? "nil")")
         XCTAssertFalse(store.canRetryPendingNoteSelection, "卡在保存中时旧行为没有重试出口")
 
-        let deadline = Date().addingTimeInterval(1.5)
-        while Date() < deadline {
-            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        waitUntil(timeout: 1.5) {
+            store.canRetryPendingNoteSelection && store.noteSelectionStatusMessage != nil
         }
 
         XCTAssertTrue(store.canRetryPendingNoteSelection, "看门狗超时后必须给出手动重试出口")
@@ -300,9 +308,8 @@ final class ContextualListReturnTests: XCTestCase {
         )
         XCTAssertNil(store.noteEditorCommandFailureMessage, "自愈期内不应出现内部失败文案")
 
-        let deadline = Date().addingTimeInterval(1)
-        while Date() < deadline {
-            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        waitUntil(timeout: 1.0) {
+            store.noteEditorCommand != nil
         }
 
         XCTAssertNotNil(store.noteEditorCommand, "被拒命令应已自动重发,无需用户操作")
@@ -326,9 +333,9 @@ final class ContextualListReturnTests: XCTestCase {
         )
         store.openContextualItem(noteA.id, kind: .note)
 
-        let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline {
-            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        waitUntil(timeout: 2.0) {
+            store.canRetryPendingNoteSelection
+                && store.noteSelectionStatusMessage?.contains("请重试") == true
         }
 
         XCTAssertTrue(store.canRetryPendingNoteSelection, "自愈额度耗尽后必须保留手动重试出口")
@@ -372,10 +379,7 @@ final class ContextualListReturnTests: XCTestCase {
             store.showContextualBrowser(.note)
             XCTAssertEqual(store.noteListDisplayTitle(for: note), expected)
             store.openContextualItem(noteID, kind: .note)
-            let deadline = Date().addingTimeInterval(2)
-            while store.courseNoteLoadTasksByItemID[noteID] != nil, Date() < deadline {
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-            }
+            waitUntil(timeout: 2) { store.courseNoteLoadTasksByItemID[noteID] == nil }
             XCTAssertEqual(store.agentNoteTitle, expected)
         }
 
@@ -424,10 +428,7 @@ final class ContextualListReturnTests: XCTestCase {
 
         XCTAssertTrue(store.openCourseNote(noteID, in: courseID))
         XCTAssertTrue(store.activeNoteIsLoading)
-        let deadline = Date().addingTimeInterval(2)
-        while store.activeNoteIsLoading, Date() < deadline {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-        }
+        waitUntil(timeout: 2) { !store.activeNoteIsLoading }
 
         XCTAssertFalse(store.activeNoteIsLoading)
         XCTAssertEqual(store.noteText, expected)

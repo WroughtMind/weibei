@@ -1,352 +1,180 @@
 import Foundation
 
-struct NativeStateAliases: Sendable {
-    private let memoryAliasByID: [String: String]
-    private let memoryIDByAlias: [String: String]
-    private let profileAliasByID: [String: String]
-    private let profileIDByAlias: [String: String]
-    private let noteAliasByID: [String: String]
-    private let noteIDByAlias: [String: String]
-    private let persistedAliases: [String: String]
+struct NativeStateAliases: @unchecked Sendable {
+    private struct Table: Sendable { let aliasByID, idByAlias: [String: String] }
+    private static let contextRevisionRegex = try! NSRegularExpression(pattern: #"(?m)^本轮 contextRevision 是 `[^`]+`。.*(?:\n|$)"#)
+    private static let stateArgumentTools: Set<String> = ["weibei_update_learning_memory", "weibei_course_profile_update", "weibei_note_proposal", "weibei_relation_proposal"]
+    private static let stateResultTools = stateArgumentTools.union(["weibei_read_learning_memory"])
+    private static let revisionKeys = ["contextRevision", "memoryRevision", "profileRevision", "revisions"]
+
+    private let memory, profile, note: Table
+    private let persistedAliases, allAliasesByID: [String: String]
     private let reservedAliasValues: Set<String>
+    private let idRegex: NSRegularExpression?
+    private let minIDByteCount: Int
 
-    init(
-        request: StudyAgentRequest,
-        persisted: [String: String] = [:],
-        reservedAliases: Set<String> = []
-    ) {
-        let memories = request.learningContext.memories
-            .sorted {
-                if $0.createdAt == $1.createdAt {
-                    return $0.id.uuidString < $1.id.uuidString
-                }
-                return $0.createdAt < $1.createdAt
-            }
-            .map { $0.id.uuidString.lowercased() }
-        let memoryMaps = Self.maps(ids: memories, prefix: "m", persisted: persisted, reservedAliases: reservedAliases)
-        (memoryAliasByID, memoryIDByAlias) = (memoryMaps.aliases, memoryMaps.idsByAlias)
-        let profileMaps = Self.maps(
-            ids: request.courseProfile.entries.map(\.id),
-            prefix: "e",
-            persisted: persisted,
-            reservedAliases: reservedAliases
-        )
-        (profileAliasByID, profileIDByAlias) = (profileMaps.aliases, profileMaps.idsByAlias)
-        let noteIDs = request.projectScope.items
-            .filter { $0.role == "note" }
-            .map(\.itemID)
-            + request.courseContext.catalog.filter { $0.role == "note" }.map(\.id)
-            + request.courseContext.items.filter { $0.role == "note" }.map(\.id)
-            + request.confirmedNotes.map(\.itemID)
-        let noteMaps = Self.maps(ids: noteIDs, prefix: "n", persisted: persisted, reservedAliases: reservedAliases)
-        (noteAliasByID, noteIDByAlias) = (noteMaps.aliases, noteMaps.idsByAlias)
-        persistedAliases = memoryMaps.persisted
-            .merging(profileMaps.persisted, uniquingKeysWith: { _, new in new })
-            .merging(noteMaps.persisted, uniquingKeysWith: { _, new in new })
+    init(request: StudyAgentRequest, persisted: [String: String] = [:], reservedAliases: Set<String> = []) {
+        let memIDs = Self.sortedMemories(request.learningContext.memories).map { $0.id.uuidString.lowercased() }
+        let noteIDs = request.projectScope.items.filter { $0.role == "note" }.map(\.itemID) + request.courseContext.catalog.filter { $0.role == "note" }.map(\.id) + request.courseContext.items.filter { $0.role == "note" }.map(\.id) + request.confirmedNotes.map(\.itemID)
+        memory = Self.buildTable(ids: memIDs, prefix: "m", persisted: persisted, reserved: reservedAliases)
+        profile = Self.buildTable(ids: request.courseProfile.entries.map(\.id), prefix: "e", persisted: persisted, reserved: reservedAliases)
+        note = Self.buildTable(ids: noteIDs, prefix: "n", persisted: persisted, reserved: reservedAliases)
+        persistedAliases = memory.aliasByID.merging(profile.aliasByID) { _, n in n }.merging(note.aliasByID) { _, n in n }
         reservedAliasValues = reservedAliases.union(persistedAliases.values)
+        allAliasesByID = memory.aliasByID.merging(profile.aliasByID) { l, _ in l }.merging(note.aliasByID) { l, _ in l }
+        let keys = allAliasesByID.keys.filter { !$0.isEmpty }
+        minIDByteCount = keys.map(\.utf8.count).min() ?? Int.max
+        let pattern = keys.sorted { $0.utf8.count > $1.utf8.count }.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
+        idRegex = pattern.isEmpty ? nil : (try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]))
     }
 
-    static func scopeKey(for request: StudyAgentRequest) -> String {
-        if let courseID = request.projectScope.courseID, !courseID.isEmpty { return "course:\(courseID.lowercased())" }
-        return "global"
-    }
-
+    static func scopeKey(for request: StudyAgentRequest) -> String { request.projectScope.courseID.flatMap { $0.isEmpty ? nil : "course:\($0.lowercased())" } ?? "global" }
     var persistedSnapshot: [String: String] { persistedAliases }
-
-    func refreshed(for request: StudyAgentRequest) -> NativeStateAliases {
-        NativeStateAliases(
-            request: request,
-            persisted: persistedAliases,
-            reservedAliases: reservedAliasValues
-        )
-    }
-
-    func memoryAlias(for id: String) -> String? { memoryAliasByID[id.lowercased()] }
-    func profileAlias(for id: String) -> String? { profileAliasByID[id.lowercased()] }
-    func noteAlias(for id: String) -> String? { noteAliasByID[id.lowercased()] }
-
-    func memoryID(for alias: String) -> String? { memoryIDByAlias[alias.lowercased()] }
-    func profileID(for alias: String) -> String? { profileIDByAlias[alias.lowercased()] }
-    func itemID(for alias: String) -> String? { noteIDByAlias[alias.lowercased()] }
+    func refreshed(for request: StudyAgentRequest) -> NativeStateAliases { .init(request: request, persisted: persistedAliases, reservedAliases: reservedAliasValues) }
+    func memoryAlias(for id: String) -> String? { memory.aliasByID[id.lowercased()] }
+    func profileAlias(for id: String) -> String? { profile.aliasByID[id.lowercased()] }
+    func noteAlias(for id: String) -> String? { note.aliasByID[id.lowercased()] }
+    func memoryID(for alias: String) -> String? { memory.idByAlias[alias.lowercased()] }
+    func profileID(for alias: String) -> String? { profile.idByAlias[alias.lowercased()] }
+    func itemID(for alias: String) -> String? { note.idByAlias[alias.lowercased()] }
 
     func projectedLearningContext(_ request: StudyAgentRequest) -> [String: Any] {
-        let memories = request.learningContext.memories.sorted {
-            if $0.createdAt == $1.createdAt { return $0.id.uuidString < $1.id.uuidString }
-            return $0.createdAt < $1.createdAt
-        }.compactMap { entry -> [String: Any]? in
-            guard let alias = memoryAlias(for: entry.id.uuidString) else { return nil }
-            var result: [String: Any] = [
-                "memoryID": alias,
-                "kind": entry.kind.rawValue,
-                "text": entry.text,
-                "evidence": entry.evidence,
-                "origin": entry.origin.rawValue,
-                "status": entry.status.rawValue,
-            ]
-            if let resolutionEvidence = entry.resolutionEvidence, !resolutionEvidence.isEmpty {
-                result["resolutionEvidence"] = resolutionEvidence
-            }
-            return result
+        let memories = Self.sortedMemories(request.learningContext.memories).compactMap { e -> [String: Any]? in
+            guard let alias = memoryAlias(for: e.id.uuidString) else { return nil }
+            var obj: [String: Any] = ["memoryID": alias, "kind": e.kind.rawValue, "text": e.text, "evidence": e.evidence, "origin": e.origin.rawValue, "status": e.status.rawValue]
+            if let res = e.resolutionEvidence, !res.isEmpty { obj["resolutionEvidence"] = res }
+            return obj
         }
-        let profileEntries = request.courseProfile.entries.compactMap { entry -> [String: Any]? in
-            guard let alias = profileAlias(for: entry.id) else { return nil }
-            return ["entryID": alias, "kind": entry.kind, "text": entry.text]
+        let entries = request.courseProfile.entries.compactMap { e in profileAlias(for: e.id).map { ["entryID": $0, "kind": e.kind, "text": e.text] as [String: Any] } }
+        var result: [String: Any] = ["memories": memories, "courseProfile": ["entries": entries]]
+        if let loc = request.learningContext.lastLocation, let data = try? JSONEncoder().encode(loc), var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let id = obj["itemID"] as? String, let alias = noteAlias(for: id) { obj["itemID"] = alias }
+            result["lastLocation"] = obj
         }
-        var result: [String: Any] = [
-            "memories": memories,
-            "courseProfile": ["entries": profileEntries],
-        ]
-        if let location = request.learningContext.lastLocation,
-           let data = try? JSONEncoder().encode(location),
-           var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let itemID = object["itemID"] as? String, let alias = noteAlias(for: itemID) {
-                object["itemID"] = alias
-            }
-            result["lastLocation"] = object
-        }
-        if let session = request.learningContext.session {
-            result["session"] = [
-                "title": session.title,
-                "summary": session.summary,
-                "phase": session.phase,
-                "turnCount": session.turnCount,
-            ]
-        }
+        if let s = request.learningContext.session { result["session"] = ["title": s.title, "summary": s.summary, "phase": s.phase, "turnCount": s.turnCount] }
         return result
     }
 
     func projected(_ result: StudyAgentHostToolResult) -> StudyAgentHostToolResult {
-        var result = result
-        result.items = result.items.map(projected)
-        result.coverage = result.coverage?.map(projected)
-        if let scopeID = result.scopeID, let alias = noteAlias(for: scopeID) {
-            result.scopeID = alias
-        }
-        return result
+        var r = result
+        (r.items, r.coverage) = (r.items.map(projected), r.coverage?.map(projected))
+        if let id = r.scopeID, let alias = noteAlias(for: id) { r.scopeID = alias }
+        return r
     }
 
-    func resolving(_ source: AgentReplySource) -> AgentReplySource {
-        var source = source
-        if let alias = source.itemID, let realID = itemID(for: alias) {
-            source.itemID = realID
-        }
-        return source
-    }
-
-    func projected(_ source: AgentReplySource) -> AgentReplySource {
-        var source = source
-        if let itemID = source.itemID, let alias = noteAlias(for: itemID) {
-            source.itemID = alias
-        }
-        return source
+    func resolving(_ source: AgentReplySource) -> AgentReplySource { mapItemID(source, using: itemID(for:)) }
+    func projected(_ source: AgentReplySource) -> AgentReplySource { mapItemID(source, using: noteAlias(for:)) }
+    private func mapItemID(_ source: AgentReplySource, using lookup: (String) -> String?) -> AgentReplySource {
+        var s = source
+        if let id = s.itemID, let mapped = lookup(id) { s.itemID = mapped }
+        return s
     }
 
     func projectedHistory(_ projection: NativeLedgerProjection) -> NativeLedgerProjection {
-        let toolNames = projection.records.reduce(into: [String: String]()) { result, record in
-            for call in record.message.toolCalls ?? [] { result[call.id] = call.name }
+        var toolNames: [String: String] = [:], p = projection
+        for r in p.records { for c in r.message.toolCalls ?? [] { toolNames[c.id] = c.name } }
+        if var summary = p.summaryMessage {
+            summary.content = sanitizedText(summary.content)
+            p.summaryMessage = summary
         }
-        var projection = projection
-        projection.summaryMessage = projection.summaryMessage.map { message in
-            var message = message
-            message.content = sanitizedText(message.content)
-            return message
+        p.records = p.records.map { record in
+            var rec = record, msg = record.message
+            if msg.role == .user || msg.role == .assistant { msg.content = sanitizedText(msg.content) }
+            if msg.role == .assistant { msg.replay = msg.replay.flatMap(projectedReplay) }
+            msg.toolCalls = msg.toolCalls?.map { .init(id: $0.id, name: $0.name, arguments: sanitizedJSON($0.arguments, when: Self.stateArgumentTools.contains($0.name), requireObject: true)) }
+            if msg.role == .tool, let id = msg.toolCallID, let name = toolNames[id] { msg.content = sanitizedToolResult(msg.content, toolName: name) }
+            rec.message = msg
+            return rec
         }
-        projection.records = projection.records.map { record in
-            var record = record
-            var message = record.message
-            if message.role == .user {
-                message.content = sanitizedText(message.content)
-            } else if message.role == .assistant {
-                message.content = sanitizedText(message.content)
-                message.replay = message.replay.flatMap(projectedReplay)
-            }
-            if let calls = message.toolCalls {
-                message.toolCalls = calls.map { call in
-                    var call = call
-                    call.arguments = sanitizedArguments(call.arguments, toolName: call.name)
-                    return call
-                }
-            }
-            if message.role == .tool,
-               let callID = message.toolCallID,
-               let toolName = toolNames[callID] {
-                message.content = sanitizedToolResult(message.content, toolName: toolName)
-            }
-            record.message = message
-            return record
-        }
-        return projection
+        return p
     }
+
+    func sanitizedToolResult(_ text: String, toolName: String) -> String { sanitizedJSON(text, when: Self.stateResultTools.contains(toolName), requireObject: false) }
 
     private func projectedReplay(_ replay: NativeReplayRecord) -> NativeReplayRecord? {
         guard var items = try? JSONSerialization.jsonObject(with: replay.items) as? [[String: Any]] else { return nil }
-        for index in items.indices {
-            switch items[index]["type"] as? String {
-            case "message":
-                if var content = items[index]["content"] as? [[String: Any]] {
-                    for part in content.indices {
-                        if let text = content[part]["text"] as? String {
-                            content[part]["text"] = sanitizedText(text)
-                        }
-                        if content[part]["annotations"] != nil { content[part]["annotations"] = [] as [Any] }
-                    }
-                    items[index]["content"] = content
+        for i in items.indices {
+            if items[i]["type"] as? String == "message", var content = items[i]["content"] as? [[String: Any]] {
+                for j in content.indices {
+                    if let text = content[j]["text"] as? String { content[j]["text"] = sanitizedText(text) }
+                    if content[j]["annotations"] != nil { content[j]["annotations"] = [] as [Any] }
                 }
-            case "function_call":
-                if let arguments = items[index]["arguments"] as? String, let name = items[index]["name"] as? String {
-                    items[index]["arguments"] = sanitizedArguments(arguments, toolName: name)
-                }
-            default:
-                break // Encrypted reasoning and provider IDs are opaque protocol data.
+                items[i]["content"] = content
+            } else if items[i]["type"] as? String == "function_call", let args = items[i]["arguments"] as? String, let name = items[i]["name"] as? String {
+                items[i]["arguments"] = sanitizedJSON(args, when: Self.stateArgumentTools.contains(name), requireObject: true)
             }
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys]) else { return nil }
-        var result = replay
-        result.items = data
-        return result
+        return (try? JSONSerialization.data(withJSONObject: items, options: [.sortedKeys])).map { .init(provider: replay.provider, family: replay.family, model: replay.model, items: $0) }
     }
 
     private func projected(_ item: StudyAgentHostToolItem) -> StudyAgentHostToolItem {
-        var item = item
-        if let alias = noteAlias(for: item.item.id) { item.item.id = alias }
-        item.item.linkedItemIDs = item.item.linkedItemIDs.map { noteAlias(for: $0) ?? $0 }
-        if let source = item.source { item.source = projected(source) }
-        return item
+        var i = item
+        if let alias = noteAlias(for: i.item.id) { i.item.id = alias }
+        (i.item.linkedItemIDs, i.source) = (i.item.linkedItemIDs.map { noteAlias(for: $0) ?? $0 }, i.source.map(projected))
+        return i
     }
 
-    private func sanitizedArguments(_ text: String, toolName: String) -> String {
-        guard [
-            "weibei_update_learning_memory",
-            "weibei_course_profile_update",
-            "weibei_note_proposal",
-            "weibei_relation_proposal",
-        ].contains(toolName),
-        let data = text.data(using: .utf8),
-        var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return sanitizedText(text)
-        }
-        object.removeValue(forKey: "contextRevision")
-        object.removeValue(forKey: "memoryRevision")
-        object.removeValue(forKey: "profileRevision")
-        guard let sanitized = replacingStateIDs(in: object) as? [String: Any] else { return "{}" }
-        guard let encoded = try? JSONSerialization.data(withJSONObject: sanitized, options: [.sortedKeys]) else {
-            return "{}"
-        }
-        return String(data: encoded, encoding: .utf8) ?? "{}"
-    }
-
-    func sanitizedToolResult(_ text: String, toolName: String) -> String {
-        let hidesUUIDs = [
-            "weibei_read_learning_memory",
-            "weibei_update_learning_memory",
-            "weibei_course_profile_update",
-            "weibei_note_proposal",
-            "weibei_relation_proposal",
-        ].contains(toolName)
-        guard hidesUUIDs else { return sanitizedText(text) }
-        guard let data = text.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) else {
-            return sanitizedText(text)
-        }
-        let sanitized = replacingStateIDs(in: object)
-        guard let encoded = try? JSONSerialization.data(withJSONObject: sanitized, options: [.sortedKeys]) else {
-            return sanitizedText(text)
-        }
-        return String(data: encoded, encoding: .utf8) ?? "{}"
+    private func sanitizedJSON(_ text: String, when enabled: Bool, requireObject: Bool) -> String {
+        guard enabled, let parsed = try? JSONSerialization.jsonObject(with: Data(text.utf8)), !requireObject || parsed is [String: Any] else { return sanitizedText(text) }
+        let sanitized = replacingStateIDs(in: parsed)
+        guard !requireObject || sanitized is [String: Any], let encoded = try? NativeBuiltinTools.sortedJSON(sanitized) else { return requireObject ? "{}" : sanitizedText(text) }
+        return encoded
     }
 
     private func replacingStateIDs(in value: Any) -> Any {
-        if var object = value as? [String: Any] {
-            for key in ["contextRevision", "memoryRevision", "profileRevision", "revisions"] {
-                object.removeValue(forKey: key)
+        if var obj = value as? [String: Any] {
+            for key in Self.revisionKeys { obj[key] = nil }
+            if let id = obj["id"] as? String, let (k, alias) = memoryAlias(for: id).map({ ("memoryID", $0) }) ?? profileAlias(for: id).map({ ("entryID", $0) }) ?? noteAlias(for: id).map({ ("noteItemID", $0) }) {
+                (obj["id"], obj[k]) = (nil, alias)
             }
-            if let id = object["id"] as? String {
-                if let alias = memoryAlias(for: id) {
-                    object.removeValue(forKey: "id")
-                    object["memoryID"] = alias
-                } else if let alias = profileAlias(for: id) {
-                    object.removeValue(forKey: "id")
-                    object["entryID"] = alias
-                } else if let alias = noteAlias(for: id) {
-                    object.removeValue(forKey: "id")
-                    object["noteItemID"] = alias
-                }
+            for (k, lookup) in [("memoryID", memoryAlias), ("entryID", profileAlias), ("noteItemID", noteAlias)] {
+                if let id = obj[k] as? String { obj[k] = lookup(id) ?? (UUID(uuidString: id) != nil ? "已隐藏" : id) }
             }
-            if let id = object["memoryID"] as? String {
-                object["memoryID"] = memoryAlias(for: id) ?? (Self.isUUID(id) ? "已隐藏" : id)
-            }
-            if let id = object["entryID"] as? String {
-                object["entryID"] = profileAlias(for: id) ?? (Self.isUUID(id) ? "已隐藏" : id)
-            }
-            if let id = object["noteItemID"] as? String {
-                object["noteItemID"] = noteAlias(for: id) ?? (Self.isUUID(id) ? "已隐藏" : id)
-            }
-            return object.mapValues(replacingStateIDs)
+            return obj.mapValues(replacingStateIDs)
         }
-        if let array = value as? [Any] { return array.map(replacingStateIDs) }
-        if let string = value as? String {
-            return sanitizedText(string)
-        }
-        return value
+        return (value as? [Any]).map { $0.map(replacingStateIDs) } ?? (value as? String).map(sanitizedText) ?? value
     }
 
     private func sanitizedText(_ text: String) -> String {
-        var text = text
-        for (id, alias) in memoryAliasByID.merging(profileAliasByID, uniquingKeysWith: { left, _ in left })
-            .merging(noteAliasByID, uniquingKeysWith: { left, _ in left }) {
-            text = text.replacingOccurrences(of: id, with: alias, options: .caseInsensitive)
+        guard !text.isEmpty else { return text }
+        var result = text
+        if let regex = idRegex, result.utf8.count >= minIDByteCount {
+            let ns = result as NSString, matches = regex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                var rebuilt = "", cursor = 0
+                rebuilt.reserveCapacity(result.utf8.count)
+                for m in matches {
+                    if m.range.location > cursor { rebuilt += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)) }
+                    let token = ns.substring(with: m.range)
+                    rebuilt += allAliasesByID[token.lowercased()] ?? token
+                    cursor = m.range.location + m.range.length
+                }
+                result = cursor < ns.length ? rebuilt + ns.substring(from: cursor) : rebuilt
+            }
         }
-        text = text.replacingOccurrences(
-            of: #"(?m)^本轮 contextRevision 是 `[^`]+`。.*(?:\n|$)"#,
-            with: "",
-            options: .regularExpression
-        )
-        return text
+        return result.contains("contextRevision") ? Self.contextRevisionRegex.stringByReplacingMatches(in: result, range: NSRange(location: 0, length: (result as NSString).length), withTemplate: "") : result
     }
 
-    private static func maps(
-        ids: [String],
-        prefix: String,
-        persisted: [String: String],
-        reservedAliases: Set<String>
-    ) -> (aliases: [String: String], idsByAlias: [String: String], persisted: [String: String]) {
-        var aliases: [String: String] = [:]
-        var idsByAlias: [String: String] = [:]
-        var persistedForPrefix: [String: String] = [:]
-        var used = Set(reservedAliases.filter { aliasIndex($0, prefix: prefix) != nil })
-        for (id, alias) in persisted.sorted(by: { $0.key < $1.key }) {
-            guard aliasIndex(alias, prefix: prefix) != nil,
-                  !persistedForPrefix.values.contains(alias) else { continue }
-            persistedForPrefix[id.lowercased()] = alias
+    private static func sortedMemories(_ m: [LearningMemoryEntry]) -> [LearningMemoryEntry] { m.sorted { $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt < $1.createdAt } }
+
+    private static func buildTable(ids: [String], prefix: String, persisted: [String: String], reserved: Set<String>) -> Table {
+        func matches(_ a: String) -> Bool { a.hasPrefix(prefix) && (Int(a.dropFirst(prefix.count)) ?? 0) > 0 }
+        var active = Set<String>(), idsByAlias: [String: String] = [:], byID: [String: String] = [:], seen = Set<String>(), used = Set(reserved.filter(matches)), next = 1
+        for (id, alias) in persisted.sorted(by: { $0.key < $1.key }) where matches(alias) && seen.insert(alias).inserted {
+            byID[id.lowercased()] = alias
             used.insert(alias)
         }
-        for id in ids {
-            let normalized = id.lowercased()
-            guard aliases[normalized] == nil else { continue }
-            let alias: String
-            if let existing = persistedForPrefix[normalized] {
-                alias = existing
-            } else {
-                var index = 1
-                while used.contains("\(prefix)\(index)") { index += 1 }
-                alias = "\(prefix)\(index)"
-                persistedForPrefix[normalized] = alias
+        for id in ids where active.insert(id.lowercased()).inserted {
+            let key = id.lowercased(), alias: String
+            if let existing = byID[key] { alias = existing } else {
+                while used.contains("\(prefix)\(next)") { next += 1 }
+                alias = "\(prefix)\(next)"
+                byID[key] = alias
                 used.insert(alias)
+                next += 1
             }
-            aliases[normalized] = alias
             idsByAlias[alias] = id
         }
-        return (persistedForPrefix, idsByAlias, persistedForPrefix)
-    }
-
-    private static func aliasIndex(_ alias: String, prefix: String) -> Int? {
-        guard alias.hasPrefix(prefix),
-              let index = Int(alias.dropFirst(prefix.count)),
-              index > 0 else { return nil }
-        return index
-    }
-
-    private static func isUUID(_ value: String) -> Bool {
-        UUID(uuidString: value) != nil
+        return Table(aliasByID: byID, idByAlias: idsByAlias)
     }
 }

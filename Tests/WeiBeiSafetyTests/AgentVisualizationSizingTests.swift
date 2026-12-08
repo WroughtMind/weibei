@@ -7,8 +7,28 @@ import WeiBeiCore
 
 final class AgentVisualizationSizingTests: XCTestCase {
     @MainActor
+    private static var sharedGenUISession: SharedGenUISession?
+
+    override class func tearDown() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                sharedGenUISession?.tearDown()
+                sharedGenUISession = nil
+            }
+        } else {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    sharedGenUISession?.tearDown()
+                    sharedGenUISession = nil
+                }
+            }
+        }
+        super.tearDown()
+    }
+
+    @MainActor
     func testGenUICardsInRowsKeepChartWidth() async throws {
-        let (webView, navigationProbe) = try await loadGenUI()
+        let (webView, _) = try await loadGenUI()
         let spec = #"""
         {"items":[
           {"type":"row","items":[
@@ -39,12 +59,11 @@ final class AgentVisualizationSizingTests: XCTestCase {
             XCTAssertGreaterThan(minBar, 0)
             XCTAssertEqual(maxBar / minBar, 20.0 / 3, accuracy: 0.1)
         }
-        withExtendedLifetime(navigationProbe) {}
     }
 
     @MainActor
     func testGenUIAllowsBundledProgramButBlocksOtherInlineScripts() async throws {
-        let (webView, navigationProbe) = try await loadGenUI()
+        let (webView, _) = try await loadGenUI()
         let blocked = try await webView.evaluateJavaScript("""
         (() => {
           const script = document.createElement('script');
@@ -55,12 +74,11 @@ final class AgentVisualizationSizingTests: XCTestCase {
         })()
         """) as? Bool
         XCTAssertEqual(blocked, true)
-        withExtendedLifetime(navigationProbe) {}
     }
 
     @MainActor
     func testGenUIFollowsNativeThemesAndTextScaleWithoutLosingInput() async throws {
-        let (webView, navigationProbe) = try await loadGenUI()
+        let (webView, _) = try await loadGenUI()
         let spec: [String: Any] = ["items": [["type": "textarea", "id": "question"]]]
         var surfaces = Set<String>()
         for mode in WeiBeiAppearanceMode.allCases {
@@ -103,7 +121,6 @@ final class AgentVisualizationSizingTests: XCTestCase {
             XCTAssertEqual(result?["shadow"] as? String, "none", mode.rawValue)
         }
         XCTAssertEqual(surfaces.count, WeiBeiAppearanceMode.allCases.count)
-        withExtendedLifetime(navigationProbe) {}
     }
 
     func testGenUILoadFailureWaitsForUserReload() {
@@ -125,36 +142,24 @@ final class AgentVisualizationSizingTests: XCTestCase {
 
     @MainActor
     func testGenUIActionRoundTripShowsRejection() async throws {
-        let messages = WKUserContentController()
+        let (webView, router) = try await loadGenUI(immediateAnimationFrames: true)
         let actionProbe = GenUIActionProbe()
-        messages.add(actionProbe, name: "weibeiGenUI")
-        // Drive frames in the detached WebView; this checks receipts, not on-screen visibility.
-        messages.addUserScript(WKUserScript(
-            source: "window.requestAnimationFrame = callback => { callback(); return 1; };",
-            injectionTime: .atDocumentStart, forMainFrameOnly: true
-        ))
-        let configuration = WKWebViewConfiguration()
-        configuration.userContentController = messages
-        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 240), configuration: configuration)
-        let loaded = expectation(description: "GenUI runtime loaded")
-        let navigationProbe = GenUINavigationProbe { loaded.fulfill() }
-        webView.navigationDelegate = navigationProbe
-        let entry = try XCTUnwrap(WeiBeiResources.bundle.url(forResource: "genui", withExtension: "html"))
-        webView.loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent())
-        await fulfillment(of: [loaded], timeout: 10)
+        router.onMessage = { actionProbe.handle($0) }
+        defer { router.onMessage = nil }
 
         let spec = #"{"items":[{"type":"button","label":"继续解释","action":"explain"}]}"#
         let rendered = expectation(description: "display receipt")
+        let actionReceived = expectation(description: "action receipt")
         actionProbe.onDisplay = { body in
             XCTAssertEqual(body["type"] as? String, "rendered")
             XCTAssertEqual(body["renderToken"] as? String, "valid")
             rendered.fulfill()
         }
-        _ = try await webView.evaluateJavaScript("window.WeiBeiGenUIHost.render({spec: \(spec), renderToken: 'valid', actionStatus: 'ready'}); document.querySelector('button').click()")
-        await fulfillment(of: [rendered], timeout: 3)
-        for _ in 0..<50 where actionProbe.requestID == nil {
-            try await Task.sleep(nanoseconds: 20_000_000)
+        actionProbe.onAction = {
+            actionReceived.fulfill()
         }
+        _ = try await webView.evaluateJavaScript("window.WeiBeiGenUIHost.render({spec: \(spec), renderToken: 'valid', actionStatus: 'ready'}); document.querySelector('button').click()")
+        await fulfillment(of: [rendered, actionReceived], timeout: 3)
         let requestID = try XCTUnwrap(actionProbe.requestID)
         XCTAssertEqual(actionProbe.action, "explain")
         let rejection = "当前无法提交这条回答。"
@@ -177,7 +182,6 @@ final class AgentVisualizationSizingTests: XCTestCase {
         }
         _ = try await webView.evaluateJavaScript("window.WeiBeiGenUIHost.render({spec: {items: [{type: 'unknown'}]}, renderToken: 'invalid'})")
         await fulfillment(of: [failed], timeout: 3)
-        withExtendedLifetime(navigationProbe) {}
     }
 
     @MainActor
@@ -241,7 +245,7 @@ final class AgentVisualizationSizingTests: XCTestCase {
 
     @MainActor
     func testGenUIKeepsUsableComponentsWhenASiblingCannotRender() async throws {
-        let (webView, navigationProbe) = try await loadGenUI()
+        let (webView, _) = try await loadGenUI()
         let result = try await webView.evaluateJavaScript("""
         (() => {
           window.WeiBeiGenUIHost.render({spec: {items: [
@@ -259,12 +263,11 @@ final class AgentVisualizationSizingTests: XCTestCase {
         XCTAssertTrue((result?["text"] as? String)?.contains("可用的学习内容") == true)
         XCTAssertFalse((result?["notice"] as? String ?? "").isEmpty)
         XCTAssertEqual(result?["available"] as? Bool, true)
-        withExtendedLifetime(navigationProbe) {}
     }
 
     @MainActor
     func testGenUIKeepsFullFormInputAfterRedraw() async throws {
-        let (webView, navigationProbe) = try await loadGenUI()
+        let (webView, _) = try await loadGenUI()
         let input = String(repeating: "这是需要完整保留的课堂问题，包括背景、推理和引用。", count: 6_000)
             + "问题末尾"
         let encodedInput = try XCTUnwrap(
@@ -283,12 +286,11 @@ final class AgentVisualizationSizingTests: XCTestCase {
         """) as? String
 
         XCTAssertEqual(result, input)
-        withExtendedLifetime(navigationProbe) {}
     }
 
     @MainActor
     func testGenUICopyWritesFullText() async throws {
-        let (webView, navigationProbe) = try await loadGenUI()
+        let (webView, _) = try await loadGenUI()
         let text = String(repeating: "需要完整复制的学习内容。", count: 100) + "复制末尾"
         let data = try JSONSerialization.data(withJSONObject: [
             "spec": ["items": [["type": "copy", "text": text]]],
@@ -307,12 +309,11 @@ final class AgentVisualizationSizingTests: XCTestCase {
         """) as? String
 
         XCTAssertEqual(result, text)
-        withExtendedLifetime(navigationProbe) {}
     }
 
     @MainActor
     func testDSHGenUIBundledEnginesRenderOffline() async throws {
-        let (webView, navigationProbe) = try await loadGenUI()
+        let (webView, _) = try await loadGenUI()
         let spec = #"""
         {"items":[
           {"type":"mermaid","code":"graph LR; A[阅读] --> B[整理]"},
@@ -326,10 +327,10 @@ final class AgentVisualizationSizingTests: XCTestCase {
         _ = try await webView.evaluateJavaScript("window.WeiBeiGenUIHost.render({spec: \(spec), theme: \(theme)})")
         let ready = "['mermaid','echartsFull','three'].every(name => window.__GenuiAssets__?.[name]) && document.querySelectorAll('svg .node').length === 2 && document.querySelectorAll('canvas').length >= 3"
         var rendered = false
-        for _ in 0..<100 {
+        for _ in 0..<500 {
             rendered = try await webView.evaluateJavaScript(ready) as? Bool == true
             if rendered { break }
-            try await Task.sleep(nanoseconds: 100_000_000)
+            try await Task.sleep(for: .milliseconds(15))
         }
         let detail = try await webView.evaluateJavaScript("document.getElementById('genui-root').innerText") as? String
         XCTAssertTrue(rendered, detail ?? "本地图表资源未完成渲染")
@@ -344,12 +345,11 @@ final class AgentVisualizationSizingTests: XCTestCase {
           && [...document.fonts].every(font => font.status === 'loaded');
         """, arguments: [:], in: nil, contentWorld: .page) as? Bool
         XCTAssertEqual(sharedResources, true, "共享引擎和完整数学字体必须离线加载")
-        withExtendedLifetime(navigationProbe) {}
     }
 
     @MainActor
     func testDSHGenUITableRendersAndSortsLocally() async throws {
-        let (webView, navigationProbe) = try await loadGenUI()
+        let (webView, _) = try await loadGenUI()
         let spec = #"{"items":[{"type":"table","columns":["项目","数量"],"rows":[["乙",20],["甲",3]]}]}"#
         _ = try await webView.evaluateJavaScript("window.WeiBeiGenUIHost.render({spec: \(spec)})")
         let rows = try await webView.evaluateJavaScript("document.querySelectorAll('tbody tr').length") as? Int
@@ -357,7 +357,6 @@ final class AgentVisualizationSizingTests: XCTestCase {
         _ = try await webView.evaluateJavaScript("document.querySelectorAll('thead th button')[1].click()")
         let first = try await webView.evaluateJavaScript("document.querySelector('tbody tr').textContent") as? String
         XCTAssertTrue(first?.contains("甲") == true)
-        withExtendedLifetime(navigationProbe) {}
     }
 
     @MainActor
@@ -408,30 +407,10 @@ final class AgentVisualizationSizingTests: XCTestCase {
 
     @MainActor
     func testGenUIHeightShrinksWhenACompressedPaneReopens() async throws {
-        let messages = WKUserContentController()
+        let (webView, router) = try await loadGenUI(width: 72, height: 180, immediateAnimationFrames: true)
         let heightProbe = GenUIHeightProbe()
-        messages.add(heightProbe, name: "weibeiGenUI")
-        messages.addUserScript(WKUserScript(
-            source: "window.requestAnimationFrame = callback => { callback(); return 1; };",
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        ))
-
-        let configuration = WKWebViewConfiguration()
-        configuration.userContentController = messages
-        let webView = WKWebView(
-            frame: NSRect(x: 0, y: 0, width: 72, height: 180),
-            configuration: configuration
-        )
-        let loaded = expectation(description: "GenUI runtime loaded")
-        let navigationProbe = GenUINavigationProbe { loaded.fulfill() }
-        webView.navigationDelegate = navigationProbe
-
-        let entry = try XCTUnwrap(
-            WeiBeiResources.bundle.url(forResource: "genui", withExtension: "html")
-        )
-        webView.loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent())
-        await fulfillment(of: [loaded], timeout: 10)
+        router.onMessage = { heightProbe.handle($0) }
+        defer { router.onMessage = nil }
 
         let repeatedText = String(repeating: "快速切换后内容仍应完整刷新。", count: 20)
         let spec: [String: Any] = [
@@ -458,7 +437,6 @@ final class AgentVisualizationSizingTests: XCTestCase {
             lessThan: compressedHeight * 0.75
         )
         XCTAssertLessThan(try XCTUnwrap(heightProbe.heights.last), compressedHeight * 0.75)
-        withExtendedLifetime(navigationProbe) {}
     }
 
     @MainActor
@@ -468,52 +446,145 @@ final class AgentVisualizationSizingTests: XCTestCase {
         greaterThan lowerBound: CGFloat? = nil,
         lessThan upperBound: CGFloat? = nil
     ) async throws {
-        for _ in 0..<75 {
-            if probe.heights.dropFirst(index).contains(where: { height in
+        let matches: () -> Bool = {
+            probe.heights.dropFirst(index).contains { height in
                 (lowerBound.map { height > $0 } ?? true)
                     && (upperBound.map { height < $0 } ?? true)
-            }) {
-                return
             }
-            try await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTFail("GenUI did not report a height in the expected range: \(probe.heights)")
+        if matches() { return }
+        let matched = expectation(description: "GenUI height in expected range")
+        var fulfilled = false
+        probe.onHeight = {
+            guard !fulfilled, matches() else { return }
+            fulfilled = true
+            matched.fulfill()
+        }
+        defer { probe.onHeight = nil }
+        await fulfillment(of: [matched], timeout: 2)
     }
 
     @MainActor
-    private func loadGenUI() async throws -> (WKWebView, GenUINavigationProbe) {
-        let webView = WKWebView(
-            frame: NSRect(x: 0, y: 0, width: 640, height: 240),
-            configuration: WKWebViewConfiguration()
-        )
-        let loaded = expectation(description: "GenUI runtime loaded")
-        let navigationProbe = GenUINavigationProbe { loaded.fulfill() }
-        webView.navigationDelegate = navigationProbe
-        let entry = try XCTUnwrap(
-            WeiBeiResources.bundle.url(forResource: "genui", withExtension: "html")
-        )
-        webView.loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent())
-        await fulfillment(of: [loaded], timeout: 10)
-        return (webView, navigationProbe)
+    private func loadGenUI(
+        width: CGFloat = 640,
+        height: CGFloat = 240,
+        immediateAnimationFrames: Bool = false
+    ) async throws -> (WKWebView, GenUIMessageRouter) {
+        let session: SharedGenUISession
+        if let existing = Self.sharedGenUISession {
+            session = existing
+        } else {
+            let messages = WKUserContentController()
+            let router = GenUIMessageRouter()
+            messages.add(router, name: "weibeiGenUI")
+            messages.addUserScript(WKUserScript(
+                source: "window.__weibeiOrigRAF = window.requestAnimationFrame.bind(window);",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+            let configuration = WKWebViewConfiguration()
+            configuration.userContentController = messages
+            let webView = WKWebView(
+                frame: NSRect(x: 0, y: 0, width: 640, height: 240),
+                configuration: configuration
+            )
+            let loaded = expectation(description: "GenUI runtime loaded")
+            var didFulfill = false
+            let fulfillReady: @MainActor () -> Void = {
+                guard !didFulfill else { return }
+                didFulfill = true
+                loaded.fulfill()
+            }
+            router.onReady = fulfillReady
+            let navigationProbe = GenUINavigationProbe(onFinish: fulfillReady)
+            webView.navigationDelegate = navigationProbe
+            let entry = try XCTUnwrap(
+                WeiBeiResources.bundle.url(forResource: "genui", withExtension: "html")
+            )
+            webView.loadFileURL(entry, allowingReadAccessTo: entry.deletingLastPathComponent())
+            await fulfillment(of: [loaded], timeout: 10)
+            router.onReady = nil
+            session = SharedGenUISession(webView: webView, router: router, navigationProbe: navigationProbe)
+            Self.sharedGenUISession = session
+        }
+
+        session.router.onMessage = nil
+        session.webView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        session.webView.layoutSubtreeIfNeeded()
+        // Drive frames synchronously when a test checks receipts/heights in the detached WebView.
+        let rafAssign = immediateAnimationFrames
+            ? "callback => { callback(); return 1; }"
+            : "window.__weibeiOrigRAF"
+        let resetID = "__reset-\(UUID().uuidString)"
+        _ = try await session.webView.evaluateJavaScript("""
+        (() => {
+          window.requestAnimationFrame = \(rafAssign);
+          delete window.copiedText;
+          delete window.untrustedScriptRan;
+          document.body.removeAttribute('style');
+          document.body.removeAttribute('data-ds-dark-theme');
+          document.documentElement.removeAttribute('style');
+          window.WeiBeiGenUIHost.render({id: '\(resetID)', spec: {items: [{type: 'text', content: ''}]}});
+        })()
+        """)
+        return (session.webView, session.router)
     }
 }
 
-private final class GenUIActionProbe: NSObject, WKScriptMessageHandler {
-    private(set) var requestID: Int?
-    private(set) var action: String?
-    var onDisplay: (([String: Any]) -> Void)?
+@MainActor
+private final class SharedGenUISession {
+    let webView: WKWebView
+    let router: GenUIMessageRouter
+    let navigationProbe: GenUINavigationProbe
+
+    init(webView: WKWebView, router: GenUIMessageRouter, navigationProbe: GenUINavigationProbe) {
+        self.webView = webView
+        self.router = router
+        self.navigationProbe = navigationProbe
+    }
+
+    func tearDown() {
+        router.onReady = nil
+        router.onMessage = nil
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "weibeiGenUI")
+    }
+}
+
+@MainActor
+private final class GenUIMessageRouter: NSObject, WKScriptMessageHandler {
+    var onReady: (@MainActor () -> Void)?
+    var onMessage: (@MainActor ([String: Any]) -> Void)?
 
     func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
         guard let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "ready" {
+            onReady?()
+            return
+        }
+        onMessage?(body)
+    }
+}
+
+@MainActor
+private final class GenUIActionProbe {
+    private(set) var requestID: Int?
+    private(set) var action: String?
+    var onDisplay: (([String: Any]) -> Void)?
+    var onAction: (() -> Void)?
+
+    func handle(_ body: [String: Any]) {
         if ["rendered", "error"].contains(body["type"] as? String ?? "") { onDisplay?(body) }
         guard body["type"] as? String == "action",
               let requestID = body["requestID"] as? NSNumber,
               let action = body["action"] as? String else { return }
         self.requestID = requestID.intValue
         self.action = action
+        onAction?()
     }
 }
 
@@ -539,38 +610,32 @@ private final class ConversationScrollProbe: NSScrollView {
     }
 }
 
-private final class GenUIHeightProbe: NSObject, WKScriptMessageHandler {
+@MainActor
+private final class GenUIHeightProbe {
     private(set) var heights: [CGFloat] = []
+    var onHeight: (() -> Void)?
 
-    func userContentController(
-        _ userContentController: WKUserContentController,
-        didReceive message: WKScriptMessage
-    ) {
-        guard let body = message.body as? [String: Any],
-              body["type"] as? String == "height",
+    func handle(_ body: [String: Any]) {
+        guard body["type"] as? String == "height",
               let number = body["height"] as? NSNumber else { return }
         heights.append(CGFloat(number.doubleValue))
+        onHeight?()
     }
 }
 
+@MainActor
 private final class GenUINavigationProbe: NSObject, WKNavigationDelegate {
-    private let onFinish: () -> Void
+    private let onFinish: @MainActor () -> Void
 
-    init(onFinish: @escaping () -> Void) {
+    init(onFinish: @escaping @MainActor () -> Void) {
         self.onFinish = onFinish
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
-            for _ in 0..<100 {
-                if (try? await webView.evaluateJavaScript("Boolean(window.WeiBeiGenUIHost)")) as? Bool == true {
-                    onFinish()
-                    return
-                }
-                try? await Task.sleep(nanoseconds: 20_000_000)
+            if (try? await webView.evaluateJavaScript("Boolean(window.WeiBeiGenUIHost)")) as? Bool == true {
+                onFinish()
             }
-            XCTFail("GenUI did not become ready after loading")
-            onFinish()
         }
     }
 }

@@ -1,13 +1,7 @@
 import SwiftUI
 import WeiBeiCore
 
-// MARK: - 对话服务 card (Settings → 对话)
-//
-// One decision chain: service → authentication → model.
-
 extension SettingsView {
-    /// Entry point — used by `agentSettings` in WeiBeiApp.swift.
-    /// 连接卡片(2026-09-29 定稿):增删改选都在卡列内,不再有五行表单。
     @ViewBuilder
     func agentSettingsContent() -> some View {
         VStack(alignment: .leading, spacing: 16) {

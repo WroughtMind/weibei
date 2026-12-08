@@ -1,27 +1,22 @@
 import Foundation
 
 enum WeiBeiResources {
-    static var officeRuntimeURL: URL? {
-        bundle.url(forResource: "office-entry", withExtension: "js.deflate", subdirectory: "Editor")
-    }
+    static var officeRuntimeURL: URL? { editor("office-entry", "js.deflate") }
+    static var selectionRuntimeURL: URL? { editor("selection-runtime", "js") }
+    static var editorURL: URL? { editor("index", "html") }
 
-    static var selectionRuntimeURL: URL? {
-        bundle.url(forResource: "selection-runtime", withExtension: "js", subdirectory: "Editor")
-    }
-
-    static var editorURL: URL? {
-        bundle.url(forResource: "index", withExtension: "html", subdirectory: "Editor")
+    private static func editor(_ name: String, _ ext: String) -> URL? {
+        bundle.url(forResource: name, withExtension: ext, subdirectory: "Editor")
     }
 
     static let bundle: Bundle = {
 #if targetEnvironment(macCatalyst)
         return Bundle.main
 #else
-        let bundleName = "WeiBei_WeiBei.bundle"
-        let packagedURL = Bundle.main.resourceURL?.appendingPathComponent(bundleName)
-        let legacyURL = Bundle.main.bundleURL.appendingPathComponent(bundleName)
-        return packagedURL.flatMap(Bundle.init(url:))
-            ?? Bundle(url: legacyURL)
+        let name = "WeiBei_WeiBei.bundle"
+        let packaged = Bundle.main.resourceURL?.appendingPathComponent(name)
+        return packaged.flatMap(Bundle.init(url:))
+            ?? Bundle(url: Bundle.main.bundleURL.appendingPathComponent(name))
             ?? Bundle.module
 #endif
     }()

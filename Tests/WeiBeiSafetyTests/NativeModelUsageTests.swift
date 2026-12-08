@@ -4,7 +4,6 @@ import XCTest
 final class NativeModelUsageTests: XCTestCase {
     func testRuntimeMetersToolsSummaryAndTitleWithoutChangingConversation() async throws {
         let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
         let title = expectation(description: "标题已生成并记账")
         let runtime = NativeStudyAgentRuntime(
             model: "test-model", adapter: UsageFlowAdapter(), providerID: "test-provider",
@@ -19,9 +18,9 @@ final class NativeModelUsageTests: XCTestCase {
         let reply = try await runtime.respond(to: request)
         await fulfillment(of: [title], timeout: 3)
         XCTAssertEqual(reply.text, "说明完成")
+
         let folder = root.appendingPathComponent("NativeAgent/Ledgers/test")
-        let records = try snapshots(folder.appendingPathComponent("usage.jsonl"))
-        let calls = latest(records)
+        let calls = latest(try snapshots(folder.appendingPathComponent("usage.jsonl")))
         XCTAssertEqual(calls.count, 4)
         XCTAssertEqual(calls.filter { $0.purpose == .answer }.count, 2)
         XCTAssertEqual(calls.filter { $0.purpose == .compaction }.count, 1)
@@ -29,6 +28,7 @@ final class NativeModelUsageTests: XCTestCase {
         XCTAssertTrue(calls.allSatisfy { $0.state == .completed && $0.usage != nil })
         XCTAssertTrue(calls.allSatisfy { $0.model == "test-model" && $0.provider == "test-provider" })
         XCTAssertTrue(calls.allSatisfy { $0.requestID == request.id && $0.contextWindow == 1_024 })
+
         let ledger = try NativeAgentLedger(fileURL: folder.appendingPathComponent("ledger.jsonl"))
         let events = await ledger.allEvents()
         XCTAssertEqual(events.filter { $0.type == .userMessage }.count, 1)
@@ -39,6 +39,7 @@ final class NativeModelUsageTests: XCTestCase {
         XCTAssertFalse(messages.contains { $0.content.contains("revision-to-preserve") })
         let attributes = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("usage.jsonl").path)
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
         let child = root.appendingPathComponent("NativeAgent/Ledgers/fork/ledger.jsonl")
         try NativeAgentLedger.forkCompletedHistory(from: folder.appendingPathComponent("ledger.jsonl"), to: child)
         XCTAssertFalse(FileManager.default.fileExists(atPath: child.deletingLastPathComponent().appendingPathComponent("usage.jsonl").path))
@@ -46,42 +47,39 @@ final class NativeModelUsageTests: XCTestCase {
 
     func testPredictionMetersTheSameModelAndUsesOnlyCompletedConversationText() async throws {
         let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
         let folder = root.appendingPathComponent("NativeAgent/Ledgers/test")
         let ledger = try NativeAgentLedger(fileURL: folder.appendingPathComponent("ledger.jsonl"))
+        let adapter = UsageChunksAdapter(
+            chunks: [
+                .textDelta(index: 0, text: #"{"suggestion":" 那能用具体数字讲一遍吗 "}"#),
+                .usage(.init(inputTokens: 100, outputTokens: 12)),
+                .finish(reason: .stop, replayState: nil)
+            ],
+            error: nil
+        ) { request in
+            XCTAssertEqual(request.model, "test-model")
+            XCTAssertEqual(request.reasoningEffort, "low")
+            XCTAssertEqual(request.purpose, .composerPrediction)
+            XCTAssertEqual(request.messages.map(\.role), [.system, .user])
+            XCTAssertTrue(request.tools.isEmpty)
+            XCTAssertFalse(request.enableNativeWebSearch)
+            let transcript = request.messages.last?.content ?? ""
+            XCTAssertTrue(transcript.contains("为啥是这个数啊"))
+            XCTAssertTrue(transcript.contains("先求和再除以个数"))
+            XCTAssertFalse(transcript.contains("INTERRUPTED"))
+            XCTAssertFalse(transcript.contains("TOOL_TRACE"))
+        }
         let runtime = NativeStudyAgentRuntime(
-            model: "test-model",
-            adapter: UsageChunksAdapter(
-                chunks: [
-                    .textDelta(index: 0, text: #"{"suggestion":" 那能用具体数字讲一遍吗 "}"#),
-                    .usage(.init(inputTokens: 100, outputTokens: 12)),
-                    .finish(reason: .stop, replayState: nil),
-                ],
-                error: nil
-            ) { request in
-                XCTAssertEqual(request.model, "test-model")
-                XCTAssertEqual(request.reasoningEffort, "low")
-                XCTAssertEqual(request.purpose, .composerPrediction)
-                XCTAssertEqual(request.messages.map(\.role), [.system, .user])
-                XCTAssertTrue(request.tools.isEmpty)
-                XCTAssertFalse(request.enableNativeWebSearch)
-                let transcript = request.messages.last?.content ?? ""
-                XCTAssertTrue(transcript.contains("为啥是这个数啊"))
-                XCTAssertTrue(transcript.contains("先求和再除以个数"))
-                XCTAssertFalse(transcript.contains("INTERRUPTED"))
-                XCTAssertFalse(transcript.contains("TOOL_TRACE"))
-            },
-            providerID: "test-provider",
+            model: "test-model", adapter: adapter, providerID: "test-provider",
             ledgerRoot: root.appendingPathComponent("NativeAgent/Ledgers"),
-            systemPromptText: "会话主提示",
-            sessionLedger: ledger
+            systemPromptText: "会话主提示", sessionLedger: ledger
         )
 
         let requestID = UUID()
         let suggestion = await runtime.predictNextUserMessage(in: [
             .init(role: .user, text: "为啥是这个数啊", source: nil),
             .init(role: .assistant, text: "INTERRUPTED", source: nil, completionState: .interrupted),
-            .init(role: .assistant, text: "先求和再除以个数", source: nil, toolTrace: ["TOOL_TRACE"]),
+            .init(role: .assistant, text: "先求和再除以个数", source: nil, toolTrace: ["TOOL_TRACE"])
         ], requestID: requestID, reasoningEffort: "low")
         XCTAssertEqual(suggestion, "那能用具体数字讲一遍吗")
         let call = try XCTUnwrap(latest(snapshots(folder.appendingPathComponent("usage.jsonl"))).first)
@@ -93,17 +91,17 @@ final class NativeModelUsageTests: XCTestCase {
     }
 
     func testFailuresMissingUsageAndCumulativeSnapshotsStayDistinct() async throws {
-        let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("NativeAgent/Ledgers/test/usage.jsonl")
+        let url = temporaryRoot().appendingPathComponent("NativeAgent/Ledgers/test/usage.jsonl")
         let failedJSON = #"{"type":"response.failed","response":{"usage":{"input_tokens":100,"output_tokens":4,"input_tokens_details":{"cached_tokens":20}},"error":{"code":"server_error","message":"failed"}}}"#
         var providerFailure: NativeLLMFailure?
         do { _ = try OpenAIResponsesProvider.translate(failedJSON); XCTFail("应保留模型失败") }
         catch let error as NativeLLMFailure { providerFailure = error }
         XCTAssertEqual(providerFailure?.usage?.inputTokens, 80)
+
         let incomplete = try OpenAIResponsesProvider.translate(#"{"type":"response.incomplete","response":{"usage":{"input_tokens":100,"output_tokens":4},"status":"incomplete","output":[{"type":"function_call"}]}}"#)
         XCTAssertTrue(incomplete.contains(.finish(reason: .length, replayState: nil)))
         XCTAssertTrue(incomplete.contains(.usage(.init(inputTokens: 100, outputTokens: 4))))
+
         let scenarios: [(chunks: [NativeStreamChunk], error: NativeLLMFailure?)] = [
             ([.usage(.init(inputTokens: 100, cacheReadTokens: 900)),
               .usage(.init(inputTokens: 100, outputTokens: 20, cacheReadTokens: 900)),
@@ -112,18 +110,16 @@ final class NativeModelUsageTests: XCTestCase {
             ([.usage(.init(inputTokens: 50, outputTokens: 3))], providerFailure),
             ([.usage(.init(inputTokens: 10))], .init(code: "cancelled", message: "cancelled")),
             (incomplete, nil),
-            ([], nil),
+            ([], nil)
         ]
         for scenario in scenarios {
-            let adapter = NativeMeteredLLMAdapter(
-                base: UsageChunksAdapter(chunks: scenario.chunks, error: scenario.error),
-                providerID: nil, requestID: UUID(), usageURL: url, contextWindow: nil
-            )
+            let adapter = meteredAdapter(UsageChunksAdapter(chunks: scenario.chunks, error: scenario.error), usageURL: url)
             do {
                 for try await _ in adapter.stream(.init(model: "mock", messages: [])) {}
                 XCTAssertNil(scenario.error)
             } catch { XCTAssertNotNil(scenario.error) }
         }
+
         let records = try snapshots(url)
         let calls = latest(records)
         XCTAssertEqual(calls.count, 6)
@@ -145,9 +141,7 @@ final class NativeModelUsageTests: XCTestCase {
 
     func testResponsesUsageRejectsInvalidCountsWithoutInventingZeros() throws {
         func translated(_ usage: [String: Any]) throws -> [NativeStreamChunk] {
-            let data = try JSONSerialization.data(withJSONObject: [
-                "type": "response.completed", "response": ["usage": usage]
-            ])
+            let data = try JSONSerialization.data(withJSONObject: ["type": "response.completed", "response": ["usage": usage]])
             return try OpenAIResponsesProvider.translate(String(decoding: data, as: UTF8.self))
         }
         let valid: [String: Any] = ["input_tokens": 100, "output_tokens": 4]
@@ -163,24 +157,18 @@ final class NativeModelUsageTests: XCTestCase {
         for usage in invalidUsages {
             XCTAssertEqual(try translated(usage), [.finish(reason: .stop, replayState: nil)])
         }
-        XCTAssertTrue(try translated(["input_tokens": 0, "output_tokens": 0]).contains(
-            .usage(.init(inputTokens: 0, outputTokens: 0))
-        ))
-        XCTAssertTrue(try translated(valid.merging([
-            "input_tokens_details": ["cached_tokens": 20], "total_tokens": 104
-        ]) { _, new in new }).contains(
-            .usage(.init(inputTokens: 80, outputTokens: 4, cacheReadTokens: 20, totalTokens: 104))
-        ))
+        XCTAssertTrue(try translated(["input_tokens": 0, "output_tokens": 0]).contains(.usage(.init(inputTokens: 0, outputTokens: 0))))
+        XCTAssertTrue(
+            try translated(valid.merging(["input_tokens_details": ["cached_tokens": 20], "total_tokens": 104]) { _, new in new })
+                .contains(.usage(.init(inputTokens: 80, outputTokens: 4, cacheReadTokens: 20, totalTokens: 104)))
+        )
     }
 
     func testConsumerCancellationPersistsAlreadyReceivedUsage() async throws {
-        let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("NativeAgent/Ledgers/test/usage.jsonl")
+        let url = temporaryRoot().appendingPathComponent("NativeAgent/Ledgers/test/usage.jsonl")
         let received = expectation(description: "已收到用量")
         let upstreamStopped = expectation(description: "上游已取消")
-        let base = SlowUsageAdapter(stopped: { upstreamStopped.fulfill() })
-        let adapter = NativeMeteredLLMAdapter(base: base, providerID: nil, requestID: UUID(), usageURL: url, contextWindow: nil)
+        let adapter = meteredAdapter(SlowUsageAdapter(stopped: { upstreamStopped.fulfill() }), usageURL: url)
         let task = Task {
             for try await chunk in adapter.stream(.init(model: "mock", messages: [])) {
                 if case .usage = chunk { received.fulfill() }
@@ -200,29 +188,27 @@ final class NativeModelUsageTests: XCTestCase {
 
     func testUsagePathRejectsSymlinkWithoutBlockingTheModelResponse() async throws {
         let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("NativeAgent/Ledgers/test/usage.jsonl")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let other = root.appendingPathComponent("keep.txt")
         try Data("keep".utf8).write(to: other)
         try FileManager.default.createSymbolicLink(at: url, withDestinationURL: other)
-        let adapter = NativeMeteredLLMAdapter(base: UsageChunksAdapter(chunks: [], error: nil),
-            providerID: nil, requestID: UUID(), usageURL: url, contextWindow: nil)
+        let adapter = meteredAdapter(UsageChunksAdapter(chunks: [], error: nil), usageURL: url)
         for try await _ in adapter.stream(.init(model: "mock", messages: [])) {}
         XCTAssertEqual(try String(contentsOf: other), "keep")
     }
 
     func testUsageWriteFailureKeepsResponseAndOriginalProviderError() async throws {
         let root = temporaryRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data("blocked".utf8).write(to: root.appendingPathComponent("NativeAgent"))
         let url = root.appendingPathComponent("NativeAgent/Ledgers/test/usage.jsonl")
         for providerFails in [false, true] {
-            let adapter = NativeMeteredLLMAdapter(base: UsageChunksAdapter(
+            let base = UsageChunksAdapter(
                 chunks: [.textDelta(index: 0, text: "实际回答"), .finish(reason: .stop, replayState: nil)],
-                error: providerFails ? .init(code: "provider_failure", message: "service failed") : nil),
-                providerID: nil, requestID: UUID(), usageURL: url, contextWindow: nil)
+                error: providerFails ? .init(code: "provider_failure", message: "service failed") : nil
+            )
+            let adapter = meteredAdapter(base, usageURL: url)
             var text = ""
             do {
                 for try await chunk in adapter.stream(.init(model: "mock", messages: [])) {
@@ -254,15 +240,15 @@ final class NativeModelUsageTests: XCTestCase {
         XCTAssertNil(unknown)
         XCTAssertEqual(UsageCatalogProtocol.count(for: "a"), 1)
         XCTAssertEqual(UsageCatalogProtocol.count(for: "b"), 1)
+
         let entry: [String: Any] = ["slug": "test", "supported_in_api": true, "visibility": "list"]
         for invalid in [-1, 0, true, "272000", 1.5] as [Any] {
-            let models = AgentModelListService.codexModels([entry.merging(["context_window": invalid]) { _, new in new }])
-            XCTAssertNil(models.first?.contextWindow)
+            XCTAssertNil(AgentModelListService.codexModels([entry.merging(["context_window": invalid]) { _, new in new }]).first?.contextWindow)
         }
         for invalid in [0, 101, "95"] as [Any] {
-            let models = AgentModelListService.codexModels([entry.merging([
-                "context_window": 100_000, "effective_context_window_percent": invalid
-            ]) { _, new in new }])
+            let models = AgentModelListService.codexModels([
+                entry.merging(["context_window": 100_000, "effective_context_window_percent": invalid]) { _, new in new }
+            ])
             XCTAssertNil(models.first?.contextWindow)
         }
         XCTAssertNil(NativeProviderRouting.contextWindow(provider: .custom, model: "catalog-test"))
@@ -289,8 +275,16 @@ final class NativeModelUsageTests: XCTestCase {
         }
     }
 
+    // MARK: - Helpers
+
     private func temporaryRoot() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("weibei-usage-\(UUID().uuidString)")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("weibei-usage-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root
+    }
+
+    private func meteredAdapter(_ base: NativeLLMAdapter, usageURL: URL) -> NativeMeteredLLMAdapter {
+        NativeMeteredLLMAdapter(base: base, providerID: nil, requestID: UUID(), usageURL: usageURL, contextWindow: nil)
     }
 
     private func snapshots(_ url: URL) throws -> [NativeModelCallUsage] {
@@ -324,25 +318,25 @@ private final class UsageFlowAdapter: NativeLLMAdapter, @unchecked Sendable {
     private let lock = NSLock()
     private var answered = false
     func stream(_ request: NativeLLMRequest) -> AsyncThrowingStream<NativeStreamChunk, Error> {
-        lock.lock()
-        defer { lock.unlock() }
-        var chunks: [NativeStreamChunk]
-        switch request.purpose {
-        case .title: chunks = [.textDelta(index: 0, text: "测试标题")]
-        case .compaction: chunks = [.textDelta(index: 0, text: "保留当前问题和已读资料")]
-        case .composerPrediction: chunks = [.textDelta(index: 0, text: #"{"suggestion": null}"#)]
-        case .answer:
-            if !answered {
-                answered = true
-                return UsageChunksAdapter(chunks: [
-                    .toolCallDelta(index: 0, id: "memory", name: "weibei_read_learning_memory", argumentsDelta: "{}"),
-                    .usage(.init(inputTokens: 1_000)), .finish(reason: .toolCalls, replayState: nil)
-                ], error: nil).stream(request)
+        lock.withLock {
+            var chunks: [NativeStreamChunk]
+            switch request.purpose {
+            case .title: chunks = [.textDelta(index: 0, text: "测试标题")]
+            case .compaction: chunks = [.textDelta(index: 0, text: "保留当前问题和已读资料")]
+            case .composerPrediction: chunks = [.textDelta(index: 0, text: #"{"suggestion": null}"#)]
+            case .answer:
+                if !answered {
+                    answered = true
+                    return UsageChunksAdapter(chunks: [
+                        .toolCallDelta(index: 0, id: "memory", name: "weibei_read_learning_memory", argumentsDelta: "{}"),
+                        .usage(.init(inputTokens: 1_000)), .finish(reason: .toolCalls, replayState: nil)
+                    ], error: nil).stream(request)
+                }
+                chunks = [.textDelta(index: 0, text: "说明完成")]
             }
-            chunks = [.textDelta(index: 0, text: "说明完成")]
+            chunks += [.usage(.init(inputTokens: 100, outputTokens: 8, cacheReadTokens: 0)), .finish(reason: .stop, replayState: nil)]
+            return UsageChunksAdapter(chunks: chunks, error: nil).stream(request)
         }
-        chunks += [.usage(.init(inputTokens: 100, outputTokens: 8, cacheReadTokens: 0)), .finish(reason: .stop, replayState: nil)]
-        return UsageChunksAdapter(chunks: chunks, error: nil).stream(request)
     }
 }
 
@@ -360,17 +354,12 @@ private struct SlowUsageAdapter: NativeLLMAdapter {
 private final class UsageCatalogProtocol: URLProtocol {
     private static let lock = NSLock()
     private static var counts: [String: Int] = [:]
-    static func count(for account: String) -> Int {
-        lock.lock(); defer { lock.unlock() }
-        return counts[account] ?? 0
-    }
+    static func count(for account: String) -> Int { lock.withLock { counts[account] ?? 0 } }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let account = request.value(forHTTPHeaderField: "ChatGPT-Account-ID") ?? ""
-        Self.lock.lock()
-        Self.counts[account, default: 0] += 1
-        Self.lock.unlock()
+        Self.lock.withLock { Self.counts[account, default: 0] += 1 }
         let body = "{\"models\":[{\"slug\":\"catalog-test\",\"supported_in_api\":true,\"visibility\":\"list\",\"context_window\":\(account == "a" ? 100_000 : 200_000),\"effective_context_window_percent\":95}]}"
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))

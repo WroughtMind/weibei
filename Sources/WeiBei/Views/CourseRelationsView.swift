@@ -12,14 +12,8 @@ struct CourseRelationsView: View {
 
     var body: some View {
         CourseDocNoteWorkspaceView(
-            lens: $lens,
-            search: search,
-            selectedNoteID: $selectedNoteID,
-            selectedMaterialID: $selectedMaterialID,
-            showsGraph: showsGraph,
-            isCompact: isCompact,
-            onEditLinks: onEditLinks,
-            createNote: createNote
+            lens: $lens, search: search, selectedNoteID: $selectedNoteID, selectedMaterialID: $selectedMaterialID,
+            showsGraph: showsGraph, isCompact: isCompact, onEditLinks: onEditLinks, createNote: createNote
         )
     }
 }

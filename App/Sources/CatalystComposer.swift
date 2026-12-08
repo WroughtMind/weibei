@@ -6,63 +6,56 @@ struct AgentComposerTextEditor: UIViewRepresentable {
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
     @Binding var active: Bool
-    var focused: FocusState<Bool>.Binding
-    var fontSize: CGFloat
+    var focused: FocusState<Bool>.Binding, fontSize: CGFloat
     var lineLimit: ClosedRange<Int>?
-    var focusRequest: Int
-    var appearanceMode: WeiBeiAppearanceMode
-    var accessibilityLabel: String
-    /// 摘抄框与对话输入框共用这个视图。只有对话输入框才响应菜单里的 ⌘↩。
-    var submitsAgentDraft = true
-    var acceptSuggestion: (() -> Bool)? = nil
+    var focusRequest: Int, appearanceMode: WeiBeiAppearanceMode, accessibilityLabel: String
+    var submitsAgentDraft = true, acceptSuggestion: (() -> Bool)? = nil
     var submit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> ComposerTextView {
-        let view = ComposerTextView()
-        view.backgroundColor = .clear
-        view.delegate = context.coordinator
-        view.textContainerInset = .zero
-        view.textContainer.lineFragmentPadding = 0
-        view.accessibilityIdentifier = "agent-composer-input"
-        view.text = text
-        view.onLayout = { [weak coordinator = context.coordinator] view in
-            coordinator?.report(view)
-        }
-        view.onAttachment = { [weak view, weak coordinator = context.coordinator] in
-            guard let view else { return }; coordinator?.applyFocus(to: view)
-        }
-        return view
+        let v = ComposerTextView(), c = context.coordinator
+        (v.backgroundColor, v.delegate, v.textContainerInset, v.textContainer.lineFragmentPadding, v.accessibilityIdentifier, v.text) = (.clear, c, .zero, 0, "agent-composer-input", text)
+        (v.onLayout, v.onAttachment) = ({ [weak c] in c?.report($0) }, { [weak v, weak c] in if let v { c?.applyFocus(to: v) } })
+        return v
     }
+
     func updateUIView(_ view: ComposerTextView, context: Context) {
-        context.coordinator.parent = self
-        view.font = .systemFont(ofSize: fontSize * textScale)
-        view.textColor = WeiBeiNativePalette.ink(for: appearanceMode)
-        view.tintColor = view.textColor
-        view.accessibilityLabel = accessibilityLabel
+        let c = context.coordinator, size = fontSize * textScale
+        c.parent = self
+        var dirty = false
+        if c.appliedFontSize != size { (c.appliedFontSize, view.font, dirty) = (size, .systemFont(ofSize: size), true) }
+        if c.appliedAppearance != appearanceMode {
+            let ink = WeiBeiNativePalette.ink(for: appearanceMode)
+            (c.appliedAppearance, view.textColor, view.tintColor) = (appearanceMode, ink, ink)
+        }
+        if c.appliedLineLimit != lineLimit { (c.appliedLineLimit, dirty) = (lineLimit, true) }
+        if view.accessibilityLabel != accessibilityLabel { view.accessibilityLabel = accessibilityLabel }
         view.submitsAgentDraft = submitsAgentDraft
         if view.markedTextRange == nil, view.text != text {
-            let acceptedSuggestion = !view.hasText && view.acceptSuggestion != nil
+            let accepted = !view.hasText && view.acceptSuggestion != nil
             view.text = text
-            if acceptedSuggestion { view.selectedRange = NSRange(location: text.utf16.count, length: 0) }
+            if accepted { view.selectedRange = NSRange(location: text.utf16.count, length: 0) }
+            dirty = true
         }
         view.acceptSuggestion = acceptSuggestion
-        context.coordinator.applyFocus(to: view)
-        view.setNeedsLayout()
+        c.applyFocus(to: view)
+        if dirty { view.setNeedsLayout() }
     }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerTextView, context: Context) -> CGSize? {
-        let width = max(1, proposal.width ?? uiView.bounds.width)
-        return CGSize(width: width, height: Self.heights(uiView, width: width, lineLimit: lineLimit).fitted)
+        let w = max(1, proposal.width ?? uiView.bounds.width)
+        return CGSize(width: w, height: Self.heights(uiView, width: w, lineLimit: lineLimit).fitted)
     }
+
     private static func heights(_ view: UITextView, width: CGFloat, lineLimit: ClosedRange<Int>?) -> (content: CGFloat, fitted: CGFloat) {
-        let content = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let line = view.font?.lineHeight ?? 20
-        let fitted = lineLimit.map { min(max(content, line * CGFloat($0.lowerBound)), line * CGFloat($0.upperBound)) } ?? max(line, content)
-        return (content, fitted)
+        let content = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height, line = view.font?.lineHeight ?? 20
+        return (content, lineLimit.map { min(max(content, line * CGFloat($0.lowerBound)), line * CGFloat($0.upperBound)) } ?? max(line, content))
     }
+
     final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: AgentComposerTextEditor
-        var appliedFocusRequest = 0
+        var parent: AgentComposerTextEditor, appliedFocusRequest = 0, appliedFontSize: CGFloat = -1
+        var appliedAppearance: WeiBeiAppearanceMode?, appliedLineLimit: ClosedRange<Int>?
         init(_ parent: AgentComposerTextEditor) { self.parent = parent }
         func applyFocus(to view: UITextView) {
             guard view.window != nil, parent.focusRequest != appliedFocusRequest else { return }
@@ -70,48 +63,38 @@ struct AgentComposerTextEditor: UIViewRepresentable {
             appliedFocusRequest = parent.focusRequest
         }
         func textViewDidChange(_ textView: UITextView) { parent.text = textView.text }
-        func textViewDidBeginEditing(_ textView: UITextView) { parent.active = true; parent.focused.wrappedValue = true }
-        func textViewDidEndEditing(_ textView: UITextView) { parent.active = false; parent.focused.wrappedValue = false }
+        func textViewDidBeginEditing(_ textView: UITextView) { (parent.active, parent.focused.wrappedValue) = (true, true) }
+        func textViewDidEndEditing(_ textView: UITextView) { (parent.active, parent.focused.wrappedValue) = (false, false) }
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            guard text == "\n", textView.markedTextRange == nil,
-                  (textView as? ComposerTextView)?.shiftPressed != true else { return true }
+            guard text == "\n", textView.markedTextRange == nil, (textView as? ComposerTextView)?.shiftPressed != true else { return true }
             parent.submit()
             return false
         }
         func report(_ view: UITextView) {
-            // SwiftUI probes narrow widths; only the placed editor may update its height.
             DispatchQueue.main.async { [weak self, weak view] in
                 guard let self, let view, view.bounds.width > 1 else { return }
-                let heights = AgentComposerTextEditor.heights(view, width: view.bounds.width, lineLimit: parent.lineLimit)
-                let scrolls = heights.content > heights.fitted + 1
+                let h = AgentComposerTextEditor.heights(view, width: view.bounds.width, lineLimit: parent.lineLimit), scrolls = h.content > h.fitted + 1
                 if view.isScrollEnabled != scrolls { view.isScrollEnabled = scrolls }
-                if abs(parent.measuredHeight - heights.fitted) > 0.5 {
-                    parent.measuredHeight = heights.fitted
-                }
+                if abs(parent.measuredHeight - h.fitted) > 0.5 { parent.measuredHeight = h.fitted }
             }
         }
     }
+
     final class ComposerTextView: UITextView {
-        var submitsAgentDraft = true
-        var acceptSuggestion: (() -> Bool)?
-        var onAttachment: (() -> Void)?
-        var onLayout: ((UITextView) -> Void)?
+        var submitsAgentDraft = true, shiftPressed = false
+        var acceptSuggestion: (() -> Bool)?, onAttachment: (() -> Void)?, onLayout: ((UITextView) -> Void)?
         override func layoutSubviews() {
             super.layoutSubviews()
             onLayout?(self)
         }
-        var shiftPressed = false
-        override func didMoveToWindow() { super.didMoveToWindow(); onAttachment?() }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onAttachment?()
+        }
         override var keyCommands: [UIKeyCommand]? {
-            guard acceptSuggestion != nil, !hasText, markedTextRange == nil else { return super.keyCommands }
-            let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(useSuggestion))
-            tab.wantsPriorityOverSystemBehavior = true
-            return [tab] + (super.keyCommands ?? [])
+            acceptSuggestion != nil && !hasText && markedTextRange == nil ? [.priority("\t", action: #selector(useSuggestion))] + (super.keyCommands ?? []) : super.keyCommands
         }
-        @objc private func useSuggestion() {
-            guard !hasText, markedTextRange == nil else { return }
-            _ = acceptSuggestion?()
-        }
+        @objc private func useSuggestion() { if !hasText, markedTextRange == nil { _ = acceptSuggestion?() } }
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
             shiftPressed = presses.contains { $0.key?.modifierFlags.contains(.shift) == true }
             super.pressesBegan(presses, with: event)

@@ -1,21 +1,12 @@
 import Foundation
 
 /// Finds this computer's course library without a hardcoded user path.
-/// Bookmarks are machine- and signature-specific; relative course folders
-/// (`test/文稿/paper.pdf`) plus this user's home-directory library are what travel.
 public enum CourseLibraryRootRecovery {
-    public static func candidates(
-        storedPath: String?,
-        defaultRoot: URL,
-        includePerUserDefault: Bool
-    ) -> [URL] {
-        var seen = Set<String>()
-        var result: [URL] = []
+    public static func candidates(storedPath: String?, defaultRoot: URL, includePerUserDefault: Bool) -> [URL] {
+        var (seen, result) = (Set<String>(), [URL]())
         func add(_ url: URL) {
-            let standardized = url.standardizedFileURL
-            let path = standardized.path
-            guard !path.isEmpty, seen.insert(path).inserted else { return }
-            result.append(standardized)
+            let s = url.standardizedFileURL
+            if !s.path.isEmpty, seen.insert(s.path).inserted { result.append(s) }
         }
         if let storedPath, !storedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             add(URL(fileURLWithPath: storedPath, isDirectory: true))
@@ -24,28 +15,15 @@ public enum CourseLibraryRootRecovery {
         add(defaultRoot)
         if let storedPath {
             let name = URL(fileURLWithPath: storedPath, isDirectory: true).lastPathComponent
-            if !name.isEmpty, name != ".", name != ".." {
-                add(
-                    defaultRoot
-                        .deletingLastPathComponent()
-                        .appendingPathComponent(name, isDirectory: true)
-                )
-            }
+            if !name.isEmpty, name != ".", name != ".." { add(defaultRoot.deletingLastPathComponent().appendingPathComponent(name, isDirectory: true)) }
         }
         return result
     }
 
-    /// Same-volume inode still wins. On another Mac those numbers change, so a
-    /// library that already contains this workspace's course folders is enough.
     public static func shouldAccept(
-        liveIdentity: ImportedFileIdentity?,
-        expectedIdentity: ImportedFileIdentity?,
-        matchingRegisteredCourseCount: Int
+        liveIdentity: ImportedFileIdentity?, expectedIdentity: ImportedFileIdentity?, matchingRegisteredCourseCount: Int
     ) -> Bool {
-        if let liveIdentity, let expectedIdentity,
-           expectedIdentity.matchesAcrossVolumeDrift(liveIdentity) {
-            return true
-        }
+        if let liveIdentity, let expectedIdentity, expectedIdentity.matchesAcrossVolumeDrift(liveIdentity) { return true }
         return matchingRegisteredCourseCount > 0
     }
 }

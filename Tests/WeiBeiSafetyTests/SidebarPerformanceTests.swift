@@ -13,14 +13,6 @@ final class SidebarPerformanceTests: XCTestCase {
         setenv("WEIBEI_SAFETY_TEST_MODE", "1", 1)
     }
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
-        precondition(Thread.isMainThread)
-        asyncStoreFixture = MainActor.assumeIsolated {
-            makeStore(itemCount: 0)
-        }
-    }
-
     override func tearDownWithError() throws {
         let root = asyncStoreFixture?.root
         asyncStoreFixture = nil
@@ -28,6 +20,14 @@ final class SidebarPerformanceTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         try super.tearDownWithError()
+    }
+
+    @MainActor
+    private func requireAsyncStoreFixture() -> (store: WorkspaceStore, root: URL) {
+        if let existing = asyncStoreFixture { return existing }
+        let created = makeStore(itemCount: 0)
+        asyncStoreFixture = created
+        return created
     }
 
     @MainActor
@@ -62,7 +62,7 @@ final class SidebarPerformanceTests: XCTestCase {
         fixture.store.agentDraft = "不应唤醒课程目录"
         fixture.store.showAgent.toggle()
         fixture.store.focusedPane = .agent
-        pumpMainRunLoop()
+        pumpMainRunLoop(for: 0.02)
 
         XCTAssertEqual(
             model.projectionBuildCountForTesting,
@@ -71,7 +71,9 @@ final class SidebarPerformanceTests: XCTestCase {
         )
 
         drawer.apply(isOpen: false, store: fixture.store, animated: true)
-        pumpMainRunLoop(for: 0.30)
+        waitUntil(timeout: 1.0) {
+            drawer.activeSidebarHostCountForTesting == 0 && drawer.sidebarModelForTesting == nil
+        }
 
         XCTAssertEqual(drawer.activeSidebarHostCountForTesting, 0)
         XCTAssertNil(drawer.sidebarModelForTesting)
@@ -87,7 +89,7 @@ final class SidebarPerformanceTests: XCTestCase {
                 isSample: false
             )
         )
-        pumpMainRunLoop()
+        pumpMainRunLoop(for: 0.02)
         XCTAssertNil(model.selectedItemID)
         XCTAssertEqual(model.projectionBuildCountForTesting, buildsAfterClose)
         withExtendedLifetime(window) {}
@@ -110,7 +112,8 @@ final class SidebarPerformanceTests: XCTestCase {
 
         drawer.apply(isOpen: false, store: fixture.store, animated: true)
         drawer.apply(isOpen: true, store: fixture.store, animated: true)
-        pumpMainRunLoop(for: 0.30)
+        // Wait past the 0.25s close animation duration to prove stale close completion does not unload.
+        pumpMainRunLoop(for: 0.28)
 
         do {
             guard let reopenedModel = drawer.sidebarModelForTesting else {
@@ -121,13 +124,15 @@ final class SidebarPerformanceTests: XCTestCase {
         }
 
         drawer.apply(isOpen: false, store: fixture.store, animated: true)
-        pumpMainRunLoop(for: 0.30)
+        waitUntil(timeout: 1.0) {
+            drawer.activeSidebarHostCountForTesting == 0 && drawer.sidebarModelForTesting == nil
+        }
 
         XCTAssertEqual(drawer.activeSidebarHostCountForTesting, 0)
         XCTAssertNil(drawer.sidebarModelForTesting)
         let buildsAfterClose = initialModel.projectionBuildCountForTesting
         fixture.store.selectedItemID = "after-final-close"
-        pumpMainRunLoop()
+        pumpMainRunLoop(for: 0.02)
         XCTAssertNil(initialModel.selectedItemID)
         XCTAssertEqual(initialModel.projectionBuildCountForTesting, buildsAfterClose)
         withExtendedLifetime(window) {}
@@ -174,7 +179,7 @@ final class SidebarPerformanceTests: XCTestCase {
         let buildsBeforeSearch = model.projectionBuildCountForTesting
 
         model.updateQuery("香蕉")
-        pumpMainRunLoop()
+        waitUntil { model.projectionBuildCountForTesting > buildsBeforeSearch }
 
         XCTAssertEqual(
             workspaceChanges,
@@ -256,10 +261,13 @@ final class SidebarPerformanceTests: XCTestCase {
         )
 
         model.updateQuery("不会匹配")
-        pumpMainRunLoop()
+        waitUntil { model.unassignedMaterials.isEmpty }
         fixture.store.librarySearch = ""
         fixture.store.recentlyImportedItemIDs = [commonMaterial.id, commonNote.id]
-        pumpMainRunLoop()
+        waitUntil {
+            model.query.isEmpty
+                && model.firstVisibleItemID(in: model.recentlyImportedItemIDs) == commonMaterial.id
+        }
 
         XCTAssertEqual(model.query, "")
         XCTAssertEqual(model.recentlyImportedItemIDs, [commonMaterial.id, commonNote.id])
@@ -291,7 +299,7 @@ final class SidebarPerformanceTests: XCTestCase {
 
     @MainActor
     func testFourthActiveNoteTagRemainsSearchableAfterRealLoad() async throws {
-        let fixture = try XCTUnwrap(asyncStoreFixture)
+        let fixture = requireAsyncStoreFixture()
         let note = StudyItem(
             id: "sidebar-four-tag-note",
             title: "四标签笔记",
@@ -313,7 +321,7 @@ final class SidebarPerformanceTests: XCTestCase {
         XCTAssertEqual(meta.tags, ["#alpha", "#beta", "#gamma", "#zeta"])
 
         model.acceptLoadedNoteMeta([(request, meta)])
-        try await Task.sleep(nanoseconds: 50_000_000)
+        await waitUntilAsync { model.unassignedNotes.first?.tags == meta.tags }
 
         let row = try XCTUnwrap(model.unassignedNotes.first)
         XCTAssertEqual(row.item.id, note.id, "the fourth tag must keep the note searchable")
@@ -322,7 +330,7 @@ final class SidebarPerformanceTests: XCTestCase {
 
     @MainActor
     func testLegacyExternalNoteWithoutStoredIdentityStillLoadsTags() async throws {
-        let fixture = try XCTUnwrap(asyncStoreFixture)
+        let fixture = requireAsyncStoreFixture()
         let noteURL = fixture.root.appendingPathComponent("legacy-note.md")
         try Data("#legacy-tag".utf8).write(to: noteURL)
         let note = StudyItem(
@@ -352,7 +360,7 @@ final class SidebarPerformanceTests: XCTestCase {
 
     @MainActor
     func testNoteBodyEditsDoNotRebuildSidebarUntilTitleLineChanges() async throws {
-        let fixture = try XCTUnwrap(asyncStoreFixture)
+        let fixture = requireAsyncStoreFixture()
         let note = StudyItem(
             id: "sidebar-title-signature-note",
             title: "草稿.md",
@@ -366,11 +374,12 @@ final class SidebarPerformanceTests: XCTestCase {
         fixture.store.activeNotebookItemID = note.id
         fixture.store.noteText = "# 货币银行学\n\n第一章"
         let model = CourseSidebarModel(store: fixture.store)
-        try await Task.sleep(nanoseconds: 250_000_000)
+        await Task.yield()
 
         let buildsAfterOpen = model.projectionBuildCountForTesting
         fixture.store.noteText = "# 货币银行学\n\n第一章 正文改了，标题没变"
-        try await Task.sleep(nanoseconds: 250_000_000)
+        // Wait past CourseSidebarModel's 120ms noteText debounce to prove no rebuild fires.
+        try await Task.sleep(for: .milliseconds(160))
         XCTAssertEqual(
             model.projectionBuildCountForTesting,
             buildsAfterOpen,
@@ -442,7 +451,8 @@ final class SidebarPerformanceTests: XCTestCase {
             .appendingPathComponent("WeiBeiSidebarPerformance-\(UUID().uuidString)", isDirectory: true)
         let store = WorkspaceStore(
             workspaceDirectory: root,
-            startsAtBlankEntries: true
+            startsAtBlankEntries: true,
+            startsCourseFileMaintenance: false
         )
         store.importedItems = (0..<itemCount).map { index in
             StudyItem(
@@ -472,10 +482,26 @@ final class SidebarPerformanceTests: XCTestCase {
     }
 
     @MainActor
-    private func pumpMainRunLoop(for duration: TimeInterval = 0.08) {
-        // Initial SwiftUI layout can consume one deadline before animation callbacks run.
-        for _ in 0..<Int(ceil(duration / 0.01)) {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    private func waitUntil(timeout: TimeInterval = 1.0, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+        }
+    }
+
+    @MainActor
+    private func waitUntilAsync(timeout: TimeInterval = 1.0, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @MainActor
+    private func pumpMainRunLoop(for duration: TimeInterval = 0.02) {
+        let deadline = Date().addingTimeInterval(duration)
+        while Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
         }
     }
 }

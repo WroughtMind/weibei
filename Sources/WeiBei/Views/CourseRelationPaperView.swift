@@ -16,100 +16,71 @@ struct CourseRelationPaperView: View {
     @State private var zoomScale: CGFloat = 1
     @State private var zoomGestureStartScale: CGFloat?
     @State private var fitScrollRequest = 0
+    @State private var layoutCache = GraphPaperLayoutCache()
 
-    private var minimumZoomScale: CGFloat { 0.2 }
-    private var maximumZoomScale: CGFloat { 1.6 }
+    private static let minZoom: CGFloat = 0.2
+    private static let maxZoom: CGFloat = 1.6
     private static let paperOriginID = "course-relation-paper-origin"
 
-    /// Prefer the course already open in course space; fall back to whole workspace.
+    private func hasCourse(_ id: UUID) -> Bool { store.courses.contains { $0.id == id } }
+    private func clampedZoom(_ scale: CGFloat) -> CGFloat { min(Self.maxZoom, max(Self.minZoom, scale)) }
+    private func itemCountDetail(materials m: Int, notes n: Int) -> String { store.ui("文稿 \(m) · 笔记 \(n)", "\(m) materials · \(n) notes") }
+
     private var defaultScope: CourseRelationPaperScope {
-        if let courseID = store.courseWorkspaceCourseID,
-           store.courses.contains(where: { $0.id == courseID }) {
-            return .course(courseID)
-        }
-        return .all
+        store.courseWorkspaceCourseID.flatMap { hasCourse($0) ? .course($0) : nil } ?? .all
     }
 
     private var effectiveScope: CourseRelationPaperScope {
-        if !allowsWorkspaceScopes,
-           let courseID = store.courseWorkspaceCourseID,
-           store.courses.contains(where: { $0.id == courseID }) {
-            return .course(courseID)
-        }
-
+        if !allowsWorkspaceScopes, let id = store.courseWorkspaceCourseID, hasCourse(id) { return .course(id) }
         let candidate = scope ?? defaultScope
-        if case .course(let courseID) = candidate,
-           !store.courses.contains(where: { $0.id == courseID }) {
-            return defaultScope == .all ? .all : defaultScope
-        }
+        if case .course(let id) = candidate, !hasCourse(id) { return defaultScope }
         return candidate
     }
 
-    private var graphModel: CourseRelationGraphModel {
-        CourseRelationGraphModel(
-            materials: scopedMaterials.map { graphItem(for: $0, kind: .material) },
-            notes: scopedNotes.map { graphItem(for: $0, kind: .note) },
-            links: store.noteSourceLinks,
-            query: search,
-            selectedNoteID: selectedNoteID,
-            selectedMaterialID: selectedMaterialID,
-            showsOnlyUnlinked: effectiveScope == .unlinked,
-            maxVisibleNodes: isCompact ? 36 : 72
+    private var scopedItems: (materials: [StudyItem], notes: [StudyItem]) {
+        switch effectiveScope {
+        case .course(let id): (store.courseMaterials(in: id), store.courseNotes(in: id))
+        case .all, .unlinked: (store.courseMaterials, store.courseNotebookItems)
+        case .unassigned: (store.unassignedCourseMaterials, store.unassignedCourseNotes)
+        }
+    }
+
+    private func buildGraphModel() -> CourseRelationGraphModel {
+        let courseTitles = Dictionary(uniqueKeysWithValues: store.courses.map { ($0.id, $0.title) })
+        let courseOrder = store.courses.map(\.id), (materials, notes) = scopedItems
+        return CourseRelationGraphModel(
+            materials: materials.map { graphItem(for: $0, kind: .material, courseOrder: courseOrder, courseTitles: courseTitles) },
+            notes: notes.map { graphItem(for: $0, kind: .note, courseOrder: courseOrder, courseTitles: courseTitles) },
+            links: store.noteSourceLinks, query: search, selectedNoteID: selectedNoteID, selectedMaterialID: selectedMaterialID,
+            showsOnlyUnlinked: effectiveScope == .unlinked, maxVisibleNodes: isCompact ? 36 : 72
         )
     }
 
-    private var scopedMaterials: [StudyItem] {
-        switch effectiveScope {
-        case .course(let courseID):
-            return store.courseMaterials(in: courseID)
-        case .all:
-            return store.courseMaterials
-        case .unassigned:
-            return store.unassignedCourseMaterials
-        case .unlinked:
-            return store.courseMaterials
-        }
-    }
-
-    private var scopedNotes: [StudyItem] {
-        switch effectiveScope {
-        case .course(let courseID):
-            return store.courseNotes(in: courseID)
-        case .all:
-            return store.courseNotebookItems
-        case .unassigned:
-            return store.unassignedCourseNotes
-        case .unlinked:
-            return store.courseNotebookItems
-        }
-    }
-
     var body: some View {
+        let model = buildGraphModel(), focusID = model.focusNodeID(hoveredNodeID: hoveredNodeID), fixedAccent = scopedCourseAccent
         VStack(spacing: 0) {
             if isCompact && allowsWorkspaceScopes {
-                header
+                HStack {
+                    Spacer(minLength: 0)
+                    scopeMenu
+                }
+                .padding(.horizontal, 16).frame(height: 40)
+                .weibeiEtchedBackground(fill: WeiBeiTheme.paperRaised.opacity(0.22), stroke: WeiBeiTheme.hairline.opacity(0.24), cornerRadius: 8)
                 CourseHairline()
             }
             GeometryReader { proxy in
-                let showCourseRail = allowsWorkspaceScopes
-                    && !isCompact
-                    && proxy.size.width >= 760
+                let showRail = allowsWorkspaceScopes && !isCompact && proxy.size.width >= 760
                 HStack(spacing: 0) {
-                    if showCourseRail {
+                    if showRail {
                         courseScopeRail
                         CourseHairline(axis: .vertical)
                     }
                     Group {
                         if isCompact || proxy.size.width < 660 {
-                            compactPaper(model: graphModel)
+                            compactPaper(model: model, focusID: focusID, fixedAccent: fixedAccent)
                         } else {
-                            graphPaper(
-                                model: graphModel,
-                                availableSize: CGSize(
-                                    width: showCourseRail ? max(320, proxy.size.width - 212) : proxy.size.width,
-                                    height: proxy.size.height
-                                )
-                            )
+                            graphPaper(model: model, focusID: focusID, fixedAccent: fixedAccent,
+                                       availableSize: CGSize(width: showRail ? max(320, proxy.size.width - 212) : proxy.size.width, height: proxy.size.height))
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -117,600 +88,231 @@ struct CourseRelationPaperView: View {
             }
         }
         .background(WeiBeiTheme.paper.opacity(0.94))
-        .animation(WeiBeiMotion.hover, value: hoveredNodeID)
-        .animation(WeiBeiMotion.layout, value: effectiveScope.id)
-        .onAppear {
-            // Seed once from the course already open in course space.
-            if scope == nil {
-                scope = defaultScope
-            }
-        }
+        .animation(WeiBeiMotion.hover, value: hoveredNodeID).animation(WeiBeiMotion.layout, value: effectiveScope.id)
+        .onAppear { if scope == nil { scope = defaultScope } }
         .onChange(of: store.courseWorkspaceCourseID) { _, newID in
-            if !allowsWorkspaceScopes {
-                if let newID,
-                   store.courses.contains(where: { $0.id == newID }) {
-                    scope = .course(newID)
-                }
-                return
-            }
-
-            // Follow course switches from the title menu unless user picked a non-course filter.
-            switch effectiveScope {
-            case .all, .unassigned, .unlinked:
-                break
-            case .course:
-                if let newID, store.courses.contains(where: { $0.id == newID }) {
-                    scope = .course(newID)
-                }
-            }
+            guard let newID, hasCourse(newID) else { return }
+            if !allowsWorkspaceScopes { scope = .course(newID) }
+            else if case .course = effectiveScope { scope = .course(newID) }
         }
     }
 
-    /// Thin toolbar only — page title already lives in the course-space top bar.
-    private var header: some View {
-        HStack(spacing: 12) {
-            Spacer(minLength: 0)
-            scopeMenu
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 40)
-        .weibeiEtchedBackground(
-            fill: WeiBeiTheme.paperRaised.opacity(0.22),
-            stroke: WeiBeiTheme.hairline.opacity(0.24),
-            cornerRadius: 8
-        )
+    private var workspaceScopeRows: [(scope: CourseRelationPaperScope, detail: String, accent: Color)] {
+        [
+            (.all, store.ui("整个工作台", "Whole workspace"), WeiBeiTheme.secondaryInk),
+            (.unassigned, itemCountDetail(materials: store.unassignedCourseMaterials.count, notes: store.unassignedCourseNotes.count), WeiBeiTheme.tertiaryInk),
+            (.unlinked, store.ui("尚未互相关联的项", "Items without links"), WeiBeiTheme.accent.opacity(0.72)),
+        ]
     }
 
-    /// Left rail: courses as primary units (plus all / unassigned / unlinked).
     private var courseScopeRail: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(store.ui("按课程", "By course"))
-                    .weiBeiText(11, weight: .semibold)
-                    .foregroundStyle(WeiBeiTheme.tertiaryInk)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 14)
-                    .padding(.bottom, 6)
-
+                Text(store.ui("按课程", "By course")).weiBeiText(11, weight: .semibold).foregroundStyle(WeiBeiTheme.tertiaryInk)
+                    .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 6)
                 ForEach(store.courses) { course in
-                    let materialCount = store.courseMaterials(in: course.id).count
-                    let noteCount = store.courseNotes(in: course.id).count
-                    courseScopeRow(
-                        title: course.title,
-                        detail: store.ui(
-                            "文稿 \(materialCount) · 笔记 \(noteCount)",
-                            "\(materialCount) materials · \(noteCount) notes"
-                        ),
-                        accent: courseWorkspaceAccent(colorIndex: course.colorIndex),
-                        selected: {
-                            if case .course(let id) = effectiveScope { return id == course.id }
-                            return false
-                        }()
-                    ) {
+                    courseScopeRow(title: course.title, detail: itemCountDetail(materials: store.courseMaterials(in: course.id).count, notes: store.courseNotes(in: course.id).count),
+                                   accent: courseWorkspaceAccent(colorIndex: course.colorIndex), selected: effectiveScope == .course(course.id)) {
                         setScope(.course(course.id))
                     }
                 }
-
-                if !store.courses.isEmpty {
-                    CourseHairline()
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 12)
-                }
-
-                courseScopeRow(
-                    title: store.ui("全部关系", "All relations"),
-                    detail: store.ui("整个工作台", "Whole workspace"),
-                    accent: WeiBeiTheme.secondaryInk,
-                    selected: effectiveScope == .all
-                ) {
-                    setScope(.all)
-                }
-
-                courseScopeRow(
-                    title: store.ui("通用资料", "General materials"),
-                    detail: store.ui(
-                        "文稿 \(store.unassignedCourseMaterials.count) · 笔记 \(store.unassignedCourseNotes.count)",
-                        "\(store.unassignedCourseMaterials.count) materials · \(store.unassignedCourseNotes.count) notes"
-                    ),
-                    accent: WeiBeiTheme.tertiaryInk,
-                    selected: effectiveScope == .unassigned
-                ) {
-                    setScope(.unassigned)
-                }
-
-                courseScopeRow(
-                    title: store.ui("未建立关系", "Unlinked"),
-                    detail: store.ui("尚未互相关联的项", "Items without links"),
-                    accent: WeiBeiTheme.accent.opacity(0.72),
-                    selected: effectiveScope == .unlinked
-                ) {
-                    setScope(.unlinked)
+                if !store.courses.isEmpty { CourseHairline().padding(.vertical, 8).padding(.horizontal, 12) }
+                ForEach(workspaceScopeRows, id: \.scope.id) { entry in
+                    courseScopeRow(title: scopeTitle(entry.scope), detail: entry.detail, accent: entry.accent, selected: effectiveScope == entry.scope) { setScope(entry.scope) }
                 }
             }
             .padding(.bottom, 16)
         }
-        .frame(width: 212)
-        .frame(maxHeight: .infinity)
-        .weibeiEtchedBackground(
-            fill: WeiBeiTheme.paperRaised.opacity(0.22),
-            stroke: WeiBeiTheme.hairline.opacity(0.24),
-            cornerRadius: 8
-        )
+        .frame(width: 212).frame(maxHeight: .infinity)
+        .weibeiEtchedBackground(fill: WeiBeiTheme.paperRaised.opacity(0.22), stroke: WeiBeiTheme.hairline.opacity(0.24), cornerRadius: 8)
     }
 
-    private func courseScopeRow(
-        title: String,
-        detail: String,
-        accent: Color,
-        selected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
+    private func courseScopeRow(title: String, detail: String, accent: Color, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Capsule()
-                    .fill(accent)
-                    .frame(width: 3, height: selected ? 28 : 18)
-                    .opacity(selected ? 1 : 0.55)
-
+                Capsule().fill(accent).frame(width: 3, height: selected ? 28 : 18).opacity(selected ? 1 : 0.55)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .weiBeiText(12.5, weight: selected ? .semibold : .medium)
-                        .foregroundStyle(WeiBeiTheme.ink)
-                        .lineLimit(1)
-                    Text(detail)
-                        .weiBeiText(10.5)
-                        .foregroundStyle(WeiBeiTheme.secondaryInk)
-                        .lineLimit(1)
+                    Text(title).weiBeiText(12.5, weight: selected ? .semibold : .medium).foregroundStyle(WeiBeiTheme.ink).lineLimit(1)
+                    Text(detail).weiBeiText(10.5).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                selected
-                    ? WeiBeiTheme.accentSoft.opacity(0.36)
-                    : Color.clear
-            )
-            .contentShape(Rectangle())
+            .padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? WeiBeiTheme.accentSoft.opacity(0.36) : Color.clear).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var scopeMenu: some View {
         Menu {
-            Button(store.ui("全部关系", "All relations")) {
-                setScope(.all)
-            }
-            Button(store.ui("通用资料", "General materials")) {
-                setScope(.unassigned)
-            }
-            Button(store.ui("未建立关系", "Unlinked")) {
-                setScope(.unlinked)
-            }
+            ForEach([CourseRelationPaperScope.all, .unassigned, .unlinked], id: \.id) { s in Button(scopeTitle(s)) { setScope(s) } }
             Divider()
-            ForEach(store.courses) { course in
-                Button(course.title) {
-                    setScope(.course(course.id))
-                }
-            }
+            ForEach(store.courses) { course in Button(course.title) { setScope(.course(course.id)) } }
         } label: {
             HStack(spacing: 6) {
-                Text(scopeTitle(effectiveScope))
-                    .weiBeiText(12, weight: .semibold)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .weiBeiText(9, weight: .bold)
+                Text(scopeTitle(effectiveScope)).weiBeiText(12, weight: .semibold).lineLimit(1)
+                Image(systemName: "chevron.down").weiBeiText(9, weight: .bold)
             }
-            .foregroundStyle(WeiBeiTheme.ink)
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .weibeiEtchedCapsuleBackground(
-                fill: WeiBeiTheme.paperInset.opacity(0.34),
-                stroke: WeiBeiTheme.hairline.opacity(0.3)
-            )
+            .foregroundStyle(WeiBeiTheme.ink).padding(.horizontal, 10).frame(height: 28)
+            .weibeiEtchedCapsuleBackground(fill: WeiBeiTheme.paperInset.opacity(0.34), stroke: WeiBeiTheme.hairline.opacity(0.3))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     }
 
-    private func graphPaper(model: CourseRelationGraphModel, availableSize: CGSize) -> some View {
+    private func graphPaper(model: CourseRelationGraphModel, focusID: String?, fixedAccent: Color?, availableSize: CGSize) -> some View {
         let paperSize = model.paperSize(forWidth: availableSize.width, compact: false)
-        let layout = model.layout(in: paperSize)
-
+        let cached = layoutCache.resolve(model: model, paperSize: paperSize), layout = cached.layout
+        let edgeAccents = fixedAccent == nil ? buildEdgeAccents(for: layout.edges) : [:]
         return ZStack(alignment: .topTrailing) {
             ScrollViewReader { scrollProxy in
                 ScrollView([.vertical, .horizontal]) {
                     ZStack(alignment: .topLeading) {
                         paperBackground(size: paperSize)
-
-                    Canvas { context, _ in
-                        for placedEdge in layout.edges {
-                            let prominence = model.edgeProminence(placedEdge.edge, hoveredNodeID: hoveredNodeID)
-                            let path = edgePath(for: placedEdge)
-                            let width = edgeWidth(placedEdge.edge, prominence: prominence)
-                            context.stroke(
-                                path,
-                                with: .color(edgeHazeColor(for: placedEdge.edge, prominence: prominence)),
-                                style: StrokeStyle(
-                                    lineWidth: width + edgeHazeWidth(prominence),
-                                    lineCap: .round,
-                                    lineJoin: .round
-                                )
-                            )
-                        }
-
-                        let orderedEdges = layout.edges.sorted { lhs, rhs in
-                            let lhsProminence = model.edgeProminence(lhs.edge, hoveredNodeID: hoveredNodeID)
-                            let rhsProminence = model.edgeProminence(rhs.edge, hoveredNodeID: hoveredNodeID)
-                            let lhsOrder = edgeDrawingOrder(lhsProminence)
-                            let rhsOrder = edgeDrawingOrder(rhsProminence)
-                            if lhsOrder == rhsOrder { return lhs.edge.id < rhs.edge.id }
-                            return lhsOrder < rhsOrder
-                        }
-                        for placedEdge in orderedEdges {
-                            let prominence = model.edgeProminence(placedEdge.edge, hoveredNodeID: hoveredNodeID)
-                            let path = edgePath(for: placedEdge)
-                            let width = edgeWidth(placedEdge.edge, prominence: prominence)
-                            context.stroke(
-                                path,
-                                with: edgeShading(
-                                    for: placedEdge.edge,
-                                    prominence: prominence,
-                                    from: placedEdge.from,
-                                    to: placedEdge.to
-                                ),
-                                style: StrokeStyle(
-                                    lineWidth: width,
-                                    lineCap: .round,
-                                    lineJoin: .round
-                                )
-                            )
-                            if prominence == .focused || prominence == .related {
-                                context.stroke(
-                                    path,
-                                    with: .color(edgeThreadColor(prominence: prominence)),
-                                    style: StrokeStyle(
-                                        lineWidth: prominence == .focused ? 1.4 : 0.8,
-                                        lineCap: .round,
-                                        lineJoin: .round
-                                    )
-                                )
+                        Canvas { context, _ in
+                            let roundStroke: (CGFloat) -> StrokeStyle = { StrokeStyle(lineWidth: $0, lineCap: .round, lineJoin: .round) }
+                            var focused: [(CourseRelationPlacedEdge, Path, Color, CourseRelationGraphProminence, EdgeStyle)] = []
+                            var normal: [(CourseRelationPlacedEdge, Path, Color, CourseRelationGraphProminence, EdgeStyle)] = []
+                            normal.reserveCapacity(layout.edges.count)
+                            for placed in layout.edges {
+                                let p = model.edgeProminence(placed.edge, focusNodeID: focusID)
+                                let path = cached.pathsByEdgeID[placed.edge.id] ?? GraphPaperLayoutCache.edgePath(for: placed)
+                                let accent = fixedAccent ?? edgeAccents[placed.edge.id] ?? WeiBeiTheme.secondaryInk
+                                let style = Self.edgeStyle(p, count: placed.edge.count)
+                                context.stroke(path, with: .color(accent.opacity(style.hazeOpacity)), style: roundStroke(style.width + style.hazeWidth))
+                                if p == .focused || p == .related { focused.append((placed, path, accent, p, style)) } else { normal.append((placed, path, accent, p, style)) }
+                            }
+                            for group in [normal, focused] {
+                                for (placed, path, accent, p, style) in group {
+                                    let color = accent.opacity(style.strokeOpacity)
+                                    let grad = Gradient(stops: [.init(color: color.opacity(0.76), location: 0), .init(color: color, location: 0.42), .init(color: color.opacity(0.82), location: 1)])
+                                    context.stroke(path, with: .linearGradient(grad, startPoint: placed.from, endPoint: placed.to), style: roundStroke(style.width))
+                                    if p == .focused || p == .related {
+                                        context.stroke(path, with: .color(WeiBeiTheme.paper.opacity(p == .focused ? 0.34 : 0.20)), style: roundStroke(p == .focused ? 1.4 : 0.8))
+                                    }
+                                }
                             }
                         }
-                    }
-                    .frame(width: paperSize.width, height: paperSize.height)
-                    .allowsHitTesting(false)
-
-                    paperColumnMark(store.ui("课程资料", "MATERIALS"))
-                        .position(x: min(max(150, paperSize.width * 0.28), paperSize.width * 0.42), y: 38)
-
-                    paperColumnMark(store.ui("课程笔记", "NOTES"))
-                        .position(x: max(min(paperSize.width - 150, paperSize.width * 0.72), paperSize.width * 0.58), y: 38)
-
-                    ForEach(layout.nodes) { placedNode in
-                        paperNode(placedNode.node, model: model)
-                            .frame(width: placedNode.frame.width, height: placedNode.frame.height)
-                            .position(x: placedNode.frame.midX, y: placedNode.frame.midY)
-                    }
-
-                    if model.hiddenNodeCount > 0 {
-                        hiddenCountBadge(model.hiddenNodeCount)
-                            .position(x: paperSize.width / 2, y: paperSize.height - 42)
-                    }
-
-                    if !model.hasContent {
-                        CourseEmptyState(
-                            title: store.ui("没有匹配内容", "No matching content"),
-                            detail: store.ui("换个筛选或搜索词，再看看这张关系纸面。", "Try another scope or search query."),
-                            systemImage: "point.3.connected.trianglepath.dotted"
-                        )
-                        .frame(width: min(420, paperSize.width - 80), height: 260)
-                        .position(x: paperSize.width / 2, y: paperSize.height / 2)
-                    }
-                    }
-                    .frame(width: paperSize.width, height: paperSize.height)
-                    .scaleEffect(zoomScale, anchor: .topLeading)
-                    .frame(
-                        width: paperSize.width * zoomScale,
-                        height: paperSize.height * zoomScale,
-                        alignment: .topLeading
-                    )
-                    .id(Self.paperOriginID)
-                }
-                .simultaneousGesture(magnificationGesture)
-                .onChange(of: fitScrollRequest) { _, _ in
-                    DispatchQueue.main.async {
-                        withAnimation(WeiBeiMotion.layout) {
-                            scrollProxy.scrollTo(Self.paperOriginID, anchor: .topLeading)
+                        .frame(width: paperSize.width, height: paperSize.height).allowsHitTesting(false)
+                        paperColumnMark(store.ui("课程资料", "MATERIALS")).position(x: min(max(150, paperSize.width * 0.28), paperSize.width * 0.42), y: 38)
+                        paperColumnMark(store.ui("课程笔记", "NOTES")).position(x: max(min(paperSize.width - 150, paperSize.width * 0.72), paperSize.width * 0.58), y: 38)
+                        ForEach(layout.nodes) { placed in
+                            paperNode(placed.node, model: model, focusID: focusID, fixedAccent: fixedAccent)
+                                .frame(width: placed.frame.width, height: placed.frame.height).position(x: placed.frame.midX, y: placed.frame.midY)
+                        }
+                        if model.hiddenNodeCount > 0 { hiddenCountBadge(model.hiddenNodeCount).position(x: paperSize.width / 2, y: paperSize.height - 42) }
+                        if !model.hasContent {
+                            CourseEmptyState(title: store.ui("没有匹配内容", "No matching content"),
+                                             detail: store.ui("换个筛选或搜索词，再看看这张关系纸面。", "Try another scope or search query."),
+                                             systemImage: "point.3.connected.trianglepath.dotted")
+                                .frame(width: min(420, paperSize.width - 80), height: 260).position(x: paperSize.width / 2, y: paperSize.height / 2)
                         }
                     }
+                    .frame(width: paperSize.width, height: paperSize.height).scaleEffect(zoomScale, anchor: .topLeading)
+                    .frame(width: paperSize.width * zoomScale, height: paperSize.height * zoomScale, alignment: .topLeading).id(Self.paperOriginID)
+                }
+                .simultaneousGesture(MagnificationGesture().onChanged { mag in
+                    let start = zoomGestureStartScale ?? zoomScale
+                    zoomGestureStartScale = start
+                    zoomScale = clampedZoom(start * mag)
+                }.onEnded { _ in
+                    (zoomScale, zoomGestureStartScale) = (clampedZoom(zoomScale), nil)
+                })
+                .onChange(of: fitScrollRequest) { _, _ in
+                    DispatchQueue.main.async { withAnimation(WeiBeiMotion.layout) { scrollProxy.scrollTo(Self.paperOriginID, anchor: .topLeading) } }
                 }
             }
-
-            zoomControls(paperSize: paperSize, availableSize: availableSize)
-                .padding(14)
+            zoomControls(paperSize: paperSize, availableSize: availableSize).padding(14)
         }
-    }
-
-    private var magnificationGesture: some Gesture {
-        MagnificationGesture()
-            .onChanged { magnification in
-                let startingScale = zoomGestureStartScale ?? zoomScale
-                if zoomGestureStartScale == nil {
-                    zoomGestureStartScale = zoomScale
-                }
-                zoomScale = clampedZoomScale(startingScale * magnification)
-            }
-            .onEnded { _ in
-                zoomScale = clampedZoomScale(zoomScale)
-                zoomGestureStartScale = nil
-            }
     }
 
     private func zoomControls(paperSize: CGSize, availableSize: CGSize) -> some View {
-        HStack(spacing: 0) {
+        let percent = Int((zoomScale * 100).rounded()), shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let sep = Rectangle().fill(WeiBeiTheme.hairline.opacity(0.64)).frame(width: 1, height: 15)
+        return HStack(spacing: 0) {
+            zoomStepButton("minus", delta: -0.1, disabled: zoomScale <= Self.minZoom + 0.001, help: store.ui("缩小画布", "Zoom out"))
+            sep
+            Text("\(percent)%").weiBeiText(10.5, weight: .semibold, design: .monospaced).foregroundStyle(WeiBeiTheme.secondaryInk)
+                .frame(width: 48, height: 28).accessibilityLabel(store.ui("当前缩放 \(percent)%", "Current zoom \(percent) percent"))
+            sep
+            zoomStepButton("plus", delta: 0.1, disabled: zoomScale >= Self.maxZoom - 0.001, help: store.ui("放大画布", "Zoom in"))
+            sep
             Button {
-                setZoomScale(zoomScale - 0.1)
-            } label: {
-                Image(systemName: "minus")
-                    .weiBeiText(10.5, weight: .bold)
-                    .frame(width: 30, height: 28)
-            }
-            .buttonStyle(.plain)
-            .disabled(zoomScale <= minimumZoomScale + 0.001)
-            .help(store.ui("缩小画布", "Zoom out"))
-
-            zoomControlDivider
-
-            Text("\(Int((zoomScale * 100).rounded()))%")
-                .weiBeiText(10.5, weight: .semibold, design: .monospaced)
-                .foregroundStyle(WeiBeiTheme.secondaryInk)
-                .frame(width: 48, height: 28)
-                .accessibilityLabel(store.ui("当前缩放 \(Int((zoomScale * 100).rounded()))%", "Current zoom \(Int((zoomScale * 100).rounded())) percent"))
-
-            zoomControlDivider
-
-            Button {
-                setZoomScale(zoomScale + 0.1)
-            } label: {
-                Image(systemName: "plus")
-                    .weiBeiText(10.5, weight: .bold)
-                    .frame(width: 30, height: 28)
-            }
-            .buttonStyle(.plain)
-            .disabled(zoomScale >= maximumZoomScale - 0.001)
-            .help(store.ui("放大画布", "Zoom in"))
-
-            zoomControlDivider
-
-            Button {
-                setZoomScale(fitZoomScale(paperSize: paperSize, availableSize: availableSize))
+                setZoomScale(min(max(1, availableSize.width - 32) / max(1, paperSize.width), max(1, availableSize.height - 32) / max(1, paperSize.height)))
                 fitScrollRequest += 1
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .weiBeiText(9.5, weight: .semibold)
-                    Text(store.ui("适合", "Fit"))
-                        .weiBeiText(10.5, weight: .semibold)
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 28)
+                Label(store.ui("适合", "Fit"), systemImage: "arrow.up.left.and.arrow.down.right").weiBeiText(10.5, weight: .semibold).padding(.horizontal, 9).frame(height: 28)
             }
-            .buttonStyle(.plain)
-            .help(store.ui("完整显示关系画布", "Fit the relationship canvas"))
+            .buttonStyle(.plain).help(store.ui("完整显示关系画布", "Fit the relationship canvas"))
         }
-        .foregroundStyle(WeiBeiTheme.ink)
-        .background(WeiBeiTheme.paper.opacity(0.94), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(WeiBeiTheme.hairline.opacity(0.74), lineWidth: 1)
-        )
-        .shadow(color: WeiBeiTheme.ink.opacity(0.055), radius: 8, y: 3)
+        .foregroundStyle(WeiBeiTheme.ink).background(WeiBeiTheme.paper.opacity(0.94), in: shape)
+        .overlay(shape.stroke(WeiBeiTheme.hairline.opacity(0.74), lineWidth: 1)).shadow(color: WeiBeiTheme.ink.opacity(0.055), radius: 8, y: 3)
     }
 
-    private var zoomControlDivider: some View {
-        Rectangle()
-            .fill(WeiBeiTheme.hairline.opacity(0.64))
-            .frame(width: 1, height: 15)
+    private func zoomStepButton(_ symbol: String, delta: CGFloat, disabled: Bool, help: String) -> some View {
+        Button { setZoomScale(zoomScale + delta) } label: { Image(systemName: symbol).weiBeiText(10.5, weight: .bold).frame(width: 30, height: 28) }
+            .buttonStyle(.plain).disabled(disabled).help(help)
     }
 
-    private func fitZoomScale(paperSize: CGSize, availableSize: CGSize) -> CGFloat {
-        let horizontalScale = max(1, availableSize.width - 32) / max(1, paperSize.width)
-        let verticalScale = max(1, availableSize.height - 32) / max(1, paperSize.height)
-        return clampedZoomScale(min(horizontalScale, verticalScale))
-    }
+    private func setZoomScale(_ scale: CGFloat) { withAnimation(WeiBeiMotion.layout) { zoomScale = clampedZoom(scale) } }
 
-    private func setZoomScale(_ scale: CGFloat) {
-        withAnimation(WeiBeiMotion.layout) {
-            zoomScale = clampedZoomScale(scale)
-        }
-    }
-
-    private func clampedZoomScale(_ scale: CGFloat) -> CGFloat {
-        min(maximumZoomScale, max(minimumZoomScale, scale))
-    }
-
-    private func edgePath(for placedEdge: CourseRelationPlacedEdge) -> Path {
-        let from = placedEdge.from
-        let to = placedEdge.to
-        let horizontalDistance = max(1, to.x - from.x)
-        let middle = CGPoint(
-            x: from.x + horizontalDistance * 0.5,
-            y: (from.y + to.y) * 0.5 + min(16, max(-16, (to.y - from.y) * 0.035))
-        )
-        let departure = min(horizontalDistance * 0.28, 44)
-        let waist = min(horizontalDistance * 0.10, 28)
-
-        var path = Path()
-        path.move(to: from)
-        path.addCurve(
-            to: middle,
-            control1: CGPoint(x: from.x + departure, y: from.y),
-            control2: CGPoint(x: middle.x - waist, y: middle.y)
-        )
-        path.addCurve(
-            to: to,
-            control1: CGPoint(x: middle.x + waist, y: middle.y),
-            control2: CGPoint(x: to.x - departure, y: to.y)
-        )
-        return path
-    }
-
-    private func edgeDrawingOrder(_ prominence: CourseRelationGraphProminence) -> Int {
-        switch prominence {
-        case .mist:
-            return 0
-        case .normal:
-            return 1
-        case .related:
-            return 2
-        case .focused:
-            return 3
-        }
-    }
-
-    private func edgeShading(
-        for edge: CourseRelationGraphEdge,
-        prominence: CourseRelationGraphProminence,
-        from: CGPoint,
-        to: CGPoint
-    ) -> GraphicsContext.Shading {
-        let color = edgeColor(for: edge, prominence: prominence)
-        return .linearGradient(
-            Gradient(stops: [
-                .init(color: color.opacity(0.76), location: 0),
-                .init(color: color, location: 0.42),
-                .init(color: color.opacity(0.82), location: 1),
-            ]),
-            startPoint: from,
-            endPoint: to
-        )
-    }
-
-    private func edgeThreadColor(prominence: CourseRelationGraphProminence) -> Color {
-        switch prominence {
-        case .focused:
-            return WeiBeiTheme.paper.opacity(0.34)
-        case .related:
-            return WeiBeiTheme.paper.opacity(0.20)
-        case .normal, .mist:
-            return .clear
-        }
-    }
-
-    private func compactPaper(model: CourseRelationGraphModel) -> some View {
+    private func compactPaper(model: CourseRelationGraphModel, focusID: String?, fixedAccent: Color?) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if !model.hasContent {
-                    CourseEmptyState(
-                        title: store.ui("没有匹配关系", "No matching relations"),
-                        detail: store.ui("换个搜索词，或切到全部关系查看。", "Try another query or switch to all relations."),
-                        systemImage: "point.3.connected.trianglepath.dotted"
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 320)
+                    CourseEmptyState(title: store.ui("没有匹配关系", "No matching relations"),
+                                     detail: store.ui("换个搜索词，或切到全部关系查看。", "Try another query or switch to all relations."),
+                                     systemImage: "point.3.connected.trianglepath.dotted").frame(maxWidth: .infinity, minHeight: 320)
                 } else {
-                    compactSection(title: store.ui("资料", "Materials"), nodes: model.materials, model: model)
-                    compactSection(title: store.ui("笔记", "Notes"), nodes: model.notes, model: model)
-                    if model.hiddenNodeCount > 0 {
-                        hiddenCountBadge(model.hiddenNodeCount)
-                            .frame(maxWidth: .infinity)
+                    ForEach([(store.ui("资料", "Materials"), model.materials), (store.ui("笔记", "Notes"), model.notes)], id: \.0) { title, nodes in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(title).weiBeiText(12, weight: .semibold).foregroundStyle(WeiBeiTheme.secondaryInk).padding(.horizontal, 4)
+                            VStack(spacing: 8) {
+                                ForEach(nodes) { node in paperNode(node, model: model, focusID: focusID, fixedAccent: fixedAccent).frame(maxWidth: .infinity, minHeight: 56) }
+                            }
+                        }
                     }
+                    if model.hiddenNodeCount > 0 { hiddenCountBadge(model.hiddenNodeCount).frame(maxWidth: .infinity) }
                 }
             }
             .padding(18)
         }
-        .weibeiEtchedBackground(
-            fill: WeiBeiTheme.paperRaised.opacity(0.18),
-            stroke: WeiBeiTheme.hairline.opacity(0.22),
-            cornerRadius: 8
-        )
+        .weibeiEtchedBackground(fill: WeiBeiTheme.paperRaised.opacity(0.18), stroke: WeiBeiTheme.hairline.opacity(0.22), cornerRadius: 8)
     }
 
-    private func compactSection(
-        title: String,
-        nodes: [CourseRelationGraphNode],
-        model: CourseRelationGraphModel
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .weiBeiText(12, weight: .semibold)
-                .foregroundStyle(WeiBeiTheme.secondaryInk)
-                .padding(.horizontal, 4)
-
-            VStack(spacing: 8) {
-                ForEach(nodes) { node in
-                    paperNode(node, model: model)
-                        .frame(maxWidth: .infinity, minHeight: 56)
-                }
-            }
-        }
-    }
-
-    private func paperNode(
-        _ node: CourseRelationGraphNode,
-        model: CourseRelationGraphModel
-    ) -> some View {
-        let prominence = model.nodeProminence(node, hoveredNodeID: hoveredNodeID)
-        let isDropTarget = node.kind == .note && dropTargetNoteID == node.itemID
-
-        return CourseRelationPaperNodeView(
-            node: node,
-            prominence: prominence,
-            accent: nodeAccent(for: node),
-            connectionState: connectionState(for: node),
-            isDropTarget: isDropTarget,
-            select: { select(node) },
-            open: { open(node) },
-            connect: { handleConnectionTap(node) },
-            hover: { hovering in hoveredNodeID = hovering ? node.id : (hoveredNodeID == node.id ? nil : hoveredNodeID) }
+    private func paperNode(_ node: CourseRelationGraphNode, model: CourseRelationGraphModel, focusID: String?, fixedAccent: Color?) -> some View {
+        let base = CourseRelationPaperNodeView(
+            node: node, prominence: model.nodeProminence(node, focusNodeID: focusID),
+            accent: fixedAccent ?? nodeAccent(for: node), connectionState: connectionState(for: node, model: model),
+            isDropTarget: node.kind == .note && dropTargetNoteID == node.itemID,
+            select: { select(node) }, open: { open(node) }, connect: { handleConnectionTap(node) },
+            hover: { hoveredNodeID = $0 ? node.id : (hoveredNodeID == node.id ? nil : hoveredNodeID) }
         )
-        .contextMenu {
-            relationMenu(for: node)
+        .contextMenu { relationMenu(for: node) }
+        return Group {
+            if node.kind == .note {
+                base.dropDestination(for: WeiBeiWorkspaceDrag.self, action: { values, _ in
+                    guard let materialID = values.compactMap({ if case .relationMaterial(let id) = $0 { return id } else { return nil } }).first else { return false }
+                    addLink(materialID: materialID, noteID: node.itemID)
+                    return true
+                }, isTargeted: { dropTargetNoteID = $0 ? node.itemID : nil })
+            } else { base }
         }
-        .modifier(CourseRelationDropModifier(
-            node: node,
-            enabled: true,
-            dropTargetNoteID: $dropTargetNoteID,
-            addLink: addLink(materialID:noteID:)
-        ))
     }
 
     @ViewBuilder
     private func relationMenu(for node: CourseRelationGraphNode) -> some View {
-        Button(node.kind == .material ? store.ui("打开文稿", "Open document") : store.ui("打开笔记", "Open note")) {
-            open(node)
-        }
+        let isMaterial = node.kind == .material
+        Button(isMaterial ? store.ui("打开文稿", "Open document") : store.ui("打开笔记", "Open note")) { open(node) }
         Divider()
-        if node.kind == .material {
-            let linkedNotes = linkedNoteItems(for: node.itemID)
-            if linkedNotes.isEmpty {
-                Text(store.ui("没有可删除关系", "No links to remove"))
-            } else {
-                Menu(store.ui("删除已关联笔记", "Remove linked note")) {
-                    ForEach(linkedNotes) { note in
-                        Button(role: .destructive) {
-                            removeLink(noteID: note.id, materialID: node.itemID)
-                        } label: {
-                            Text(store.displayTitle(for: note))
-                        }
-                    }
-                }
-            }
+        let linkedIDs = Set(isMaterial ? store.linkedNoteIDs(for: node.itemID) : store.linkedCourseSourceIDs(for: node.itemID))
+        let linkedItems = (isMaterial ? store.courseNotebookItems : store.courseMaterials).filter { linkedIDs.contains($0.id) }
+        if linkedItems.isEmpty {
+            Text(store.ui("没有可删除关系", "No links to remove"))
         } else {
-            let linkedMaterials = linkedMaterialItems(for: node.itemID)
-            if linkedMaterials.isEmpty {
-                Text(store.ui("没有可删除关系", "No links to remove"))
-            } else {
-                Menu(store.ui("删除已关联资料", "Remove linked material")) {
-                    ForEach(linkedMaterials) { material in
-                        Button(role: .destructive) {
-                            removeLink(noteID: node.itemID, materialID: material.id)
-                        } label: {
-                            Text(store.displayTitle(for: material))
-                        }
+            Menu(isMaterial ? store.ui("删除已关联笔记", "Remove linked note") : store.ui("删除已关联资料", "Remove linked material")) {
+                ForEach(linkedItems) { item in
+                    Button(role: .destructive) { removeLink(noteID: isMaterial ? item.id : node.itemID, materialID: isMaterial ? node.itemID : item.id) } label: {
+                        Text(store.displayTitle(for: item))
                     }
                 }
             }
@@ -718,314 +320,167 @@ struct CourseRelationPaperView: View {
     }
 
     private func paperColumnMark(_ title: String) -> some View {
-        Text(title)
-            .font(WeiBeiTypography.englishBrandFont(size: 9.5, weight: .semibold))
-            .tracking(1.2)
-            .foregroundStyle(WeiBeiTheme.tertiaryInk.opacity(0.72))
+        Text(title).font(WeiBeiTypography.englishBrandFont(size: 9.5, weight: .semibold)).tracking(1.2).foregroundStyle(WeiBeiTheme.tertiaryInk.opacity(0.72))
     }
 
     private func paperBackground(size: CGSize) -> some View {
-        ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(WeiBeiTheme.paperRaised.opacity(0.22))
-            Circle()
-                .fill(WeiBeiTheme.accentSoft.opacity(0.15))
-                .frame(width: 480, height: 480)
-                .blur(radius: 78)
-                .offset(x: size.width * 0.12, y: -20)
-            Circle()
-                .fill(WeiBeiTheme.paperInset.opacity(0.28))
-                .frame(width: 560, height: 560)
-                .blur(radius: 92)
-                .offset(x: size.width * 0.48, y: size.height * 0.30)
-            Circle()
-                .fill(WeiBeiTheme.secondaryInk.opacity(0.025))
-                .frame(width: 440, height: 440)
-                .blur(radius: 84)
-                .offset(x: size.width * 0.28, y: size.height * 0.56)
-            VStack {
-                Spacer()
-                Rectangle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.clear, WeiBeiTheme.paper.opacity(0.82)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(height: 150)
-            }
+        let washes: [(Color, UnitPoint, CGFloat)] = [
+            (WeiBeiTheme.accentSoft.opacity(0.16), UnitPoint(x: 0.28, y: 0.16), 340),
+            (WeiBeiTheme.paperInset.opacity(0.28), UnitPoint(x: 0.72, y: 0.52), 400),
+            (WeiBeiTheme.secondaryInk.opacity(0.03), UnitPoint(x: 0.44, y: 0.78), 320),
+        ]
+        return ZStack(alignment: .bottom) {
+            WeiBeiTheme.paperRaised.opacity(0.22)
+            ForEach(Array(washes.enumerated()), id: \.offset) { _, w in RadialGradient(colors: [w.0, .clear], center: w.1, startRadius: 20, endRadius: w.2) }
+            LinearGradient(colors: [.clear, WeiBeiTheme.paper.opacity(0.82)], startPoint: .top, endPoint: .bottom).frame(height: 150)
         }
         .frame(width: size.width, height: size.height)
     }
 
     private func hiddenCountBadge(_ count: Int) -> some View {
         Text(store.ui("其余 \(count) 项已收起", "\(count) more items hidden"))
-            .weiBeiText(12, weight: .medium)
-            .foregroundStyle(WeiBeiTheme.secondaryInk)
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .background(WeiBeiTheme.paper.opacity(0.82), in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(WeiBeiTheme.hairline.opacity(0.72), lineWidth: 1)
-            )
+            .weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.secondaryInk).padding(.horizontal, 12).frame(height: 30)
+            .background(WeiBeiTheme.paper.opacity(0.82), in: Capsule()).overlay(Capsule().stroke(WeiBeiTheme.hairline.opacity(0.72), lineWidth: 1))
     }
 
-    private func graphItem(for item: StudyItem, kind: CourseRelationGraphItem.Kind) -> CourseRelationGraphItem {
-        let membershipIDs = Set(store.courseIDs(for: item.id))
-        let courseTitles = store.courses
-            .filter { membershipIDs.contains($0.id) }
-            .prefix(2)
-            .map(\.title)
-        let membershipLabel = courseTitles.isEmpty
-            ? item.kind.label(language: store.interfaceLanguage)
-            : courseTitles.joined(separator: " / ")
+    private func graphItem(for item: StudyItem, kind: CourseRelationGraphItem.Kind, courseOrder: [UUID], courseTitles: [UUID: String]) -> CourseRelationGraphItem {
+        let ids = Set(store.courseIDs(for: item.id))
+        let titles = courseOrder.lazy.filter { ids.contains($0) }.prefix(2).compactMap { courseTitles[$0] }
         return CourseRelationGraphItem(
-            itemID: item.id,
-            kind: kind,
-            title: store.displayTitle(for: item),
-            subtitle: store.displaySubtitle(for: item),
-            kindLabel: membershipLabel,
+            itemID: item.id, kind: kind, title: store.displayTitle(for: item), subtitle: store.displaySubtitle(for: item),
+            kindLabel: titles.isEmpty ? item.kind.label(language: store.interfaceLanguage) : titles.joined(separator: " / "),
             symbolName: kind == .note ? "note.text" : item.kind.systemImage
         )
     }
 
     private func scopeTitle(_ scope: CourseRelationPaperScope) -> String {
         switch scope {
-        case .course(let courseID):
-            return store.courses.first(where: { $0.id == courseID })?.title ?? store.ui("当前课程", "Active course")
-        case .all:
-            return store.ui("全部关系", "All relations")
-        case .unassigned:
-            return store.ui("通用资料", "General materials")
-        case .unlinked:
-            return store.ui("未建立关系", "Unlinked")
+        case .course(let id): store.courses.first(where: { $0.id == id })?.title ?? store.ui("当前课程", "Active course")
+        case .all: store.ui("全部关系", "All relations")
+        case .unassigned: store.ui("通用资料", "General materials")
+        case .unlinked: store.ui("未建立关系", "Unlinked")
         }
     }
 
-    private func setScope(_ nextScope: CourseRelationPaperScope) {
-        scope = nextScope
-        // Only pin the workspace course when the user picks a concrete course unit.
-        // "All / unassigned / unlinked" are paper filters, not "leave this course".
-        if case .course(let courseID) = nextScope {
-            store.selectCourseWorkspaceCourse(courseID)
-        }
+    private func setScope(_ next: CourseRelationPaperScope) {
+        scope = next
+        if case .course(let id) = next { store.selectCourseWorkspaceCourse(id) }
     }
 
     private func select(_ node: CourseRelationGraphNode) {
-        switch node.kind {
-        case .material:
-            lens = .materials
-            selectedMaterialID = node.itemID
-            selectedNoteID = nil
-        case .note:
-            lens = .notes
-            selectedNoteID = node.itemID
-            selectedMaterialID = nil
-        }
+        let isMaterial = node.kind == .material
+        (lens, selectedMaterialID, selectedNoteID) = (isMaterial ? .materials : .notes, isMaterial ? node.itemID : nil, isMaterial ? nil : node.itemID)
     }
 
     private func open(_ node: CourseRelationGraphNode) {
         select(node)
-        switch node.kind {
-        case .material:
-            store.openCourseMaterial(node.itemID, in: workspaceCourseID)
-        case .note:
-            store.openCourseNote(node.itemID, in: workspaceCourseID)
-        }
+        let courseID: UUID? = if case .course(let id) = effectiveScope { id } else { nil }
+        if node.kind == .material { store.openCourseMaterial(node.itemID, in: courseID) } else { store.openCourseNote(node.itemID, in: courseID) }
     }
 
-    private var workspaceCourseID: UUID? {
-        guard case .course(let courseID) = effectiveScope else { return nil }
-        return courseID
+    private var selectedAnchor: (itemID: String, kind: CourseRelationGraphItem.Kind)? {
+        selectedMaterialID.map { ($0, .material) } ?? selectedNoteID.map { ($0, .note) }
     }
 
-    private var selectedAnchor: CourseRelationConnectionAnchor? {
-        if let selectedMaterialID {
-            return CourseRelationConnectionAnchor(itemID: selectedMaterialID, kind: .material)
-        }
-        if let selectedNoteID {
-            return CourseRelationConnectionAnchor(itemID: selectedNoteID, kind: .note)
-        }
-        return nil
-    }
-
-    private func connectionState(for node: CourseRelationGraphNode) -> CourseRelationConnectionState? {
-        guard let selectedAnchor else { return nil }
-        if selectedAnchor.itemID == node.itemID, selectedAnchor.kind == node.kind {
-            return nil
-        }
-        guard selectedAnchor.kind != node.kind else { return nil }
-        let materialID = selectedAnchor.kind == .material ? selectedAnchor.itemID : node.itemID
-        let noteID = selectedAnchor.kind == .note ? selectedAnchor.itemID : node.itemID
-        if store.linkedNoteIDs(for: materialID).contains(noteID) {
-            return .linked
-        }
-        return .target
+    private func connectionState(for node: CourseRelationGraphNode, model: CourseRelationGraphModel) -> CourseRelationConnectionState? {
+        guard let anchor = selectedAnchor, anchor.kind != node.kind else { return nil }
+        return model.connectedNodeIDsByNodeID["\(anchor.kind.rawValue):\(anchor.itemID)"]?.contains(node.id) == true ? .linked : .target
     }
 
     private func handleConnectionTap(_ node: CourseRelationGraphNode) {
-        guard let selectedAnchor, selectedAnchor.kind != node.kind else { return }
-        let materialID = selectedAnchor.kind == .material ? selectedAnchor.itemID : node.itemID
-        let noteID = selectedAnchor.kind == .note ? selectedAnchor.itemID : node.itemID
-        if store.linkedNoteIDs(for: materialID).contains(noteID) {
-            removeLink(noteID: noteID, materialID: materialID)
-        } else {
-            addLink(materialID: materialID, noteID: noteID)
-        }
-        if selectedAnchor.kind == .material {
-            selectedMaterialID = selectedAnchor.itemID
-            selectedNoteID = nil
-        } else {
-            selectedNoteID = selectedAnchor.itemID
-            selectedMaterialID = nil
-        }
+        guard let anchor = selectedAnchor, anchor.kind != node.kind else { return }
+        let isMat = anchor.kind == .material
+        let materialID = isMat ? anchor.itemID : node.itemID, noteID = isMat ? node.itemID : anchor.itemID
+        if store.linkedNoteIDs(for: materialID).contains(noteID) { removeLink(noteID: noteID, materialID: materialID) } else { addLink(materialID: materialID, noteID: noteID) }
+        (selectedMaterialID, selectedNoteID) = (isMat ? anchor.itemID : nil, isMat ? nil : anchor.itemID)
     }
 
     private func addLink(materialID: String, noteID: String) {
-        guard scopedMaterials.contains(where: { $0.id == materialID }),
-              scopedNotes.contains(where: { $0.id == noteID })
-        else { return }
-        var linkedNoteIDs = Set(store.linkedNoteIDs(for: materialID))
-        guard linkedNoteIDs.insert(noteID).inserted else { return }
-        store.setLinkedNoteIDs(linkedNoteIDs, for: materialID)
+        let (materials, notes) = scopedItems
+        guard materials.contains(where: { $0.id == materialID }), notes.contains(where: { $0.id == noteID }) else { return }
+        var linked = Set(store.linkedNoteIDs(for: materialID))
+        if linked.insert(noteID).inserted { store.setLinkedNoteIDs(linked, for: materialID) }
     }
 
     private func removeLink(noteID: String, materialID: String) {
-        var linkedMaterialIDs = Set(store.linkedCourseSourceIDs(for: noteID))
-        linkedMaterialIDs.remove(materialID)
-        store.setLinkedCourseSourceIDs(linkedMaterialIDs, for: noteID)
+        var linked = Set(store.linkedCourseSourceIDs(for: noteID))
+        linked.remove(materialID)
+        store.setLinkedCourseSourceIDs(linked, for: noteID)
     }
 
-    private func linkedNoteItems(for materialID: String) -> [StudyItem] {
-        let ids = Set(store.linkedNoteIDs(for: materialID))
-        return store.courseNotebookItems.filter { ids.contains($0.id) }
-    }
-
-    private func linkedMaterialItems(for noteID: String) -> [StudyItem] {
-        let ids = Set(store.linkedCourseSourceIDs(for: noteID))
-        return store.courseMaterials.filter { ids.contains($0.id) }
+    private var scopedCourseAccent: Color? {
+        guard case .course(let id) = effectiveScope, let course = store.course(withID: id) else { return nil }
+        return courseWorkspaceAccent(colorIndex: course.colorIndex)
     }
 
     private func nodeAccent(for node: CourseRelationGraphNode) -> Color {
-        if case .course(let courseID) = effectiveScope,
-           let course = store.course(withID: courseID) {
-            return courseAccent(colorIndex: course.colorIndex)
-        }
-        guard let courseID = store.courseIDs(for: node.itemID).first,
-              let course = store.course(withID: courseID)
-        else {
+        guard let id = store.courseIDs(for: node.itemID).first, let course = store.course(withID: id) else {
             return node.kind == .note ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk
         }
-        return courseAccent(colorIndex: course.colorIndex)
+        return courseWorkspaceAccent(colorIndex: course.colorIndex)
     }
 
-    private func edgeAccent(for edge: CourseRelationGraphEdge) -> Color {
-        if case .course(let courseID) = effectiveScope,
-           let course = store.course(withID: courseID) {
-            return courseAccent(colorIndex: course.colorIndex)
+    private func buildEdgeAccents(for placedEdges: [CourseRelationPlacedEdge]) -> [String: Color] {
+        let accents = Dictionary(uniqueKeysWithValues: store.courses.map { ($0.id, courseWorkspaceAccent(colorIndex: $0.colorIndex)) })
+        let order = store.courses.map(\.id)
+        var itemCourses: [String: Set<UUID>] = [:]
+        func courseSet(_ id: String) -> Set<UUID> {
+            if let existing = itemCourses[id] { return existing }
+            let computed = Set(store.courseIDs(for: id))
+            itemCourses[id] = computed
+            return computed
         }
-        let materialCourseIDs = Set(store.courseIDs(for: edge.materialID))
-        let noteCourseIDs = Set(store.courseIDs(for: edge.noteID))
-        let sharedCourseIDs = materialCourseIDs.intersection(noteCourseIDs)
-        let courseID = store.courses.first(where: { sharedCourseIDs.contains($0.id) })?.id
-            ?? store.courses.first(where: { materialCourseIDs.contains($0.id) })?.id
-        guard let courseID,
-              let course = store.course(withID: courseID)
-        else {
-            return WeiBeiTheme.secondaryInk
-        }
-        return courseAccent(colorIndex: course.colorIndex)
+        return Dictionary(uniqueKeysWithValues: placedEdges.map { placed in
+            let m = courseSet(placed.edge.materialID), shared = m.intersection(courseSet(placed.edge.noteID))
+            let cid = order.first(where: { shared.contains($0) }) ?? order.first(where: { m.contains($0) })
+            return (placed.edge.id, cid.flatMap { accents[$0] } ?? WeiBeiTheme.secondaryInk)
+        })
     }
 
-    private func courseAccent(colorIndex: Int) -> Color {
-        switch ((colorIndex % 4) + 4) % 4 {
-        case 0:
-            return WeiBeiTheme.accent
-        case 1:
-            return WeiBeiTheme.moss
-        case 2:
-            return WeiBeiTheme.link
-        default:
-            return WeiBeiTheme.secondaryInk
-        }
-    }
+    private typealias EdgeStyle = (strokeOpacity: Double, hazeOpacity: Double, width: CGFloat, hazeWidth: CGFloat)
 
-    private func edgeColor(
-        for edge: CourseRelationGraphEdge,
-        prominence: CourseRelationGraphProminence
-    ) -> Color {
-        let accent = edgeAccent(for: edge)
-        switch prominence {
-        case .focused:
-            return accent.opacity(0.62)
-        case .related:
-            return accent.opacity(0.38)
-        case .normal:
-            return accent.opacity(0.15)
-        case .mist:
-            return accent.opacity(0.028)
-        }
-    }
-
-    private func edgeHazeColor(
-        for edge: CourseRelationGraphEdge,
-        prominence: CourseRelationGraphProminence
-    ) -> Color {
-        let accent = edgeAccent(for: edge)
-        switch prominence {
-        case .focused:
-            return accent.opacity(0.060)
-        case .related:
-            return accent.opacity(0.042)
-        case .normal:
-            return accent.opacity(0.026)
-        case .mist:
-            return accent.opacity(0.010)
-        }
-    }
-
-    private func edgeWidth(_ edge: CourseRelationGraphEdge, prominence: CourseRelationGraphProminence) -> CGFloat {
-        let extra = CGFloat(min(1, max(0, edge.count - 1))) * 0.35
-        switch prominence {
-        case .focused:
-            return 2.0 + extra
-        case .related:
-            return 1.5 + extra
-        case .normal:
-            return 1.15 + extra
-        case .mist:
-            return 0.7
-        }
-    }
-
-    private func edgeHazeWidth(_ prominence: CourseRelationGraphProminence) -> CGFloat {
-        switch prominence {
-        case .focused:
-            return 5
-        case .related:
-            return 3.5
-        case .normal:
-            return 2.5
-        case .mist:
-            return 1.5
+    private static func edgeStyle(_ p: CourseRelationGraphProminence, count: Int) -> EdgeStyle {
+        let extra = CGFloat(min(1, max(0, count - 1))) * 0.35
+        return switch p {
+        case .focused: (0.62, 0.060, 2.0 + extra, 5)
+        case .related: (0.38, 0.042, 1.5 + extra, 3.5)
+        case .normal: (0.15, 0.026, 1.15 + extra, 2.5)
+        case .mist: (0.028, 0.010, 0.7, 1.5)
         }
     }
 }
 
-private struct CourseRelationConnectionAnchor: Equatable {
-    let itemID: String
-    let kind: CourseRelationGraphItem.Kind
+private final class GraphPaperLayoutCache {
+    struct Entry {
+        let model: CourseRelationGraphModel
+        let paperSize: CGSize
+        let layout: CourseRelationGraphLayout
+        let pathsByEdgeID: [String: Path]
+    }
+    private var cached: Entry?
+
+    func resolve(model: CourseRelationGraphModel, paperSize: CGSize) -> Entry {
+        if let cached, cached.paperSize == paperSize, cached.model == model { return cached }
+        let layout = model.layout(in: paperSize)
+        let entry = Entry(model: model, paperSize: paperSize, layout: layout,
+                          pathsByEdgeID: Dictionary(uniqueKeysWithValues: layout.edges.map { ($0.edge.id, Self.edgePath(for: $0)) }))
+        cached = entry
+        return entry
+    }
+
+    static func edgePath(for placedEdge: CourseRelationPlacedEdge) -> Path {
+        let from = placedEdge.from, to = placedEdge.to, dx = max(1, to.x - from.x)
+        let mid = CGPoint(x: from.x + dx * 0.5, y: (from.y + to.y) * 0.5 + min(16, max(-16, (to.y - from.y) * 0.035)))
+        let dep = min(dx * 0.28, 44), waist = min(dx * 0.10, 28)
+        var path = Path()
+        path.move(to: from)
+        path.addCurve(to: mid, control1: CGPoint(x: from.x + dep, y: from.y), control2: CGPoint(x: mid.x - waist, y: mid.y))
+        path.addCurve(to: to, control1: CGPoint(x: mid.x + waist, y: mid.y), control2: CGPoint(x: to.x - dep, y: to.y))
+        return path
+    }
 }
 
-private enum CourseRelationConnectionState: Equatable {
-    case available
-    case alternate
-    case source
-    case target
-    case linked
-}
+private enum CourseRelationConnectionState: Equatable { case target, linked }
 
 private struct CourseRelationPaperNodeView: View {
     @EnvironmentObject private var store: WorkspaceStore
@@ -1041,274 +496,62 @@ private struct CourseRelationPaperNodeView: View {
     @State private var lastClickAt: Date?
 
     var body: some View {
+        let style = visualStyle
         HStack(spacing: 8) {
-            if node.kind == .note, let connectionState, showsConnectionControl(connectionState) {
-                connectionControl(connectionState)
-            }
-
-            Capsule()
-                .fill(markerColor)
-                .frame(width: prominence == .focused ? 3 : 2, height: 22)
-
+            if node.kind == .note, let connectionState { connectionButton(connectionState) }
+            Capsule().fill(style.marker).frame(width: prominence == .focused ? 3 : 2, height: 22)
             HStack(spacing: 9) {
-                Image(systemName: node.item.symbolName)
-                    .weiBeiText(14, weight: .semibold)
-                    .foregroundStyle(iconColor)
-                    .frame(width: 18)
-
+                Image(systemName: node.item.symbolName).weiBeiText(14, weight: .semibold)
+                    .foregroundStyle(prominence == .mist ? WeiBeiTheme.tertiaryInk : accent).frame(width: 18)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(node.item.title)
-                        .weiBeiText(13, weight: .semibold)
-                        .foregroundStyle(WeiBeiTheme.ink)
-                        .lineLimit(1)
-                    Text(detailText)
-                        .weiBeiText(10.5)
-                        .foregroundStyle(WeiBeiTheme.secondaryInk)
-                        .lineLimit(1)
+                    Text(node.item.title).weiBeiText(13, weight: .semibold).foregroundStyle(WeiBeiTheme.ink).lineLimit(1)
+                    Text("\(node.item.kindLabel) · \(node.relationCount)").weiBeiText(10.5).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(1)
                 }
-
                 Spacer(minLength: 6)
             }
             .contentShape(Rectangle())
-            .modifier(CourseRelationNodeDragModifier(
-                enabled: false,
-                itemID: node.itemID
-            ))
-
-            if node.kind == .material, let connectionState, showsConnectionControl(connectionState) {
-                connectionControl(connectionState)
-            }
+            if node.kind == .material, let connectionState { connectionButton(connectionState) }
         }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .opacity(opacity)
-        .background(nodeBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 8).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+        .opacity(style.opacity).background(style.bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(alignment: .bottomLeading) {
-            Rectangle()
-                .fill(underlineColor)
-                .frame(width: prominence == .focused ? 76 : 42, height: isDropTarget ? 2 : 1)
-                .padding(.leading, 12)
+            Rectangle().fill(style.underline).frame(width: prominence == .focused ? 76 : 42, height: isDropTarget ? 2 : 1).padding(.leading, 12)
         }
         .onHover(perform: hover)
-        .onTapGesture(perform: handleCardClick)
-    }
-
-    private func handleCardClick() {
-        let now = Date()
-        if let lastClickAt, now.timeIntervalSince(lastClickAt) < 0.35 {
-            self.lastClickAt = nil
-            open()
-        } else {
-            lastClickAt = now
-            select()
+        .onTapGesture {
+            let now = Date()
+            if let lastClickAt, now.timeIntervalSince(lastClickAt) < 0.35 {
+                self.lastClickAt = nil
+                open()
+            } else {
+                lastClickAt = now
+                select()
+            }
         }
-    }
-
-    private var detailText: String {
-        let countText = node.relationCount == 0 ? "0" : "\(node.relationCount)"
-        return "\(node.item.kindLabel) · \(countText)"
-    }
-
-    @ViewBuilder
-    private func connectionControl(_ state: CourseRelationConnectionState) -> some View {
-        connectionButton(state)
-    }
-
-    private func showsConnectionControl(_ state: CourseRelationConnectionState) -> Bool {
-        state == .target || state == .linked
     }
 
     private func connectionButton(_ state: CourseRelationConnectionState) -> some View {
-        Button(action: connect) {
-            Image(systemName: state == .linked || state == .source ? "minus" : "plus")
-                .weiBeiText(10.5, weight: .bold)
-                .foregroundStyle(connectionForeground(state))
-                .frame(width: 24, height: 24)
-                .background(connectionBackground(state), in: Circle())
-                .overlay(
-                    Circle()
-                        .stroke(connectionBorder(state), lineWidth: 1)
-                )
+        let linked = state == .linked, label = linked ? store.ui("去掉关联", "Remove link") : store.ui("建立关联", "Add link")
+        return Button(action: connect) {
+            Image(systemName: linked ? "minus" : "plus").weiBeiText(10.5, weight: .bold)
+                .foregroundStyle(linked ? WeiBeiTheme.secondaryInk : accent).frame(width: 24, height: 24)
+                .background(linked ? WeiBeiTheme.paperInset.opacity(0.42) : accent.opacity(0.13), in: Circle())
+                .overlay(Circle().stroke(linked ? WeiBeiTheme.hairline.opacity(0.78) : accent.opacity(0.62), lineWidth: 1))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(node.item.title)：\(connectionLabel(state))")
-        .help(connectionHelp(state))
+        .buttonStyle(.plain).accessibilityLabel("\(node.item.title)：\(label)").help(label)
     }
 
-    private func connectionForeground(_ state: CourseRelationConnectionState) -> Color {
-        switch state {
-        case .available:
-            return WeiBeiTheme.secondaryInk
-        case .alternate:
-            return WeiBeiTheme.secondaryInk.opacity(0.84)
-        case .source:
-            return WeiBeiTheme.onAccent
-        case .target:
-            return accent
-        case .linked:
-            return WeiBeiTheme.secondaryInk
+    private var visualStyle: (bg: Color, marker: Color, underline: Color, opacity: Double) {
+        let base: (Color, Color, Color, Double) = switch prominence {
+        case .focused: (accent.opacity(0.080), WeiBeiTheme.secondaryInk.opacity(0.58), accent.opacity(0.54), 1)
+        case .related: (accent.opacity(0.042), WeiBeiTheme.hairline.opacity(0.78), accent.opacity(0.26), 0.92)
+        case .normal: (WeiBeiTheme.paperRaised.opacity(0.10), WeiBeiTheme.hairline.opacity(0.62), WeiBeiTheme.hairline.opacity(0.48), 0.82)
+        case .mist: (.clear, WeiBeiTheme.hairline.opacity(0.20), WeiBeiTheme.hairline.opacity(0.12), 0.28)
         }
-    }
-
-    private func connectionBackground(_ state: CourseRelationConnectionState) -> Color {
-        switch state {
-        case .available:
-            return WeiBeiTheme.paper.opacity(0.88)
-        case .alternate:
-            return WeiBeiTheme.paperInset.opacity(0.34)
-        case .source:
-            return accent.opacity(0.88)
-        case .target:
-            return accent.opacity(0.13)
-        case .linked:
-            return WeiBeiTheme.paperInset.opacity(0.42)
-        }
-    }
-
-    private func connectionBorder(_ state: CourseRelationConnectionState) -> Color {
-        switch state {
-        case .available:
-            return WeiBeiTheme.hairline.opacity(0.82)
-        case .alternate:
-            return WeiBeiTheme.hairline.opacity(0.68)
-        case .source:
-            return accent.opacity(0.92)
-        case .target:
-            return accent.opacity(0.62)
-        case .linked:
-            return WeiBeiTheme.hairline.opacity(0.78)
-        }
-    }
-
-    private func connectionLabel(_ state: CourseRelationConnectionState) -> String {
-        switch state {
-        case .available:
-            return store.ui("选择为关联起点", "Choose as link start")
-        case .alternate:
-            return store.ui("切换为新的关联起点", "Switch to this link start")
-        case .source:
-            return store.ui("取消当前关联起点", "Cancel current link start")
-        case .target:
-            return store.ui("建立关联", "Add link")
-        case .linked:
-            return store.ui("去掉关联", "Remove link")
-        }
-    }
-
-    private func connectionHelp(_ state: CourseRelationConnectionState) -> String {
-        connectionLabel(state)
-    }
-
-    private var iconColor: Color {
-        prominence == .mist ? WeiBeiTheme.tertiaryInk : accent
-    }
-
-    private var nodeBackground: Color {
-        if isDropTarget { return accent.opacity(0.14) }
-        if connectionState == .source { return accent.opacity(0.11) }
-        if connectionState == .target { return accent.opacity(0.055) }
-        switch prominence {
-        case .focused:
-            return accent.opacity(0.080)
-        case .related:
-            return accent.opacity(0.042)
-        case .normal:
-            return WeiBeiTheme.paperRaised.opacity(0.10)
-        case .mist:
-            return Color.clear
-        }
-    }
-
-    private var markerColor: Color {
-        // Relation-paper markers stay hairline-grade; course accent only for transient connect/drop.
-        if isDropTarget { return WeiBeiTheme.secondaryInk.opacity(0.72) }
-        if connectionState == .source { return WeiBeiTheme.secondaryInk.opacity(0.62) }
-        if connectionState == .target { return WeiBeiTheme.hairline.opacity(0.72) }
-        switch prominence {
-        case .focused:
-            return WeiBeiTheme.secondaryInk.opacity(0.58)
-        case .related:
-            return WeiBeiTheme.hairline.opacity(0.78)
-        case .normal:
-            return WeiBeiTheme.hairline.opacity(0.62)
-        case .mist:
-            return WeiBeiTheme.hairline.opacity(0.20)
-        }
-    }
-
-    private var underlineColor: Color {
-        if isDropTarget { return accent.opacity(0.82) }
-        if connectionState == .source { return accent.opacity(0.58) }
-        if connectionState == .target { return accent.opacity(0.30) }
-        switch prominence {
-        case .focused:
-            return accent.opacity(0.54)
-        case .related:
-            return accent.opacity(0.26)
-        case .normal:
-            return WeiBeiTheme.hairline.opacity(0.48)
-        case .mist:
-            return WeiBeiTheme.hairline.opacity(0.12)
-        }
-    }
-
-    private var opacity: Double {
-        if connectionState == .source { return 1 }
-        if connectionState == .target { return 0.90 }
-        if connectionState == .alternate { return 0.72 }
-        if connectionState == .available { return 0.82 }
-        switch prominence {
-        case .focused:
-            return 1
-        case .related:
-            return 0.92
-        case .normal:
-            return 0.82
-        case .mist:
-            return 0.28
-        }
-    }
-}
-
-private struct CourseRelationNodeDragModifier: ViewModifier {
-    let enabled: Bool
-    let itemID: String
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if enabled {
-            content.draggable(WeiBeiWorkspaceDrag.relationMaterial(itemID))
-        } else {
-            content
-        }
-    }
-}
-
-private struct CourseRelationDropModifier: ViewModifier {
-    let node: CourseRelationGraphNode
-    let enabled: Bool
-    @Binding var dropTargetNoteID: String?
-    let addLink: (String, String) -> Void
-
-    func body(content: Content) -> some View {
-        if enabled, node.kind == .note {
-            content.dropDestination(
-                for: WeiBeiWorkspaceDrag.self,
-                action: { materialIDs, _ in
-                    guard let materialID = materialIDs.compactMap({ value -> String? in
-                        if case .relationMaterial(let id) = value { return id }; return nil
-                    }).first else { return false }
-                    addLink(materialID, node.itemID)
-                    return true
-                },
-                isTargeted: { targeted in
-                    dropTargetNoteID = targeted ? node.itemID : nil
-                }
-            )
-        } else {
-            content
-        }
+        let opacity = connectionState == .target ? 0.90 : base.3
+        if isDropTarget { return (accent.opacity(0.14), WeiBeiTheme.secondaryInk.opacity(0.72), accent.opacity(0.82), opacity) }
+        if connectionState == .target { return (accent.opacity(0.055), WeiBeiTheme.hairline.opacity(0.72), accent.opacity(0.30), opacity) }
+        return base
     }
 }

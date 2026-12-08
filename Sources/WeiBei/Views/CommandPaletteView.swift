@@ -10,397 +10,211 @@ struct CommandPaletteView: View {
     @State private var selectedIndex = 0
     @State private var searchFocused = true
 
-    private var commands: [PaletteCommand] {
+    private func buildCommands() -> [PaletteCommand] {
+        let layout = WeiBeiMotion.layout
+        func cmd(
+            _ title: String, key: AppShortcutID? = nil, shortcut: String = "",
+            anim: Animation = WeiBeiMotion.visibility(true, size: .medium), _ action: @escaping () -> Void
+        ) -> PaletteCommand {
+            PaletteCommand(title: title, shortcut: key.map { store.chord(for: $0).display } ?? shortcut, animation: anim, action: action)
+        }
         var items = [
-            PaletteCommand(title: store.ui("打开课程空间", "Open Course Space"), shortcut: "⌘0", animation: WeiBeiMotion.visibility(true, size: .large)) { store.presentCourseWorkspace(.hub) },
-            PaletteCommand(title: store.ui("打开文稿", "Open Document"), shortcut: "⌘O") { store.importFilesFromPanel() },
-            PaletteCommand(title: store.ui("新建空白笔记", "New Blank Note"), shortcut: "⌘N") { store.promptCreateBlankNotebookNote() },
-            PaletteCommand(title: store.ui("新建对话", "New Chat"), shortcut: store.chord(for: .newConversation).display) {
+            cmd(store.ui("打开课程空间", "Open Course Space"), shortcut: "⌘0", anim: WeiBeiMotion.visibility(true, size: .large)) { store.presentCourseWorkspace(.hub) },
+            cmd(store.ui("打开文稿", "Open Document"), shortcut: "⌘O") { store.importFilesFromPanel() },
+            cmd(store.ui("新建空白笔记", "New Blank Note"), shortcut: "⌘N") { store.promptCreateBlankNotebookNote() },
+            cmd(store.ui("新建对话", "New Chat"), key: .newConversation) {
                 if store.courseWorkspacePresented { store.dismissCourseWorkspace() }
                 _ = store.createStudySession(courseID: nil)
             },
-            PaletteCommand(title: store.ui("聚焦课程栏", "Focus course sidebar"), shortcut: store.chord(for: .focusLibrary).display, animation: WeiBeiMotion.layout) { store.focus(.library) },
-            PaletteCommand(title: store.ui("聚焦阅读", "Focus Reader"), shortcut: store.chord(for: .focusReader).display, animation: WeiBeiMotion.layout) { store.focus(.reader) },
-            PaletteCommand(title: store.ui("聚焦笔记", "Focus Notes"), shortcut: store.chord(for: .focusNotes).display, animation: WeiBeiMotion.layout) { store.focus(.notes) },
-            PaletteCommand(title: store.ui("聚焦对话", "Focus Chat"), shortcut: store.chord(for: .focusChat).display, animation: WeiBeiMotion.layout) { store.focus(.agent) },
-            PaletteCommand(title: store.ui("上一份资料", "Previous Material"), shortcut: store.chord(for: .previousMaterial).display, animation: WeiBeiMotion.layout) { store.selectAdjacentItem(step: -1) },
-            PaletteCommand(title: store.ui("下一份资料", "Next Material"), shortcut: store.chord(for: .nextMaterial).display, animation: WeiBeiMotion.layout) { store.selectAdjacentItem(step: 1) },
-            PaletteCommand(title: store.showLibrary ? store.ui("收起课程栏", "Hide course sidebar") : store.ui("打开课程栏", "Show course sidebar"), shortcut: store.chord(for: .courseIndex).display) { store.toggleLibrary() },
-            markdownInsertCommand(title: store.ui("插入行内公式", "Insert inline formula"), markdown: "${{WEIBEI_SELECT_START}}x_i = \\frac{a}{b}{{WEIBEI_SELECT_END}}$"),
-            markdownInsertCommand(title: store.ui("插入块级公式", "Insert block formula"), markdown: "\n$$\n{{WEIBEI_SELECT_START}}E = mc^2{{WEIBEI_SELECT_END}}\n$$\n"),
-            markdownInsertCommand(title: store.ui("插入矩阵公式", "Insert matrix formula"), markdown: "\n$$\n\\begin{bmatrix}\n{{WEIBEI_SELECT_START}}a{{WEIBEI_SELECT_END}} & b \\\\\nc & d\n\\end{bmatrix}\n$$\n"),
-            markdownInsertCommand(title: store.ui("插入 Callout", "Insert callout"), markdown: store.ui("\n> [!note] 标题\n>\n> {{WEIBEI_SELECT_START}}内容{{WEIBEI_SELECT_END}}\n", "\n> [!note] Title\n>\n> {{WEIBEI_SELECT_START}}Content{{WEIBEI_SELECT_END}}\n")),
-            markdownInsertCommand(title: store.ui("插入表格", "Insert table"), markdown: store.ui("\n| A | B |\n| --- | --- |\n| {{WEIBEI_SELECT_START}}内容{{WEIBEI_SELECT_END}} |  |\n", "\n| A | B |\n| --- | --- |\n| {{WEIBEI_SELECT_START}}Content{{WEIBEI_SELECT_END}} |  |\n")),
-            markdownInsertCommand(title: store.ui("插入 Mermaid", "Insert Mermaid"), markdown: store.ui("\n```mermaid\ngraph TD\n  {{WEIBEI_SELECT_START}}A[开始] --> B[整理]{{WEIBEI_SELECT_END}}\n```\n", "\n```mermaid\ngraph TD\n  {{WEIBEI_SELECT_START}}A[Start] --> B[Organize]{{WEIBEI_SELECT_END}}\n```\n"))
-        ]
-        if store.canUseSelectionAgentSurface {
-            items.append(PaletteCommand(
-                title: AgentSurface.selectionFloat.actionLabel(language: store.interfaceLanguage),
-                shortcut: store.chord(for: .selectionPrompt).display
-            ) { store.setAgentSurface(.selectionFloat) })
-        }
-        if store.hasSelectedMaterial {
-            items.insert(
-                PaletteCommand(title: store.ui("从当前文稿开笔记", "Note from this document"), shortcut: "", animation: WeiBeiMotion.layout) { store.promptCreateNotebookNoteFromCurrentMaterial() },
-                at: 2
-            )
-        }
-        if store.canUseSelectedMarkdownAsNotebookNote {
-            items.insert(
-                PaletteCommand(title: store.ui("作为笔记编辑当前 Markdown", "Edit current Markdown as note"), shortcut: "") { store.useSelectedMarkdownAsNotebookNote() },
-                at: 2
-            )
-        }
-        if store.canCopyReference {
-            items.append(PaletteCommand(title: store.copyReferenceActionTitle, shortcut: store.chord(for: .copyCurrentReference).display) { store.copyCurrentReference() })
-        }
-        if store.canSearchCurrentDocument {
-            items.append(PaletteCommand(title: store.ui("在文稿中查找", "Find in document"), shortcut: store.chord(for: .searchInMaterial).display) { store.revealDocumentSearch() })
-        }
-        if store.selectionContext != nil {
-            items.append(PaletteCommand(title: store.ui("问当前选区", "Ask Current Selection"), shortcut: "") {
-                store.askSelection()
-            })
-        }
-        if store.canOpenSelectedSourceReference {
-            items.append(PaletteCommand(title: store.ui("打开选区来源", "Open Selection Source"), shortcut: "") { store.openSelectedSourceReference() })
-        }
-        if store.agentSurface == .selectionFloat {
-            items.append(PaletteCommand(
-                title: store.ui("关闭选区浮层", "Close Selection Panel"),
-                shortcut: store.chord(for: .hideChatOverlay).display,
-                action: store.dismissFloatingSelectionAgent
-            ))
-        }
-        if store.canApplyAgentAnswer {
-            items.append(PaletteCommand(title: store.ui("插入回答到笔记", "Insert Answer into Note"), shortcut: store.chord(for: .applyAgentAnswerToNote).display) { store.applyLastAgentAnswerToNote() })
-            items.append(PaletteCommand(title: store.ui("追加回答到笔记末尾", "Append Answer to End of Note"), shortcut: store.chord(for: .applyAgentPatchToEditor).display) { store.applyAgentPatchToEditor() })
-        }
-        if store.canReplaceNoteSelection {
-            items.append(PaletteCommand(title: store.ui("替换笔记选区", "Replace Note Selection"), shortcut: store.chord(for: .replaceNoteSelection).display) { store.replaceSelectionWithLastAgentAnswer() })
-        }
-        if canControlAgent {
-            // A1: 发送与停止拆开；停止只调 stopActiveAgentChat，提交路径不再兼做停止。
-            if store.isAgentRunningInActiveChat {
-                items.append(PaletteCommand(title: store.ui("停止回答", "Stop response"), shortcut: "") {
-                    store.stopActiveAgentChat()
-                })
-            } else {
-                items.append(PaletteCommand(title: store.ui("发送问题", "Send question"), shortcut: store.chord(for: .submitAgentDraft).display) {
-                    store.submitAgentDraft()
-                })
-            }
+            cmd(store.ui("聚焦课程栏", "Focus course sidebar"), key: .focusLibrary, anim: layout) { store.focus(.library) },
+            cmd(store.ui("聚焦阅读", "Focus Reader"), key: .focusReader, anim: layout) { store.focus(.reader) },
+            cmd(store.ui("聚焦笔记", "Focus Notes"), key: .focusNotes, anim: layout) { store.focus(.notes) },
+            cmd(store.ui("聚焦对话", "Focus Chat"), key: .focusChat, anim: layout) { store.focus(.agent) },
+            cmd(store.ui("上一份资料", "Previous Material"), key: .previousMaterial, anim: layout) { store.selectAdjacentItem(step: -1) },
+            cmd(store.ui("下一份资料", "Next Material"), key: .nextMaterial, anim: layout) { store.selectAdjacentItem(step: 1) },
+            cmd(store.showLibrary ? store.ui("收起课程栏", "Hide course sidebar") : store.ui("打开课程栏", "Show course sidebar"), key: .courseIndex) { store.toggleLibrary() },
+        ] + [
+            (store.ui("插入行内公式", "Insert inline formula"), "${{WEIBEI_SELECT_START}}x_i = \\frac{a}{b}{{WEIBEI_SELECT_END}}$"),
+            (store.ui("插入块级公式", "Insert block formula"), "\n$$\n{{WEIBEI_SELECT_START}}E = mc^2{{WEIBEI_SELECT_END}}\n$$\n"),
+            (store.ui("插入矩阵公式", "Insert matrix formula"), "\n$$\n\\begin{bmatrix}\n{{WEIBEI_SELECT_START}}a{{WEIBEI_SELECT_END}} & b \\\\\nc & d\n\\end{bmatrix}\n$$\n"),
+            (store.ui("插入 Callout", "Insert callout"), store.ui("\n> [!note] 标题\n>\n> {{WEIBEI_SELECT_START}}内容{{WEIBEI_SELECT_END}}\n", "\n> [!note] Title\n>\n> {{WEIBEI_SELECT_START}}Content{{WEIBEI_SELECT_END}}\n")),
+            (store.ui("插入表格", "Insert table"), store.ui("\n| A | B |\n| --- | --- |\n| {{WEIBEI_SELECT_START}}内容{{WEIBEI_SELECT_END}} |  |\n", "\n| A | B |\n| --- | --- |\n| {{WEIBEI_SELECT_START}}Content{{WEIBEI_SELECT_END}} |  |\n")),
+            (store.ui("插入 Mermaid", "Insert Mermaid"), store.ui("\n```mermaid\ngraph TD\n  {{WEIBEI_SELECT_START}}A[开始] --> B[整理]{{WEIBEI_SELECT_END}}\n```\n", "\n```mermaid\ngraph TD\n  {{WEIBEI_SELECT_START}}A[Start] --> B[Organize]{{WEIBEI_SELECT_END}}\n```\n")),
+        ].map { title, snippet in cmd(title, anim: layout) { store.insertMarkdownSnippet(snippet) } }
+        if store.hasSelectedMaterial { items.insert(cmd(store.ui("从当前文稿开笔记", "Note from this document"), anim: layout) { store.promptCreateNotebookNoteFromCurrentMaterial() }, at: 2) }
+        if store.canUseSelectedMarkdownAsNotebookNote { items.insert(cmd(store.ui("作为笔记编辑当前 Markdown", "Edit current Markdown as note")) { store.useSelectedMarkdownAsNotebookNote() }, at: 2) }
+        func appendIf(_ condition: Bool, _ title: String, key: AppShortcutID? = nil, _ action: @escaping () -> Void) { if condition { items.append(cmd(title, key: key, action)) } }
+        appendIf(store.canUseSelectionAgentSurface, AgentSurface.selectionFloat.actionLabel(language: store.interfaceLanguage), key: .selectionPrompt) { store.setAgentSurface(.selectionFloat) }
+        appendIf(store.canCopyReference, store.copyReferenceActionTitle, key: .copyCurrentReference) { store.copyCurrentReference() }
+        appendIf(store.canSearchCurrentDocument, store.ui("在文稿中查找", "Find in document"), key: .searchInMaterial) { store.revealDocumentSearch() }
+        appendIf(store.selectionContext != nil, store.ui("问当前选区", "Ask Current Selection")) { store.askSelection() }
+        appendIf(store.canOpenSelectedSourceReference, store.ui("打开选区来源", "Open Selection Source")) { store.openSelectedSourceReference() }
+        appendIf(store.agentSurface == .selectionFloat, store.ui("关闭选区浮层", "Close Selection Panel"), key: .hideChatOverlay, store.dismissFloatingSelectionAgent)
+        appendIf(store.canApplyAgentAnswer, store.ui("插入回答到笔记", "Insert Answer into Note"), key: .applyAgentAnswerToNote) { store.applyLastAgentAnswerToNote() }
+        appendIf(store.canApplyAgentAnswer, store.ui("追加回答到笔记末尾", "Append Answer to End of Note"), key: .applyAgentPatchToEditor) { store.applyAgentPatchToEditor() }
+        appendIf(store.canReplaceNoteSelection, store.ui("替换笔记选区", "Replace Note Selection"), key: .replaceNoteSelection) { store.replaceSelectionWithLastAgentAnswer() }
+        if store.isAgentRunningInActiveChat {
+            items.append(cmd(store.ui("停止回答", "Stop response")) { store.stopActiveAgentChat() })
+        } else if !store.agentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(cmd(store.ui("发送问题", "Send question"), key: .submitAgentDraft) { store.submitAgentDraft() })
         }
         return items
     }
 
-    private var canControlAgent: Bool {
-        store.isAgentRunningInActiveChat || !store.agentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func markdownInsertCommand(title: String, markdown: String) -> PaletteCommand {
-        PaletteCommand(title: title, shortcut: "", animation: WeiBeiMotion.layout) {
-            store.insertMarkdownSnippet(markdown)
+    private func hitCommand(_ hit: GlobalSearchHit, query: String) -> PaletteCommand {
+        let kind = switch hit.result.kind {
+        case .material: store.ui("资料", "Material")
+        case .note: store.ui("笔记", "Note")
+        case .chat: store.ui("对话", "Chat")
         }
+        return PaletteCommand(title: hit.result.title, detail: "\(kind) · \(hit.courseTitle)", snippet: hit.result.matchedText, resultID: hit.id) { store.openGlobalSearchHit(hit, query: query) }
     }
 
-    private var filtered: [PaletteCommand] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func computeFiltered() -> [PaletteCommand] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if store.commandPaletteChatsOnly {
-            let chats = store.historicalStudySessions.map { session in
-                PaletteCommand(
-                    title: session.title,
-                    shortcut: "",
-                    detail: store.ui("对话", "Chat"),
-                    resultID: session.id.uuidString,
-                    action: {
-                        store.activateStudySession(session.id, expectedCourseID: nil, expectedScopeNeedsReview: false)
-                    }
-                )
+            let chats = store.historicalStudySessions.map { s in
+                PaletteCommand(title: s.title, detail: store.ui("对话", "Chat"), resultID: s.id.uuidString) { store.activateStudySession(s.id, expectedCourseID: nil, expectedScopeNeedsReview: false) }
             }
-            guard !query.isEmpty else { return chats }
-            let searched = hits.filter { $0.result.kind == .chat }.map { hit in
-                PaletteCommand(
-                    title: hit.result.title,
-                    shortcut: "",
-                    detail: store.ui("对话", "Chat") + " · " + hit.courseTitle,
-                    snippet: hit.result.matchedText,
-                    resultID: hit.id,
-                    action: { store.openGlobalSearchHit(hit, query: query) }
-                )
-            }
-            return searched + chats.filter { $0.title.localizedCaseInsensitiveContains(query) }
+            return trimmed.isEmpty ? chats : hits.filter { $0.result.kind == .chat }.map { hitCommand($0, query: trimmed) } + chats.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
         }
-        guard !query.isEmpty else { return commands }
-        let content = hits.map { hit in
-            let kind: String
-            switch hit.result.kind {
-            case .material: kind = store.ui("资料", "Material")
-            case .note: kind = store.ui("笔记", "Note")
-            case .chat: kind = store.ui("对话", "Chat")
-            }
-            return PaletteCommand(
-                title: hit.result.title,
-                shortcut: "",
-                detail: "\(kind) · \(hit.courseTitle)",
-                snippet: hit.result.matchedText,
-                resultID: hit.id,
-                action: { store.openGlobalSearchHit(hit, query: query) }
-            )
-        }
-        return content + commands.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        let commands = buildCommands()
+        return trimmed.isEmpty ? commands : hits.map { hitCommand($0, query: trimmed) } + commands.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
     }
 
     var body: some View {
+        let items = computeFiltered()
         ZStack {
-            ZStack {
-                WeiBeiTheme.chrome.opacity(0.18)
-                Rectangle()
-                    .fill(.thinMaterial)
-                    .opacity(0.08)
-            }
-            .ignoresSafeArea()
-            .onTapGesture {
-                store.commandPalettePresented = false
-            }
-
+            WeiBeiTheme.chrome.opacity(0.18).overlay(Rectangle().fill(.thinMaterial).opacity(0.08))
+                .ignoresSafeArea().onTapGesture { store.commandPalettePresented = false }
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Image(systemName: "command")
-                        .foregroundStyle(searchFocused ? WeiBeiTheme.accent : WeiBeiTheme.tertiaryInk)
+                    Image(systemName: "command").foregroundStyle(searchFocused ? WeiBeiTheme.accent : WeiBeiTheme.tertiaryInk)
                     WeiBeiSearchField(
                         text: $query,
-                        prompt: store.commandPaletteChatsOnly
-                            ? store.ui("搜索对话", "Search chats")
-                            : store.ui("搜索文稿、笔记、对话或命令", "Search documents, notes, or chats"),
-                        isFocused: $searchFocused,
-                        fontSize: 18,
-                        drawsChrome: false,
-                        chromeHeight: 36,
-                        brandLanguage: store.interfaceLanguage
+                        prompt: store.commandPaletteChatsOnly ? store.ui("搜索对话", "Search chats") : store.ui("搜索文稿、笔记、对话或命令", "Search documents, notes, or chats"),
+                        isFocused: $searchFocused, fontSize: 18, drawsChrome: false, chromeHeight: 36, brandLanguage: store.interfaceLanguage
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .weibeiInputSurface(active: searchFocused, height: 36)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-
-                Rectangle()
-                    .fill(WeiBeiTheme.hairline.opacity(0.72))
-                    .frame(height: 1)
-
+                .weibeiInputSurface(active: searchFocused, height: 36).padding(.horizontal, 12).padding(.vertical, 8)
+                Rectangle().fill(WeiBeiTheme.hairline.opacity(0.72)).frame(height: 1)
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 3) {
-                            if filtered.isEmpty {
+                            if items.isEmpty {
                                 Text(searching ? store.ui("正在搜索…", "Searching…") : store.ui("没有匹配内容或命令", "No matching content or commands"))
-                                    .weiBeiText(13)
-                                    .foregroundStyle(WeiBeiTheme.tertiaryInk)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 18)
+                                    .weiBeiText(13).foregroundStyle(WeiBeiTheme.tertiaryInk)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 18)
                             } else {
-                                ForEach(Array(filtered.enumerated()), id: \.element.id) { index, command in
-                                    Button {
-                                        run(command)
-                                    } label: {
-                                        HStack(spacing: 12) {
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(command.title)
-                                                    .weiBeiText(13, weight: .medium)
-                                                    .lineLimit(1)
-                                                if let detail = command.detail {
-                                                    Text(detail).weiBeiText(11).foregroundStyle(WeiBeiTheme.secondaryInk)
-                                                }
-                                                if let snippet = command.snippet {
-                                                    Text(snippet).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(2)
-                                                }
-                                            }
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            Spacer()
-                                            if !command.shortcut.isEmpty {
-                                                Text(command.shortcut)
-                                                    .foregroundStyle(WeiBeiTheme.tertiaryInk)
-                                                    .font(.caption.monospaced())
-                                            }
-                                        }
-                                        .padding(.horizontal, 13)
-                                        .padding(.vertical, 9)
-                                        .contentShape(Rectangle())
-                                        .background(index == selectedIndex ? WeiBeiTheme.accentSoft : Color.clear)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        .scaleEffect(index == selectedIndex ? 1.006 : 1, anchor: .center)
-                                    }
-                                    .id(command.id)
-                                    .buttonStyle(.plain)
-                                    .onHover { hovering in
-                                        if hovering {
-                                            withAnimation(WeiBeiMotion.hover) {
-                                                selectedIndex = index
-                                            }
-                                        }
-                                    }
-                                }
+                                ForEach(Array(items.enumerated()), id: \.element.id) { commandRow($1, index: $0) }
                             }
                         }
                         .padding(8)
                     }
                     .frame(maxHeight: 408)
                     .onChange(of: selectedIndex) { _, index in
-                        guard filtered.indices.contains(index) else { return }
-                        withAnimation(WeiBeiMotion.layout) {
-                            proxy.scrollTo(filtered[index].id, anchor: .center)
-                        }
+                        if items.indices.contains(index) { withAnimation(WeiBeiMotion.layout) { proxy.scrollTo(items[index].id, anchor: .center) } }
                     }
                 }
             }
-            .frame(width: 500)
-            .weibeiFloatingPanel(cornerRadius: 8, shadowOpacity: 0.16)
+            .frame(width: 500).weibeiFloatingPanel(cornerRadius: 8, shadowOpacity: 0.16)
             .background {
-                PaletteKeyboardBridge(
-                    onUp: { moveSelection(-1) },
-                    onDown: { moveSelection(1) },
-                    onReturn: { runSelected() },
-                    onEscape: {
-                        store.commandPalettePresented = false
+                PaletteKeyboardBridge { keyCode in
+                    switch keyCode {
+                    case 126: moveSelection(-1, count: items.count)
+                    case 125: moveSelection(1, count: items.count)
+                    case 36: if items.indices.contains(selectedIndex) { run(items[selectedIndex]) }
+                    case 53: store.commandPalettePresented = false
+                    default: return false
                     }
-                )
+                    return true
+                }
             }
         }
-        .onAppear {
-            query = store.commandPaletteQuery
-            searchFocused = true
-        }
+        .onAppear { (query, searchFocused) = (store.commandPaletteQuery, true) }
         .onChange(of: query) { _, _ in
-            hits = []
-            searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            (hits, searching) = ([], !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             withAnimation(WeiBeiMotion.feedback) { selectedIndex = 0 }
         }
         .task(id: query) {
             let submitted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !submitted.isEmpty else { searching = false; return }
-            let outcome = await store.searchAllCourses(currentCourseID: store.activeCourseID, query: submitted)
-            guard !Task.isCancelled else { return }
-            hits = outcome.hits
-            searching = false
-        }
-        .onChange(of: filtered.count) { _, count in
-            withAnimation(WeiBeiMotion.feedback) {
-                selectedIndex = min(selectedIndex, max(count - 1, 0))
+            guard !submitted.isEmpty else {
+                searching = false
+                return
             }
+            let outcome = await store.searchAllCourses(currentCourseID: store.activeCourseID, query: submitted)
+            if !Task.isCancelled { (hits, searching) = (outcome.hits, false) }
+        }
+        .onChange(of: items.count) { _, count in
+            withAnimation(WeiBeiMotion.feedback) { selectedIndex = min(selectedIndex, max(count - 1, 0)) }
         }
     }
 
-    private func moveSelection(_ delta: Int) {
-        guard !filtered.isEmpty else { return }
-        withAnimation(WeiBeiMotion.feedback) {
-            selectedIndex = (selectedIndex + delta + filtered.count) % filtered.count
+    private func commandRow(_ command: PaletteCommand, index: Int) -> some View {
+        let selected = index == selectedIndex
+        return Button { run(command) } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(command.title).weiBeiText(13, weight: .medium).lineLimit(1)
+                    if let detail = command.detail { Text(detail).weiBeiText(11).foregroundStyle(WeiBeiTheme.secondaryInk) }
+                    if let snippet = command.snippet { Text(snippet).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(2) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer()
+                if !command.shortcut.isEmpty { Text(command.shortcut).foregroundStyle(WeiBeiTheme.tertiaryInk).font(.caption.monospaced()) }
+            }
+            .padding(.horizontal, 13).padding(.vertical, 9).contentShape(Rectangle())
+            .background(selected ? WeiBeiTheme.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .scaleEffect(selected ? 1.006 : 1, anchor: .center)
         }
+        .id(command.id).buttonStyle(.plain)
+        .onHover { if $0 { withAnimation(WeiBeiMotion.hover) { selectedIndex = index } } }
     }
 
-    private func runSelected() {
-        guard filtered.indices.contains(selectedIndex) else { return }
-        run(filtered[selectedIndex])
+    private func moveSelection(_ delta: Int, count: Int) {
+        if count > 0 { withAnimation(WeiBeiMotion.feedback) { selectedIndex = (selectedIndex + delta + count) % count } }
     }
-
     private func run(_ command: PaletteCommand) {
-        // Close and command layout must not share one animation: the palette's
-        // removal transition owns the close, the command keeps its own layout motion.
         store.commandPalettePresented = false
-        withAnimation(command.animation) {
-            command.action()
-        }
+        withAnimation(command.animation) { command.action() }
     }
 }
 
 private struct PaletteCommand: Identifiable {
     var title: String
-    var shortcut: String
+    var shortcut = ""
     var animation = WeiBeiMotion.visibility(true, size: .medium)
-    var detail: String? = nil
-    var snippet: String? = nil
-    var resultID: String? = nil
+    var detail: String? = nil, snippet: String? = nil, resultID: String? = nil
     var action: () -> Void
-
     var id: String { resultID ?? title }
 }
 
 #if !targetEnvironment(macCatalyst)
 private struct PaletteKeyboardBridge: NSViewRepresentable {
-    var onUp: () -> Void
-    var onDown: () -> Void
-    var onReturn: () -> Void
-    var onEscape: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onUp: onUp, onDown: onDown, onReturn: onReturn, onEscape: onEscape)
-    }
-
+    var onKey: (UInt16) -> Bool
+    func makeCoordinator() -> Coordinator { Coordinator(onKey: onKey) }
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        context.coordinator.installMonitor()
-        return view
+        context.coordinator.install()
+        return NSView()
     }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.onUp = onUp
-        context.coordinator.onDown = onDown
-        context.coordinator.onReturn = onReturn
-        context.coordinator.onEscape = onEscape
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.removeMonitor()
-    }
+    func updateNSView(_ view: NSView, context: Context) { context.coordinator.onKey = onKey }
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) { coordinator.remove() }
 
     final class Coordinator {
-        var onUp: () -> Void
-        var onDown: () -> Void
-        var onReturn: () -> Void
-        var onEscape: () -> Void
+        var onKey: (UInt16) -> Bool
         private var monitor: Any?
-
-        init(onUp: @escaping () -> Void, onDown: @escaping () -> Void, onReturn: @escaping () -> Void, onEscape: @escaping () -> Void) {
-            self.onUp = onUp
-            self.onDown = onDown
-            self.onReturn = onReturn
-            self.onEscape = onEscape
-        }
-
-        func installMonitor() {
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self else { return event }
-                switch event.keyCode {
-                case 126:
-                    self.onUp()
-                    return nil
-                case 125:
-                    self.onDown()
-                    return nil
-                case 36:
-                    self.onReturn()
-                    return nil
-                case 53:
-                    self.onEscape()
-                    return nil
-                default:
-                    return event
-                }
+        init(onKey: @escaping (UInt16) -> Bool) { self.onKey = onKey }
+        func install() {
+            if monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.onKey(e.keyCode) == true ? nil : e }
             }
         }
-
-        func removeMonitor() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
+        func remove() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
         }
-
-        deinit {
-            removeMonitor()
-        }
+        deinit { remove() }
     }
 }
-
 #endif

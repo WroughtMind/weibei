@@ -2,206 +2,104 @@ import Combine
 import Foundation
 
 enum NoteSaveStatus: Equatable {
-    case idle
-    case saving
-    case writtenToFile
-    case savedInWeiBei
-    case failed
-    case externallyModified
-
-    /// 后台保存保持安静，标题栏只显示已发生的失败或冲突。
-    var showsStatusLabel: Bool {
-        self == .failed || self == .externallyModified
-    }
+    case idle, saving, writtenToFile, savedInWeiBei, failed, externallyModified
+    var showsStatusLabel: Bool { self == .failed || self == .externallyModified }
 }
 
-enum NoteEditingSessionError: Error, Equatable {
-    case bridgeUnavailable
-    case documentChanged
-    case snapshotTimedOut
-}
+enum NoteEditingSessionError: Error, Equatable { case bridgeUnavailable, documentChanged, snapshotTimedOut }
 
 @MainActor
 final class NoteEditingSession: ObservableObject {
-    typealias SnapshotCompletion = (
-        Result<NoteEditorSnapshotReadyEvent, NoteEditingSessionError>
-    ) -> Void
-
+    typealias SnapshotCompletion = (Result<NoteEditorSnapshotReadyEvent, NoteEditingSessionError>) -> Void
     private struct PendingSnapshot {
         let requestID: String
-        var minimumRevision: UInt64
-        var persists: Bool
-        var completions: [SnapshotCompletion]
+        var minimumRevision: UInt64, persists: Bool, completions: [SnapshotCompletion]
     }
 
-    private var onSnapshotRequest: ((NoteEditorSnapshotRequest) -> Void)?
-    private var readCompactTypography: (() async -> Bool?)?
-    private var snapshotRequestHandlerToken: UUID?
+    private var onSnapshotRequest: ((NoteEditorSnapshotRequest) -> Void)?, readCompactTypography: (() async -> Bool?)?, snapshotRequestHandlerToken: UUID?
     private let onSnapshotAccepted: (NoteEditorSnapshotReadyEvent) -> Void
-    private var pendingSnapshot: PendingSnapshot?
-    private var idleSnapshotTask: Task<Void, Never>?
-    private var maximumAgeSnapshotTask: Task<Void, Never>?
-    private var snapshotTimeoutTask: Task<Void, Never>?
-    private let idleSnapshotDelay: Duration
-    private let maximumSnapshotAge: Duration
-    private let snapshotTimeout: Duration
-
-    private(set) var documentID: String
-    private(set) var documentGeneration: UInt64
-    private(set) var currentRevision: UInt64
-    private(set) var savedRevision: UInt64
-    private(set) var dirty = false
+    private var pendingSnapshot: PendingSnapshot?, idleSnapshotTask, maximumAgeSnapshotTask, snapshotTimeoutTask: Task<Void, Never>?
+    private let idleSnapshotDelay, maximumSnapshotAge, snapshotTimeout: Duration
+    private(set) var documentID: String, currentRevision, savedRevision: UInt64
+    private(set) var documentGeneration: UInt64 = 1, dirty = false
     @Published private(set) var saveStatus: NoteSaveStatus = .idle
 
     init(
-        documentID: String,
-        initialRevision: UInt64 = 0,
-        idleSnapshotDelay: Duration = .milliseconds(850),
-        maximumSnapshotAge: Duration = .seconds(5),
-        snapshotTimeout: Duration = .seconds(5),
-        onSnapshotRequest: ((NoteEditorSnapshotRequest) -> Void)? = nil,
-        onSnapshotAccepted: @escaping (NoteEditorSnapshotReadyEvent) -> Void = { _ in }
+        documentID: String, initialRevision: UInt64 = 0, idleSnapshotDelay: Duration = .milliseconds(850),
+        maximumSnapshotAge: Duration = .seconds(5), snapshotTimeout: Duration = .seconds(5),
+        onSnapshotRequest: ((NoteEditorSnapshotRequest) -> Void)? = nil, onSnapshotAccepted: @escaping (NoteEditorSnapshotReadyEvent) -> Void = { _ in }
     ) {
-        self.documentID = documentID
-        documentGeneration = 1
-        currentRevision = initialRevision
-        savedRevision = initialRevision
-        self.idleSnapshotDelay = idleSnapshotDelay
-        self.maximumSnapshotAge = maximumSnapshotAge
-        self.snapshotTimeout = snapshotTimeout
-        self.onSnapshotRequest = onSnapshotRequest
-        snapshotRequestHandlerToken = onSnapshotRequest == nil ? nil : UUID()
-        self.onSnapshotAccepted = onSnapshotAccepted
+        (self.documentID, self.currentRevision, self.savedRevision) = (documentID, initialRevision, initialRevision)
+        (self.idleSnapshotDelay, self.maximumSnapshotAge, self.snapshotTimeout) = (idleSnapshotDelay, maximumSnapshotAge, snapshotTimeout)
+        (self.onSnapshotRequest, self.snapshotRequestHandlerToken, self.onSnapshotAccepted) = (onSnapshotRequest, onSnapshotRequest == nil ? nil : UUID(), onSnapshotAccepted)
     }
 
     @discardableResult
-    func bindSnapshotRequestHandler(
-        compactTypography: (() async -> Bool?)? = nil,
-        _ handler: @escaping (NoteEditorSnapshotRequest) -> Void
-    ) -> UUID {
+    func bindSnapshotRequestHandler(compactTypography: (() async -> Bool?)? = nil, _ handler: @escaping (NoteEditorSnapshotRequest) -> Void) -> UUID {
         failPendingSnapshot(with: .bridgeUnavailable)
         let token = UUID()
-        snapshotRequestHandlerToken = token
-        onSnapshotRequest = handler
-        readCompactTypography = compactTypography
+        (snapshotRequestHandlerToken, onSnapshotRequest, readCompactTypography) = (token, handler, compactTypography)
         return token
     }
 
     func unbindSnapshotRequestHandler(_ token: UUID) {
         guard snapshotRequestHandlerToken == token else { return }
-        snapshotRequestHandlerToken = nil
-        onSnapshotRequest = nil
-        readCompactTypography = nil
+        (snapshotRequestHandlerToken, onSnapshotRequest, readCompactTypography) = (nil, nil, nil)
         failPendingSnapshot(with: .bridgeUnavailable)
         cancelScheduledSnapshots()
     }
 
     func compactTypographyForExport(documentID: String) async -> Bool? {
         guard self.documentID == documentID else { return nil }
-        let generation = documentGeneration
-        let binding = snapshotRequestHandlerToken
-        let compact = await readCompactTypography?()
+        let (generation, binding) = (documentGeneration, snapshotRequestHandlerToken), compact = await readCompactTypography?()
         return generation == documentGeneration && binding == snapshotRequestHandlerToken ? compact : nil
     }
 
     @discardableResult
-    func replaceDocument(
-        with documentID: String,
-        initialRevision: UInt64 = 0
-    ) -> UInt64 {
-        failPendingSnapshot(with: .documentChanged)
-        cancelScheduledSnapshots()
-
-        self.documentID = documentID
-        documentGeneration &+= 1
-        currentRevision = initialRevision
-        savedRevision = initialRevision
-        dirty = false
+    func replaceDocument(with documentID: String, initialRevision: UInt64 = 0) -> UInt64 {
+        let generation = advanceGeneration(failingWith: .documentChanged)
+        (self.documentID, currentRevision, savedRevision, dirty) = (documentID, initialRevision, initialRevision, false)
         adoptSaveStatus(.idle)
-        return documentGeneration
+        return generation
     }
 
     @discardableResult
-    func invalidateBridgeGeneration() -> UInt64 {
-        failPendingSnapshot(with: .bridgeUnavailable)
-        cancelScheduledSnapshots()
-        documentGeneration &+= 1
-        return documentGeneration
-    }
+    func invalidateBridgeGeneration() -> UInt64 { advanceGeneration(failingWith: .bridgeUnavailable) }
 
     @discardableResult
     func receive(_ event: NoteEditorDirtyChangedEvent) -> Bool {
-        guard matchesCurrentDocument(
-            protocolVersion: event.protocolVersion,
-            documentID: event.documentID,
-            documentGeneration: event.documentGeneration
-        ), event.revision >= currentRevision else {
-            return false
-        }
-
-        currentRevision = event.revision
-        dirty = event.dirty || currentRevision != savedRevision
+        guard matchesCurrentDocument(event.protocolVersion, event.documentID, event.documentGeneration), event.revision >= currentRevision else { return false }
+        (currentRevision, dirty) = (event.revision, event.dirty || event.revision != savedRevision)
         if dirty {
-            if saveStatus != .externallyModified {
-                adoptSaveStatus(.saving)
-            }
+            if saveStatus != .externallyModified { adoptSaveStatus(.saving) }
             scheduleSnapshot()
         }
         return true
     }
 
     @discardableResult
-    func requestSnapshot(
-        minimumRevision: UInt64? = nil,
-        persists: Bool = true,
-        completion: SnapshotCompletion? = nil
-    ) -> Bool {
+    func requestSnapshot(minimumRevision: UInt64? = nil, persists: Bool = true, completion: SnapshotCompletion? = nil) -> Bool {
         guard onSnapshotRequest != nil else {
             completion?(.failure(.bridgeUnavailable))
             return false
         }
-
         let requiredRevision = max(minimumRevision ?? currentRevision, currentRevision)
-        var pending = pendingSnapshot ?? PendingSnapshot(
-            requestID: UUID().uuidString,
-            minimumRevision: requiredRevision,
-            persists: persists,
-            completions: []
-        )
-        pending.minimumRevision = max(pending.minimumRevision, requiredRevision)
-        pending.persists = pending.persists || persists
-        if let completion {
-            pending.completions.append(completion)
-        }
+        var pending = pendingSnapshot ?? PendingSnapshot(requestID: UUID().uuidString, minimumRevision: requiredRevision, persists: persists, completions: [])
+        (pending.minimumRevision, pending.persists) = (max(pending.minimumRevision, requiredRevision), pending.persists || persists)
+        if let completion { pending.completions.append(completion) }
         pendingSnapshot = pending
-        if snapshotTimeoutTask == nil {
-            sendSnapshotRequest(pending)
-        }
+        if snapshotTimeoutTask == nil { sendSnapshotRequest(pending) }
         return true
     }
 
-    func snapshot(
-        minimumRevision: UInt64? = nil,
-        persists: Bool = true
-    ) async throws -> NoteEditorSnapshotReadyEvent {
-        try await withCheckedThrowingContinuation { continuation in
-            requestSnapshot(minimumRevision: minimumRevision, persists: persists) { result in
-                continuation.resume(with: result)
-            }
-        }
+    func snapshot(minimumRevision: UInt64? = nil, persists: Bool = true) async throws -> NoteEditorSnapshotReadyEvent {
+        try await withCheckedThrowingContinuation { c in requestSnapshot(minimumRevision: minimumRevision, persists: persists) { c.resume(with: $0) } }
     }
 
     @discardableResult
     func receive(_ event: NoteEditorSnapshotReadyEvent) -> Bool {
-        guard matchesCurrentDocument(
-            protocolVersion: event.protocolVersion,
-            documentID: event.documentID,
-            documentGeneration: event.documentGeneration
-        ), var pending = pendingSnapshot,
-           pending.requestID == event.requestID else {
-            return false
-        }
-
+        guard matchesCurrentDocument(event.protocolVersion, event.documentID, event.documentGeneration),
+              var pending = pendingSnapshot, pending.requestID == event.requestID else { return false }
         let requiredRevision = max(pending.minimumRevision, currentRevision)
         guard event.revision >= requiredRevision else {
             pending.minimumRevision = requiredRevision
@@ -209,14 +107,11 @@ final class NoteEditingSession: ObservableObject {
             sendSnapshotRequest(pending)
             return false
         }
-
-        pendingSnapshot = nil
         snapshotTimeoutTask?.cancel()
-        snapshotTimeoutTask = nil
+        (pendingSnapshot, snapshotTimeoutTask) = (nil, nil)
         if pending.persists {
             cancelScheduledSnapshots()
-            currentRevision = event.revision
-            dirty = dirty || currentRevision != savedRevision
+            (currentRevision, dirty) = (event.revision, dirty || event.revision != savedRevision)
             onSnapshotAccepted(event)
         }
         pending.completions.forEach { $0(.success(event)) }
@@ -232,90 +127,59 @@ final class NoteEditingSession: ObservableObject {
         return true
     }
 
-    func markSaveFailed(documentID: String) {
-        guard self.documentID == documentID else { return }
-        adoptSaveStatus(.failed)
-    }
+    func markSaveFailed(documentID: String) { if self.documentID == documentID { adoptSaveStatus(.failed) } }
+    func markExternallyModified(documentID: String) { if self.documentID == documentID { adoptSaveStatus(.externallyModified) } }
+    private func adoptSaveStatus(_ status: NoteSaveStatus) { if saveStatus != status { saveStatus = status } }
 
-    func markExternallyModified(documentID: String) {
-        guard self.documentID == documentID else { return }
-        adoptSaveStatus(.externallyModified)
-    }
-
-    private func adoptSaveStatus(_ status: NoteSaveStatus) {
-        guard saveStatus != status else { return }
-        saveStatus = status
+    private func advanceGeneration(failingWith error: NoteEditingSessionError) -> UInt64 {
+        failPendingSnapshot(with: error)
+        cancelScheduledSnapshots()
+        documentGeneration &+= 1
+        return documentGeneration
     }
 
     private func sendSnapshotRequest(_ pending: PendingSnapshot) {
-        let requestID = pending.requestID
+        let requestID = pending.requestID, timeout = snapshotTimeout
         if snapshotTimeoutTask == nil {
-            let timeout = snapshotTimeout
             snapshotTimeoutTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: timeout)
-                guard let self, !Task.isCancelled, var pending = pendingSnapshot,
-                      pending.requestID == requestID else { return }
-                snapshotTimeoutTask = nil
+                guard let self, !Task.isCancelled, var pending = pendingSnapshot, pending.requestID == requestID else { return }
                 let completions = pending.completions
                 pending.completions.removeAll()
-                // Keep a late reply eligible for saving after its callers stop waiting.
-                pendingSnapshot = pending.persists ? pending : nil
+                (snapshotTimeoutTask, pendingSnapshot) = (nil, pending.persists ? pending : nil)
                 completions.forEach { $0(.failure(.snapshotTimedOut)) }
             }
         }
-        onSnapshotRequest?(
-            NoteEditorSnapshotRequest(
-                requestID: requestID,
-                documentID: documentID,
-                documentGeneration: documentGeneration,
-                minimumRevision: pending.minimumRevision,
-                type: .requestSnapshot,
-                payload: NoteEditorEmptyPayload()
-            )
-        )
+        onSnapshotRequest?(NoteEditorSnapshotRequest(requestID: requestID, documentID: documentID, documentGeneration: documentGeneration, minimumRevision: pending.minimumRevision, type: .requestSnapshot, payload: NoteEditorEmptyPayload()))
     }
 
     private func failPendingSnapshot(with error: NoteEditingSessionError) {
         let completions = pendingSnapshot?.completions ?? []
-        pendingSnapshot = nil
         snapshotTimeoutTask?.cancel()
-        snapshotTimeoutTask = nil
+        (pendingSnapshot, snapshotTimeoutTask) = (nil, nil)
         completions.forEach { $0(.failure(error)) }
     }
 
     private func scheduleSnapshot() {
         idleSnapshotTask?.cancel()
-        idleSnapshotTask = Task { @MainActor [weak self] in
+        idleSnapshotTask = makeDelayedSnapshotTask(delay: idleSnapshotDelay) { $0.idleSnapshotTask = nil }
+        if maximumAgeSnapshotTask == nil { maximumAgeSnapshotTask = makeDelayedSnapshotTask(delay: maximumSnapshotAge) { $0.maximumAgeSnapshotTask = nil } }
+    }
+
+    private func makeDelayedSnapshotTask(delay: Duration, clear: @escaping @MainActor (NoteEditingSession) -> Void) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: idleSnapshotDelay)
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            idleSnapshotTask = nil
-            _ = requestSnapshot()
-        }
-        guard maximumAgeSnapshotTask == nil else { return }
-        maximumAgeSnapshotTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(for: maximumSnapshotAge)
-            guard !Task.isCancelled else { return }
-            maximumAgeSnapshotTask = nil
+            clear(self)
             _ = requestSnapshot()
         }
     }
 
     private func cancelScheduledSnapshots() {
-        idleSnapshotTask?.cancel()
-        maximumAgeSnapshotTask?.cancel()
-        idleSnapshotTask = nil
-        maximumAgeSnapshotTask = nil
+        [idleSnapshotTask, maximumAgeSnapshotTask].forEach { $0?.cancel() }
+        (idleSnapshotTask, maximumAgeSnapshotTask) = (nil, nil)
     }
 
-    private func matchesCurrentDocument(
-        protocolVersion: Int,
-        documentID: String,
-        documentGeneration: UInt64
-    ) -> Bool {
-        protocolVersion == NoteEditorBridgeProtocol.version
-            && documentID == self.documentID
-            && documentGeneration == self.documentGeneration
-    }
+    private func matchesCurrentDocument(_ protocolVersion: Int, _ documentID: String, _ documentGeneration: UInt64) -> Bool { protocolVersion == NoteEditorBridgeProtocol.version && documentID == self.documentID && documentGeneration == self.documentGeneration }
 }
