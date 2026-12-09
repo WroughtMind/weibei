@@ -20,24 +20,42 @@ private extension UITextView {
 }
 
 final class ReaderPDFView: PDFView {
+    var ocrTextHit: ((CGPoint) -> UIView?)?, onOCRInteraction: (() -> Void)?
     var reportCurrentSelection: (() -> Void)?, onUserScroll: (() -> Void)?, handleTapInDocument: (() -> Void)?
     var handleAskUnderlineHover: ((CGPoint) -> Void)?, handleAskUnderlineClick: ((CGPoint) -> Bool)?, onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
     private var adaptsDocumentColors = true, documentAppearanceMode: WeiBeiAppearanceMode = .paper
+    private lazy var pointerPan = UIPanGestureRecognizer(target: self, action: #selector(pointer(_:)))
+    private lazy var documentTap = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        for g in [UIPanGestureRecognizer(target: self, action: #selector(pointer(_:))), UITapGestureRecognizer(target: self, action: #selector(tap(_:))), UIHoverGestureRecognizer(target: self, action: #selector(hover(_:)))] {
+        for g in [pointerPan, documentTap] as [UIGestureRecognizer] {
             (g.cancelsTouchesInView, g.delegate) = (false, self)
             addGestureRecognizer(g)
         }
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override var canBecomeFirstResponder: Bool { true }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if !isHidden, isUserInteractionEnabled, bounds.contains(point), let hit = ocrTextHit?(point) { return hit }
+        return super.hitTest(point, with: event)
+    }
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if (gestureRecognizer === pointerPan || gestureRecognizer === documentTap),
+           ocrTextHit?(gestureRecognizer.location(in: self)) != nil {
+            onOCRInteraction?()
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
     override func layoutSubviews() {
         super.layoutSubviews()
         configurePaneTopScrollEdges(in: self)
     }
     override func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     @objc private func pointer(_ g: UIGestureRecognizer) {
+        if g.state == .ended, currentSelection?.string?.isEmpty == false { becomeFirstResponder() }
         if (g.state == .began || g.state == .changed), let pan = g as? UIPanGestureRecognizer, pan.translation(in: self) != .zero { onUserScroll?() }
         onPointerEvent?(g.location(in: self), g.state)
         reportCurrentSelection?()
@@ -76,42 +94,75 @@ final class ReaderPDFView: PDFView {
     }
 }
 
-final class PDFOCRPageOverlayView: UIView, UITextViewDelegate {
-    private var lines: [(box: CGRect, view: UITextView)] = []
-    private let highlightedLineIndexes: Set<Int>, onSelectionChange: (String, SelectionPopoverAnchor?, CGRect?) -> Void
+final class PDFOCRPageOverlayView: UIView {
+    private var lines: [OCRLine] = []
+    private var highlightedLineIndexes: Set<Int>
+    var onInteraction: (() -> Void)?
 
     init(page: PDFOCRPage, highlightedLineIndexes: Set<Int>, appearanceMode: WeiBeiAppearanceMode,
+         onInteraction: (() -> Void)? = nil,
          onSelectionChange: @escaping (String, SelectionPopoverAnchor?, CGRect?) -> Void) {
-        (self.highlightedLineIndexes, self.onSelectionChange) = (highlightedLineIndexes, onSelectionChange)
+        (self.highlightedLineIndexes, self.onInteraction) = (highlightedLineIndexes, onInteraction)
         super.init(frame: .zero)
         backgroundColor = .clear
         lines = page.lines.map { line in
-            let v = UITextView()
-            (v.text, v.isEditable, v.isSelectable, v.isScrollEnabled, v.textColor, v.textContainerInset, v.textContainer.lineFragmentPadding, v.delegate) =
-                (line.text, false, true, false, .clear, .zero, 0, self)
+            let v = OCRLine(text: line.text, box: line.boundingBox, onInteraction: { [weak self] in self?.onInteraction?() }, onSelection: onSelectionChange)
             addSubview(v)
-            return (line.boundingBox, v)
+            return v
         }
         applySelectionTint(WeiBeiNativePalette.selectionFill(for: appearanceMode))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     func applySelectionTint(_ tint: UIColor) {
-        for (i, item) in lines.enumerated() { (item.view.backgroundColor, item.view.tintColor) = (highlightedLineIndexes.contains(i) ? tint.withAlphaComponent(0.28) : .clear, tint) }
+        for (i, line) in lines.enumerated() { (line.backgroundColor, line.tintColor) = (highlightedLineIndexes.contains(i) ? tint.withAlphaComponent(0.28) : .clear, tint) }
     }
+    func setHighlights(_ indexes: Set<Int>, tint: UIColor) {
+        highlightedLineIndexes = indexes
+        applySelectionTint(tint)
+    }
+    func textHit(at point: CGPoint) -> UIView? { lines.first { $0.frame.contains(point) } }
+    var hasActiveSelection: Bool { lines.contains { $0.isFirstResponder && !($0.selectedTextRange?.isEmpty ?? true) } }
     override func layoutSubviews() {
         super.layoutSubviews()
         let (w, h) = (bounds.width, bounds.height)
-        for (b, v) in lines {
-            v.frame = CGRect(x: b.minX * w, y: (1 - b.maxY) * h, width: max(24, b.width * w), height: max(12, b.height * h)).insetBy(dx: -1.5, dy: -1)
-            v.font = .systemFont(ofSize: max(8, min(22, v.bounds.height * 0.72)))
+        for line in lines {
+            let rect = CGRect(x: line.box.minX * w, y: (1 - line.box.maxY) * h, width: line.box.width * w, height: line.box.height * h)
+            line.bounds = CGRect(origin: .zero, size: line.textSize)
+            line.center = CGPoint(x: rect.midX, y: rect.midY)
+            line.transform = CGAffineTransform(scaleX: rect.width / line.textSize.width, y: rect.height / line.textSize.height)
         }
     }
-    func textViewDidChangeSelection(_ textView: UITextView) {
-        guard let (sel, rect) = textView.selectedContent else { return onSelectionChange("", nil, nil) }
-        guard !rect.isNull, bounds.width > 0, bounds.height > 0 else { return }
-        let loc = textView.convert(rect, to: self), (ow, oh) = (bounds.width, bounds.height)
-        onSelectionChange(sel, SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: rect.midX, y: rect.maxY), in: textView),
-                          CGRect(x: loc.minX / ow, y: 1 - loc.maxY / oh, width: loc.width / ow, height: loc.height / oh))
+
+    private final class OCRLine: UITextView, UITextViewDelegate {
+        let box: CGRect, textSize: CGSize
+        let onInteraction: () -> Void, onSelection: (String, SelectionPopoverAnchor?, CGRect?) -> Void
+
+        init(text: String, box: CGRect, onInteraction: @escaping () -> Void,
+             onSelection: @escaping (String, SelectionPopoverAnchor?, CGRect?) -> Void) {
+            (self.box, self.onInteraction, self.onSelection) = (box, onInteraction, onSelection)
+            let font = UIFont.systemFont(ofSize: UIFont.systemFontSize)
+            let measured = (text as NSString).size(withAttributes: [.font: font])
+            textSize = CGSize(width: ceil(measured.width) + 1, height: ceil(max(font.lineHeight, measured.height)))
+            super.init(frame: .zero, textContainer: nil)
+            (self.text, self.font, isEditable, isSelectable, isScrollEnabled) = (text, font, false, true, false)
+            (textContainer.maximumNumberOfLines, textContainer.lineBreakMode, contentInsetAdjustmentBehavior) = (1, .byClipping, .never)
+            (textColor, textContainerInset, textContainer.lineFragmentPadding, delegate) = (.clear, .zero, 0, self)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            if isFirstResponder { onInteraction() }
+            guard let (sel, rawRect) = selectedContent, let overlay = superview else {
+                onSelection("", nil, nil)
+                return
+            }
+            onInteraction()
+            let rect = rawRect.isNull || rawRect.isEmpty ? bounds : rawRect
+            guard !rect.isNull, overlay.bounds.width > 0, overlay.bounds.height > 0 else { return }
+            let loc = convert(rect, to: overlay), (ow, oh) = (overlay.bounds.width, overlay.bounds.height)
+            onSelection(sel, SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: rect.midX, y: rect.maxY), in: self),
+                        CGRect(x: loc.minX / ow, y: 1 - loc.maxY / oh, width: loc.width / ow, height: loc.height / oh))
+        }
     }
 }
 

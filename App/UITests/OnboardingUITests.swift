@@ -155,6 +155,8 @@ final class OnboardingUITests: XCTestCase {
                 let start = element.coordinate(withNormalizedOffset: CGVector(dx: positions[0], dy: 0.5))
                 let end = element.coordinate(withNormalizedOffset: CGVector(dx: positions[1], dy: 0.5))
                 start.press(forDuration: 0.1, thenDragTo: end)
+            case "copy-selection":
+                app.typeKey("c", modifierFlags: .command)
             case "click-control-center":
                 let window = app.windows.matching(identifier: "SceneWindow").firstMatch
                 guard window.exists, element.exists, element.isEnabled, !element.frame.isEmpty else {

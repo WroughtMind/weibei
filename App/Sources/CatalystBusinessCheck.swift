@@ -672,6 +672,7 @@ enum CatalystBusinessCheck {
             try await until("editor command acknowledged") { store.noteEditorCommand == nil && store.noteText.contains(noteMarker) }
             try check("original_editor_snapshot_and_note_write_gate", try await flushNote(persistedNote, marker: noteMarker, requireSnapshot: true))
             let pdfURL = try await verifyNotePDFExport(store: store, note: note, inputs: inputs, check: check)
+            try await checkStep("pdf_image_and_native_drag_copy_keep_visible_page") { try await verifyPDFImageSelection(in: noteEditor.window!, directory: inputs) }
 
             let attachmentDir = store.currentAttachmentDirectory!
             try mkdir(attachmentDir)
@@ -1156,6 +1157,79 @@ enum CatalystBusinessCheck {
     }
 
     // MARK: - Picker, Selection Chat, Floating Answer, Citation, Divider, History & Onboarding Checks
+
+    private static func verifyPDFImageSelection(in window: UIWindow, directory: URL) async throws {
+        let url = directory.appendingPathComponent("mixed-selection.pdf")
+        let font: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 24), .foregroundColor: UIColor.black]
+        let chineseTitle = "城市的记忆"
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 250, height: 100)).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 250, height: 100))
+            ("RASTER RATE" as NSString).draw(at: .zero, withAttributes: font)
+            (chineseTitle as NSString).draw(at: CGPoint(x: 0, y: 55), withAttributes: font)
+        }
+        let paper = CGRect(x: 0, y: 0, width: 550, height: 680)
+        try UIGraphicsPDFRenderer(bounds: paper).writePDF(to: url) { ctx in
+            for idx in 0..<3 {
+                ctx.beginPage()
+                ("NATIVE BODY" as NSString).draw(at: CGPoint(x: 50, y: 110), withAttributes: font)
+                if idx == 1 { image.draw(at: CGPoint(x: 50, y: 195)) }
+            }
+        }
+        var selected = "", selectedPage = -1
+        let reader = PDFReaderRepresentable(
+            url: url, browseMode: .scroll, onRestorationFinished: { _, _, _ in }, search: ReaderSearchBridge(),
+            appearanceMode: .paper, adaptsDocumentColors: true, pageIndex: .constant(0), pageCount: .constant(3),
+            railTargetPageIndex: .constant(nil)
+        ) { text, _, index, _ in (selected, selectedPage) = (text, index) }
+        let parent = try unwrap(window.rootViewController, "missing PDF test window")
+        let host = UIHostingController(rootView: reader)
+        parent.addChild(host)
+        host.view.frame = parent.view.bounds.insetBy(dx: 30, dy: 45)
+        parent.view.addSubview(host.view)
+        host.didMove(toParent: parent)
+        defer {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+        func pdfView() -> ReaderPDFView? { first(ReaderPDFView.self, in: host.view) }
+        try await until("mixed PDF loaded") { pdfView()?.document?.pageCount == 3 }
+        let view = try unwrap(pdfView(), "missing middle PDF page"), page = try unwrap(view.document?.page(at: 1), "missing middle PDF page")
+        view.go(to: page)
+        func imageLine(at printedY: CGFloat) -> UITextView? {
+            view.hitTest(view.convert(CGPoint(x: 115, y: paper.height - printedY), from: page), with: nil) as? UITextView
+        }
+        try await until("raster text under its printed position", seconds: 180) { imageLine(at: 210)?.text == "RASTER RATE" }
+        let title = try unwrap(imageLine(at: 265).flatMap { $0.text == chineseTitle ? $0 : nil }, "incomplete Chinese image title")
+        let line = try unwrap(imageLine(at: 210), "missing PDF text")
+        let native = try unwrap(page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine().first { $0.string?.contains("NATIVE BODY") == true }, "missing PDF text")
+
+        func dragAndCopy(_ r: CGRect, containing expected: String) async throws {
+            let coords = [r.minX + 1, r.midY, r.width - 2, 0].map { String(Double($0)) }.joined(separator: ",")
+            _ = try await ui("drag-window-point", "SceneWindow", value: coords)
+            do {
+                try await until("PDF drag selected \(expected)") { selected.contains(expected) && selectedPage == 1 }
+            } catch {
+                _ = try? await ui("screenshot", "PDF selection after drag")
+                let fields = [line, title].map { "\($0.text ?? "") \($0.selectedRange), focus \($0.isFirstResponder), offset \($0.contentOffset)" }
+                throw Failure("PDF drag expected \(expected), reported \(selected.debugDescription) on page \(selectedPage); \(fields); pdf=\(view.currentSelection?.string.debugDescription ?? "nil"); window drag \(coords)")
+            }
+            let draggedText = selected
+            _ = try await ui("copy-selection", "SceneWindow")
+            guard let visible = view.currentPage, view.document?.index(for: visible) == 1 else { throw Failure("PDF drag on \(expected) left the middle page") }
+            let copied = UIPasteboard.general.string
+            guard copied == draggedText else {
+                let responder = descendants(window).first(where: \.isFirstResponder)
+                throw Failure("PDF copy expected \(draggedText.debugDescription), got \(String(describing: copied)); responder \(String(describing: responder.map { type(of: $0) }))")
+            }
+        }
+        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
+        try await dragAndCopy(view.convert(view.convert(native.bounds(for: page), from: page), to: window), containing: "ATIVE BOD")
+        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
+        try await dragAndCopy(rect(title, in: window), containing: chineseTitle)
+        _ = try await ui("screenshot", "Selected Chinese image title")
+    }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {
         let materialID = store.selectedMaterialItem?.id, noteID = store.activeNoteItemID

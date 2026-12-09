@@ -21,9 +21,13 @@ struct ReaderPDFTranslationPage: Equatable {
 
     init(page: PDFPage, index: Int, ocr: PDFOCRPage?) {
         self.index = index
-        let bounds = page.bounds(for: .mediaBox)
-        let lines: [(text: String, rect: CGRect)] = ocr.map { $0.lines.map { ($0.text, $0.boundingBox.denormalized(in: bounds)) } }
-            ?? (page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine() ?? []).compactMap { line in line.string.map { ($0, line.bounds(for: page)) } }
+        var lines: [(text: String, rect: CGRect)] = (page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine() ?? []).compactMap { line in
+            line.string.map { ($0, line.bounds(for: page)) }
+        }
+        if let ocr {
+            let geometry = PDFOCRPageGeometry(page: page)
+            lines += ocr.lines.map { ($0.text, geometry.pageRect(for: $0.boundingBox)) }
+        }
         var result: [Paragraph] = [], previous: CGRect?
         for line in lines {
             let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)

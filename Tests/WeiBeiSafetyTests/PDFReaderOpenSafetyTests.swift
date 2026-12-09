@@ -75,4 +75,31 @@ final class PDFReaderOpenSafetyTests: XCTestCase {
         let blank = PDFPage()
         XCTAssertFalse(PDFReaderOpenSafety.pageHasNativeText(blank))
     }
+
+    func testScannedTitleRetainsIdeographMergedIntoNeighbour() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "scanned-autumn-title", withExtension: "pdf"))
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        let page = try XCTUnwrap(document.page(at: 0))
+        XCTAssertEqual(page.numberOfCharacters, 0)
+        guard case let .text(recognized) = PDFOCRTextExtractor.supplementalText(from: page, pageIndex: 0) else {
+            return XCTFail("Expected selectable text on the scanned page")
+        }
+        XCTAssertEqual(recognized.lines.first?.text, "秋天的颜色")
+    }
+
+    func testImageSelectionUsesTheDisplayedCropAndRotation() {
+        let page = PDFPage()
+        page.setBounds(CGRect(x: 0, y: 0, width: 400, height: 600), for: .mediaBox)
+        let crop = CGRect(x: 40, y: 80, width: 300, height: 420)
+        page.setBounds(crop, for: .cropBox)
+        let leftHalf = CGRect(x: 0, y: 0, width: 0.5, height: 1)
+        XCTAssertEqual(PDFOCRPageGeometry(page: page).pageRect(for: leftHalf),
+                       CGRect(x: 40, y: 80, width: 150, height: 420))
+        page.rotation = 90
+        let rotated = PDFOCRPageGeometry(page: page).pageRect(for: leftHalf)
+        XCTAssertEqual(rotated.minX, crop.minX, accuracy: 0.001)
+        XCTAssertEqual(rotated.minY, crop.minY, accuracy: 0.001)
+        XCTAssertEqual(rotated.width, crop.width, accuracy: 0.001)
+        XCTAssertEqual(rotated.height, crop.height / 2, accuracy: 0.001)
+    }
 }
