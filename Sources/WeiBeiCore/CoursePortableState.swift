@@ -3,49 +3,26 @@ import Foundation
 public enum CoursePortableItemStorage: Codable, Equatable, Sendable {
     case courseOwned
     case sharedReference(sharedRelativePath: String, expectedContentDigest: String?)
-
-    private enum Kind: String, Codable {
-        case courseOwned
-        case sharedReference
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case kind
-        case sharedRelativePath
-        case expectedContentDigest
-    }
+    private enum Kind: String, Codable { case courseOwned, sharedReference }
+    private enum CodingKeys: String, CodingKey { case kind, sharedRelativePath, expectedContentDigest }
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        switch try container.decode(Kind.self, forKey: .kind) {
-        case .courseOwned:
-            self = .courseOwned
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(Kind.self, forKey: .kind) {
+        case .courseOwned: self = .courseOwned
         case .sharedReference:
-            self = .sharedReference(
-                sharedRelativePath: try container.decode(
-                    String.self,
-                    forKey: .sharedRelativePath
-                ),
-                expectedContentDigest: try container.decodeIfPresent(
-                    String.self,
-                    forKey: .expectedContentDigest
-                )
-            )
+            self = .sharedReference(sharedRelativePath: try c.decode(String.self, forKey: .sharedRelativePath),
+                                    expectedContentDigest: try c.decodeIfPresent(String.self, forKey: .expectedContentDigest))
         }
     }
-
     public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
+        var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .courseOwned:
-            try container.encode(Kind.courseOwned, forKey: .kind)
-        case let .sharedReference(sharedRelativePath, expectedContentDigest):
-            try container.encode(Kind.sharedReference, forKey: .kind)
-            try container.encode(sharedRelativePath, forKey: .sharedRelativePath)
-            try container.encodeIfPresent(
-                expectedContentDigest,
-                forKey: .expectedContentDigest
-            )
+        case .courseOwned: try c.encode(Kind.courseOwned, forKey: .kind)
+        case let .sharedReference(path, digest):
+            try c.encode(Kind.sharedReference, forKey: .kind)
+            try c.encode(path, forKey: .sharedRelativePath)
+            try c.encodeIfPresent(digest, forKey: .expectedContentDigest)
         }
     }
 }
@@ -53,111 +30,54 @@ public enum CoursePortableItemStorage: Codable, Equatable, Sendable {
 public struct CoursePortableMetadata: Codable, Equatable, Sendable {
     public var title: String
     public var colorIndex: Int
-    public var createdAt: Date
-    public var updatedAt: Date
-
-    public init(
-        title: String,
-        colorIndex: Int,
-        createdAt: Date,
-        updatedAt: Date
-    ) {
-        self.title = title
-        self.colorIndex = colorIndex
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
+    public var createdAt, updatedAt: Date
+    public init(title: String, colorIndex: Int, createdAt: Date, updatedAt: Date) {
+        (self.title, self.colorIndex, self.createdAt, self.updatedAt) = (title, colorIndex, createdAt, updatedAt)
     }
 }
 
 public struct CoursePortableItem: Codable, Equatable, Sendable {
-    public var itemID: String
-    public var title: String
+    public var itemID, title, courseRelativePath: String
     public var kind: StudyItemKind
     public var isNotebookNote: Bool
     public var appearsInMaterials: Bool?
-    public var courseRelativePath: String
     public var storage: CoursePortableItemStorage
     public var contentRevision: UInt64
     public var contentDigest: String?
     public var fileByteCount: UInt64?
     public var fileModificationTimeNanoseconds: Int64?
     public var membershipCreatedAt: Date
-
     public init(
-        itemID: String,
-        title: String,
-        kind: StudyItemKind,
-        isNotebookNote: Bool,
-        appearsInMaterials: Bool? = nil,
-        courseRelativePath: String,
-        storage: CoursePortableItemStorage,
-        contentRevision: UInt64,
-        contentDigest: String?,
-        fileByteCount: UInt64? = nil,
-        fileModificationTimeNanoseconds: Int64? = nil,
-        membershipCreatedAt: Date
+        itemID: String, title: String, kind: StudyItemKind, isNotebookNote: Bool,
+        appearsInMaterials: Bool? = nil, courseRelativePath: String, storage: CoursePortableItemStorage,
+        contentRevision: UInt64, contentDigest: String?, fileByteCount: UInt64? = nil,
+        fileModificationTimeNanoseconds: Int64? = nil, membershipCreatedAt: Date
     ) {
-        self.itemID = itemID
-        self.title = title
-        self.kind = kind
-        self.isNotebookNote = isNotebookNote
-        self.appearsInMaterials = appearsInMaterials
-        self.courseRelativePath = courseRelativePath
-        self.storage = storage
-        self.contentRevision = contentRevision
-        self.contentDigest = contentDigest
-        self.fileByteCount = fileByteCount
-        self.fileModificationTimeNanoseconds =
-            fileModificationTimeNanoseconds
-        self.membershipCreatedAt = membershipCreatedAt
+        (self.itemID, self.title, self.kind, self.isNotebookNote, self.appearsInMaterials) = (itemID, title, kind, isNotebookNote, appearsInMaterials)
+        (self.courseRelativePath, self.storage, self.contentRevision, self.contentDigest) = (courseRelativePath, storage, contentRevision, contentDigest)
+        (self.fileByteCount, self.fileModificationTimeNanoseconds, self.membershipCreatedAt) = (fileByteCount, fileModificationTimeNanoseconds, membershipCreatedAt)
     }
-
-    public var isCourseMaterial: Bool {
-        appearsInMaterials ?? !isNotebookNote
-    }
+    public var isCourseMaterial: Bool { appearsInMaterials ?? !isNotebookNote }
 }
 
 public struct CoursePortableNoteDraft: Codable, Equatable, Sendable {
-    public var itemID: String
-    public var markdown: String
+    public var itemID, markdown: String
     public var baselineContentDigest: String?
-
-    public init(
-        itemID: String,
-        markdown: String,
-        baselineContentDigest: String?
-    ) {
-        self.itemID = itemID
-        self.markdown = markdown
-        self.baselineContentDigest = baselineContentDigest
+    public init(itemID: String, markdown: String, baselineContentDigest: String?) {
+        (self.itemID, self.markdown, self.baselineContentDigest) = (itemID, markdown, baselineContentDigest)
     }
 }
 
-public enum CourseKnowledgeProfileEntryKind: String, Codable, Equatable, Sendable {
-    case concept
-}
+public enum CourseKnowledgeProfileEntryKind: String, Codable, Equatable, Sendable { case concept }
 
 public struct CourseKnowledgeProfileEntry: Codable, Equatable, Sendable {
     public var id: UUID
     public var kind: CourseKnowledgeProfileEntryKind
     public var text: String
-    public var createdAt: Date
-    public var updatedAt: Date
-
-    public init(
-        id: UUID = UUID(),
-        kind: CourseKnowledgeProfileEntryKind,
-        text: String,
-        createdAt: Date = Date(),
-        updatedAt: Date = Date()
-    ) {
-        self.id = id
-        self.kind = kind
-        self.text = text
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
+    public var createdAt, updatedAt: Date
+    public init(id: UUID = UUID(), kind: CourseKnowledgeProfileEntryKind, text: String, createdAt: Date = Date(), updatedAt: Date = Date()) {
+        (self.id, self.kind, self.text, self.createdAt, self.updatedAt) = (id, kind, text, createdAt, updatedAt)
     }
-
 }
 
 public struct CourseKnowledgeProfile: Codable, Equatable, Sendable {
@@ -165,104 +85,51 @@ public struct CourseKnowledgeProfile: Codable, Equatable, Sendable {
     public var revision: UInt64
     public var entries: [CourseKnowledgeProfileEntry]
     public var updatedAt: Date?
-
-    public init(
-        courseID: UUID,
-        revision: UInt64 = 0,
-        entries: [CourseKnowledgeProfileEntry] = [],
-        updatedAt: Date? = nil
-    ) {
-        self.courseID = courseID
-        self.revision = revision
-        self.entries = entries
-        self.updatedAt = updatedAt
+    public init(courseID: UUID, revision: UInt64 = 0, entries: [CourseKnowledgeProfileEntry] = [], updatedAt: Date? = nil) {
+        (self.courseID, self.revision, self.entries, self.updatedAt) = (courseID, revision, entries, updatedAt)
     }
-
-    private enum CodingKeys: String, CodingKey {
-        case courseID
-        case revision
-        case entries
-        case updatedAt
-    }
-
+    private enum CodingKeys: String, CodingKey { case courseID, revision, entries, updatedAt }
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        courseID = try container.decode(UUID.self, forKey: .courseID)
-        revision = try container.decode(UInt64.self, forKey: .revision)
-        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
-        // 档案只保留用户自述掌握状态。旧数据里的材料认识条目（overview/section/relation）
-        // 解不出新的 kind，整份档案按约定兜底回空档案，不做迁移。
-        entries = (try? container.decodeIfPresent(
-            [CourseKnowledgeProfileEntry].self,
-            forKey: .entries
-        )) ?? []
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        (courseID, revision, updatedAt) = (try c.decode(UUID.self, forKey: .courseID), try c.decode(UInt64.self, forKey: .revision), try c.decodeIfPresent(Date.self, forKey: .updatedAt))
+        entries = (try? c.decodeIfPresent([CourseKnowledgeProfileEntry].self, forKey: .entries)) ?? []
     }
 }
 
 public enum CoursePortableStateError: LocalizedError, Equatable {
-    case unsupportedSchema
-    case courseIdentityMismatch
-    case invalidMetadata
-    case missingCourseItem
-    case invalidItemStorage
-    case duplicateItemID
-    case duplicateItemPath
-    case unsafeRelativePath
-    case invalidChatScope
-    case duplicateChatID
-    case crossCourseReference
-    case invalidLearningMemoryScope
-    case invalidCourseKnowledgeProfile
-    case invalidRelation
-    case invalidStudyLocation
-    case invalidResumePoint
-    case invalidNoteDraft
-    case writeVerificationFailed
+    case unsupportedSchema, courseIdentityMismatch, invalidMetadata, missingCourseItem
+    case invalidItemStorage, duplicateItemID, duplicateItemPath, unsafeRelativePath
+    case invalidChatScope, duplicateChatID, crossCourseReference, invalidLearningMemoryScope
+    case invalidCourseKnowledgeProfile, invalidRelation, invalidStudyLocation
+    case invalidResumePoint, invalidNoteDraft, writeVerificationFailed
 
     public var errorDescription: String? {
         switch self {
-        case .unsupportedSchema:
-            return "课程状态版本不受支持。"
-        case .courseIdentityMismatch:
-            return "课程状态与课程身份不一致。"
-        case .invalidMetadata:
-            return "课程状态中的课程信息无效。"
-        case .missingCourseItem:
-            return "课程成员缺少可携带的资料记录。"
-        case .invalidItemStorage:
-            return "课程资料的存储归属与课程不一致。"
-        case .duplicateItemID:
-            return "课程状态包含重复的资料 ID。"
-        case .duplicateItemPath:
-            return "课程状态包含重复的资料路径。"
-        case .unsafeRelativePath:
-            return "课程状态包含不安全的相对路径。"
-        case .invalidChatScope:
-            return "课程状态包含不属于本课程的对话。"
-        case .duplicateChatID:
-            return "课程状态包含重复的对话 ID。"
-        case .crossCourseReference:
-            return "课程状态包含跨课程引用。"
-        case .invalidLearningMemoryScope:
-            return "课程学习记忆的作用域不正确。"
-        case .invalidCourseKnowledgeProfile:
-            return "课程档案包含无效或越界的内容。"
-        case .invalidRelation:
-            return "课程状态包含无效的文稿与笔记关系。"
-        case .invalidStudyLocation:
-            return "课程状态包含无效的阅读位置。"
-        case .invalidResumePoint:
-            return "课程状态包含无效的继续学习位置。"
-        case .invalidNoteDraft:
-            return "课程状态包含无效的笔记草稿。"
-        case .writeVerificationFailed:
-            return "课程状态写入后无法通过完整性校验，已停止提交。"
+        case .unsupportedSchema: "课程状态版本不受支持。"
+        case .courseIdentityMismatch: "课程状态与课程身份不一致。"
+        case .invalidMetadata: "课程状态中的课程信息无效。"
+        case .missingCourseItem: "课程成员缺少可携带的资料记录。"
+        case .invalidItemStorage: "课程资料的存储归属与课程不一致。"
+        case .duplicateItemID: "课程状态包含重复的资料 ID。"
+        case .duplicateItemPath: "课程状态包含重复的资料路径。"
+        case .unsafeRelativePath: "课程状态包含不安全的相对路径。"
+        case .invalidChatScope: "课程状态包含不属于本课程的对话。"
+        case .duplicateChatID: "课程状态包含重复的对话 ID。"
+        case .crossCourseReference: "课程状态包含跨课程引用。"
+        case .invalidLearningMemoryScope: "课程学习记忆的作用域不正确。"
+        case .invalidCourseKnowledgeProfile: "课程档案包含无效或越界的内容。"
+        case .invalidRelation: "课程状态包含无效的文稿与笔记关系。"
+        case .invalidStudyLocation: "课程状态包含无效的阅读位置。"
+        case .invalidResumePoint: "课程状态包含无效的继续学习位置。"
+        case .invalidNoteDraft: "课程状态包含无效的笔记草稿。"
+        case .writeVerificationFailed: "课程状态写入后无法通过完整性校验，已停止提交。"
         }
     }
 }
 
 public struct CoursePortableState: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 2
+    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic", "tif", "tiff", "bmp"]
 
     public var courseID: UUID
     public var schemaVersion: Int
@@ -279,389 +146,143 @@ public struct CoursePortableState: Codable, Equatable, Sendable {
     public var pendingNoteDrafts: [CoursePortableNoteDraft]
 
     public init(
-        courseID: UUID,
-        schemaVersion: Int = currentSchemaVersion,
-        revision: UInt64,
-        savedAt: Date,
-        metadata: CoursePortableMetadata,
-        items: [CoursePortableItem],
-        studySessions: [StudySession],
-        learningMemoryState: ScopedLearningMemoryState?,
-        courseKnowledgeProfile: CourseKnowledgeProfile? = nil,
-        noteSourceLinks: [NoteSourceLink],
-        studyLocationsByItemID: [String: StudyLocation],
-        resumePoint: CourseResumePoint?,
-        pendingNoteDrafts: [CoursePortableNoteDraft]
+        courseID: UUID, schemaVersion: Int = currentSchemaVersion, revision: UInt64, savedAt: Date,
+        metadata: CoursePortableMetadata, items: [CoursePortableItem], studySessions: [StudySession],
+        learningMemoryState: ScopedLearningMemoryState?, courseKnowledgeProfile: CourseKnowledgeProfile? = nil,
+        noteSourceLinks: [NoteSourceLink], studyLocationsByItemID: [String: StudyLocation],
+        resumePoint: CourseResumePoint?, pendingNoteDrafts: [CoursePortableNoteDraft]
     ) {
-        self.courseID = courseID
-        self.schemaVersion = schemaVersion
-        self.revision = revision
-        self.savedAt = savedAt
-        self.metadata = metadata
-        self.items = items
-        self.studySessions = studySessions
-        self.learningMemoryState = learningMemoryState
-        self.courseKnowledgeProfile = courseKnowledgeProfile
-        self.noteSourceLinks = noteSourceLinks
-        self.studyLocationsByItemID = studyLocationsByItemID
-        self.resumePoint = resumePoint
-        self.pendingNoteDrafts = pendingNoteDrafts
+        (self.courseID, self.schemaVersion, self.revision, self.savedAt, self.metadata) = (courseID, schemaVersion, revision, savedAt, metadata)
+        (self.items, self.studySessions, self.learningMemoryState, self.courseKnowledgeProfile) = (items, studySessions, learningMemoryState, courseKnowledgeProfile)
+        (self.noteSourceLinks, self.studyLocationsByItemID, self.resumePoint, self.pendingNoteDrafts) = (noteSourceLinks, studyLocationsByItemID, resumePoint, pendingNoteDrafts)
     }
 
     public func validated(expectedCourseID: UUID) throws -> CoursePortableState {
-        guard (1...Self.currentSchemaVersion).contains(schemaVersion) else {
-            throw CoursePortableStateError.unsupportedSchema
-        }
-        guard courseID == expectedCourseID else {
-            throw CoursePortableStateError.courseIdentityMismatch
-        }
-        guard !metadata.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw CoursePortableStateError.invalidMetadata
-        }
+        guard (1...Self.currentSchemaVersion).contains(schemaVersion) else { throw CoursePortableStateError.unsupportedSchema }
+        guard courseID == expectedCourseID else { throw CoursePortableStateError.courseIdentityMismatch }
+        guard !metadata.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CoursePortableStateError.invalidMetadata }
 
-        var itemIDs = Set<String>()
-        var itemPaths = Set<String>()
-        var noteItemIDs = Set<String>()
-        var materialItemIDs = Set<String>()
+        var (itemIDs, itemPaths, noteItemIDs, materialItemIDs) = (Set<String>(), Set<String>(), Set<String>(), Set<String>())
         var keptItems: [CoursePortableItem] = []
         for item in items {
-            guard Self.isSafeRelativePath(item.courseRelativePath) else {
-                throw CoursePortableStateError.unsafeRelativePath
-            }
-            if itemPaths.contains(item.courseRelativePath) {
-                continue
-            }
-            guard !item.itemID.isEmpty,
-                  itemIDs.insert(item.itemID).inserted else {
-                throw CoursePortableStateError.duplicateItemID
-            }
+            guard Self.isSafeRelativePath(item.courseRelativePath) else { throw CoursePortableStateError.unsafeRelativePath }
+            if itemPaths.contains(item.courseRelativePath) { continue }
+            guard !item.itemID.isEmpty, itemIDs.insert(item.itemID).inserted else { throw CoursePortableStateError.duplicateItemID }
             itemPaths.insert(item.courseRelativePath)
-            guard Self.hasValidRoleAndKind(item) else {
-                throw CoursePortableStateError.invalidItemStorage
-            }
-            switch item.storage {
-            case .courseOwned:
-                break
-            case let .sharedReference(
-                sharedRelativePath,
-                expectedContentDigest
-            ):
-                guard Self.isStrictCommonPath(
-                        sharedRelativePath,
-                        isNotebookNote: item.isNotebookNote
-                      ),
-                      let expectedContentDigest,
-                      Self.isSHA256(expectedContentDigest),
-                      item.contentDigest == expectedContentDigest else {
-                    throw CoursePortableStateError.invalidItemStorage
-                }
+            guard Self.hasValidRoleAndKind(item) else { throw CoursePortableStateError.invalidItemStorage }
+            if case let .sharedReference(path, digest) = item.storage {
+                guard Self.isStrictCommonPath(path, isNotebookNote: item.isNotebookNote),
+                      let digest, Self.isSHA256(digest), item.contentDigest == digest else { throw CoursePortableStateError.invalidItemStorage }
             }
             keptItems.append(item)
-            if item.isNotebookNote {
-                noteItemIDs.insert(item.itemID)
-            }
-            if item.isCourseMaterial {
-                materialItemIDs.insert(item.itemID)
-            }
+            if item.isNotebookNote { noteItemIDs.insert(item.itemID) }
+            if item.isCourseMaterial { materialItemIDs.insert(item.itemID) }
         }
 
         var state = self
         state.items = keptItems
-        state.noteSourceLinks = noteSourceLinks.filter { relation in
-            noteItemIDs.contains(relation.noteItemID)
-                && materialItemIDs.contains(relation.sourceItemID)
-                && relation.noteItemID != relation.sourceItemID
-        }
-        state.studyLocationsByItemID = studyLocationsByItemID.filter { itemID, location in
-            materialItemIDs.contains(itemID) && location.itemID == itemID
-        }
-        if var resumePoint, resumePoint.courseID == courseID {
-            if let itemID = resumePoint.materialLocation?.itemID,
-               !materialItemIDs.contains(itemID) {
-                resumePoint.materialLocation = nil
-            }
-            if let noteItemID = resumePoint.noteItemID,
-               !noteItemIDs.contains(noteItemID) {
-                resumePoint.noteItemID = nil
-            }
-            if resumePoint.materialLocation == nil
-                && resumePoint.chatID == nil
-                && resumePoint.noteItemID == nil {
-                state.resumePoint = nil
-            } else {
-                state.resumePoint = resumePoint
-            }
-        } else {
-            state.resumePoint = nil
-        }
-        var seenDraftItemIDs = Set<String>()
-        state.pendingNoteDrafts = pendingNoteDrafts.filter { draft in
-            noteItemIDs.contains(draft.itemID)
-                && seenDraftItemIDs.insert(draft.itemID).inserted
-        }
+        state.noteSourceLinks = noteSourceLinks.filter { noteItemIDs.contains($0.noteItemID) && materialItemIDs.contains($0.sourceItemID) && $0.noteItemID != $0.sourceItemID }
+        state.studyLocationsByItemID = studyLocationsByItemID.filter { materialItemIDs.contains($0.key) && $0.value.itemID == $0.key }
+        if var point = resumePoint, point.courseID == courseID {
+            if let itemID = point.materialLocation?.itemID, !materialItemIDs.contains(itemID) { point.materialLocation = nil }
+            if let noteID = point.noteItemID, !noteItemIDs.contains(noteID) { point.noteItemID = nil }
+            state.resumePoint = (point.materialLocation == nil && point.chatID == nil && point.noteItemID == nil) ? nil : point
+        } else { state.resumePoint = nil }
+        var seenDraftIDs = Set<String>()
+        state.pendingNoteDrafts = pendingNoteDrafts.filter { noteItemIDs.contains($0.itemID) && seenDraftIDs.insert($0.itemID).inserted }
 
-        var relationIDs = Set<UUID>()
-        var relationsByID: [UUID: NoteSourceLink] = [:]
-        for relation in state.noteSourceLinks {
-            guard relationIDs.insert(relation.id).inserted,
-                  noteItemIDs.contains(relation.noteItemID),
-                  materialItemIDs.contains(relation.sourceItemID) else {
-                throw CoursePortableStateError.invalidRelation
-            }
-            relationsByID[relation.id] = relation
-        }
-
-        var chatIDs = Set<UUID>()
-        var messageIDsByChatID: [UUID: Set<UUID>] = [:]
-        let memoryIDs = Set(learningMemoryState?.entries.map(\.id) ?? [])
-        if let courseKnowledgeProfile {
-            let entryIDs = Set(courseKnowledgeProfile.entries.map(\.id))
-            guard courseKnowledgeProfile.courseID == courseID,
-                  entryIDs.count == courseKnowledgeProfile.entries.count,
-                  courseKnowledgeProfile.entries.allSatisfy({ entry in
-                      !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                  }) else {
+        let relationsByID = Dictionary(state.noteSourceLinks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard relationsByID.count == state.noteSourceLinks.count else { throw CoursePortableStateError.invalidRelation }
+        if let profile = courseKnowledgeProfile {
+            guard profile.courseID == courseID, Set(profile.entries.map(\.id)).count == profile.entries.count,
+                  profile.entries.allSatisfy({ !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
                 throw CoursePortableStateError.invalidCourseKnowledgeProfile
             }
         }
+
+        var (chatIDs, messageIDsByChatID) = (Set<UUID>(), [UUID: Set<UUID>]())
+        let memoryIDs = Set(learningMemoryState?.entries.map(\.id) ?? [])
         for session in schemaVersion == 1 ? studySessions : [] {
-            guard session.courseID == courseID,
-                  session.scopeNeedsReview == false,
+            guard session.courseID == courseID, session.scopeNeedsReview == false,
                   session.focusItemIDs.allSatisfy(itemIDs.contains),
-                  session.materialItemID.map(materialItemIDs.contains) ?? true else {
-                throw CoursePortableStateError.invalidChatScope
-            }
-            guard chatIDs.insert(session.id).inserted else {
-                throw CoursePortableStateError.duplicateChatID
-            }
-            let chatMessageIDs = Set(session.messages.map(\.id))
-            guard chatMessageIDs.count == session.messages.count else {
-                throw CoursePortableStateError.invalidChatScope
-            }
-            messageIDsByChatID[session.id] = chatMessageIDs
-            for message in session.messages {
-                guard message.toolTrace.isEmpty else {
-                    throw CoursePortableStateError.crossCourseReference
-                }
-                for source in message.sources {
-                    guard source.kind != .discussion,
-                          source.courseID.map({ $0 == courseID }) ?? true,
-                          source.itemID.map(itemIDs.contains) ?? true else {
-                        throw CoursePortableStateError.crossCourseReference
-                    }
-                    if let sourceItemID = source.itemID {
-                        switch source.kind {
-                        case .discussion:
-                            throw CoursePortableStateError.crossCourseReference
-                        case .material:
-                            guard materialItemIDs.contains(sourceItemID) else {
-                                throw CoursePortableStateError.crossCourseReference
-                            }
-                        case .note:
-                            guard noteItemIDs.contains(sourceItemID) else {
-                                throw CoursePortableStateError.crossCourseReference
-                            }
-                        case .selection:
-                            break
-                        }
-                    }
-                }
-                for action in message.actions {
-                    guard action.targetItemID.map(itemIDs.contains) ?? true,
-                          action.sourceItemID.map(itemIDs.contains) ?? true else {
-                        throw CoursePortableStateError.crossCourseReference
-                    }
-                    switch action.kind {
-                    case .writeNote:
-                        guard action.targetItemID.map(noteItemIDs.contains) ?? true else {
-                            throw CoursePortableStateError.crossCourseReference
-                        }
-                    case .createRelation:
-                        guard action.targetItemID.map(noteItemIDs.contains) ?? true,
-                              action.sourceItemID.map(materialItemIDs.contains) ?? true else {
-                            throw CoursePortableStateError.crossCourseReference
-                        }
-                    }
-                    if let relationID = action.createdRelationID {
-                        guard action.kind == .createRelation,
-                              let targetItemID = action.targetItemID,
-                              let sourceItemID = action.sourceItemID,
-                              let relation = relationsByID[relationID],
-                              relation.noteItemID == targetItemID,
-                              relation.sourceItemID == sourceItemID else {
-                            throw CoursePortableStateError.invalidRelation
-                        }
-                    }
-                }
-                if let memoryUpdate = message.memoryUpdate {
-                    guard memoryUpdate.memoryIDs.allSatisfy(memoryIDs.contains) else {
-                        throw CoursePortableStateError.crossCourseReference
-                    }
-                }
-                if let origin = message.origin {
-                    guard origin.courseID == courseID,
-                          origin.chatID == session.id else {
-                        throw CoursePortableStateError.crossCourseReference
-                    }
-                }
-            }
+                  session.materialItemID.map(materialItemIDs.contains) ?? true else { throw CoursePortableStateError.invalidChatScope }
+            guard chatIDs.insert(session.id).inserted else { throw CoursePortableStateError.duplicateChatID }
+            let msgIDs = Set(session.messages.map(\.id))
+            guard msgIDs.count == session.messages.count else { throw CoursePortableStateError.invalidChatScope }
+            messageIDsByChatID[session.id] = msgIDs
+            try validateV1Messages(session.messages, chatID: session.id, itemIDs: itemIDs, noteItemIDs: noteItemIDs,
+                                   materialItemIDs: materialItemIDs, relationsByID: relationsByID, memoryIDs: memoryIDs)
         }
 
-        if let learningMemoryState {
-            guard learningMemoryState.scope == .course(courseID),
-                  Set(learningMemoryState.entries.map(\.id)).count
-                    == learningMemoryState.entries.count else {
+        if let mem = learningMemoryState {
+            guard mem.scope == .course(courseID), Set(mem.entries.map(\.id)).count == mem.entries.count else {
                 throw CoursePortableStateError.invalidLearningMemoryScope
             }
-            func hasValidChatReference(
-                sessionID: UUID?,
-                messageID: UUID?
-            ) -> Bool {
-                if schemaVersion == 2 {
-                    return sessionID != nil || messageID == nil
-                }
-                guard let sessionID else {
-                    return messageID == nil
-                }
-                guard let chatMessageIDs =
-                        messageIDsByChatID[sessionID] else {
-                    return false
-                }
-                return messageID.map(chatMessageIDs.contains) ?? true
+            func validRef(_ sid: UUID?, _ mid: UUID?) -> Bool {
+                if schemaVersion == 2 { return sid != nil || mid == nil }
+                guard let sid else { return mid == nil }
+                return messageIDsByChatID[sid].map { ids in mid.map(ids.contains) ?? true } ?? false
             }
-            for entry in learningMemoryState.entries {
-                guard hasValidChatReference(
-                    sessionID: entry.sessionID,
-                    messageID: entry.messageID
-                ),
-                (entry.revisions ?? []).allSatisfy({
-                    hasValidChatReference(
-                        sessionID: $0.sessionID,
-                        messageID: $0.messageID
-                    )
-                }) else {
-                    throw CoursePortableStateError
-                        .invalidLearningMemoryScope
-                }
+            for e in mem.entries where !validRef(e.sessionID, e.messageID) || !(e.revisions ?? []).allSatisfy({ validRef($0.sessionID, $0.messageID) }) {
+                throw CoursePortableStateError.invalidLearningMemoryScope
             }
         }
-
-        if schemaVersion != 2,
-           let resumePoint = state.resumePoint,
-           let chatID = resumePoint.chatID,
-           !chatIDs.contains(chatID) {
-            state.resumePoint = nil
-        }
-
+        if schemaVersion != 2, let chatID = state.resumePoint?.chatID, !chatIDs.contains(chatID) { state.resumePoint = nil }
         return state
+    }
+
+    private func validateV1Messages(
+        _ messages: [AgentMessage], chatID: UUID, itemIDs: Set<String>, noteItemIDs: Set<String>,
+        materialItemIDs: Set<String>, relationsByID: [UUID: NoteSourceLink], memoryIDs: Set<UUID>
+    ) throws {
+        for message in messages {
+            guard message.toolTrace.isEmpty else { throw CoursePortableStateError.crossCourseReference }
+            for s in message.sources {
+                guard s.kind != .discussion, s.courseID.map({ $0 == courseID }) ?? true, s.itemID.map(itemIDs.contains) ?? true,
+                      s.kind != .material || (s.itemID.map(materialItemIDs.contains) ?? true),
+                      s.kind != .note || (s.itemID.map(noteItemIDs.contains) ?? true) else { throw CoursePortableStateError.crossCourseReference }
+            }
+            for a in message.actions {
+                guard a.targetItemID.map(itemIDs.contains) ?? true, a.sourceItemID.map(itemIDs.contains) ?? true,
+                      a.targetItemID.map(noteItemIDs.contains) ?? true,
+                      a.kind != .createRelation || (a.sourceItemID.map(materialItemIDs.contains) ?? true) else { throw CoursePortableStateError.crossCourseReference }
+                if let relID = a.createdRelationID {
+                    guard a.kind == .createRelation, let rel = relationsByID[relID],
+                          rel.noteItemID == a.targetItemID, rel.sourceItemID == a.sourceItemID else { throw CoursePortableStateError.invalidRelation }
+                }
+            }
+            if let update = message.memoryUpdate, !update.memoryIDs.allSatisfy(memoryIDs.contains) { throw CoursePortableStateError.crossCourseReference }
+            if let origin = message.origin, origin.courseID != courseID || origin.chatID != chatID { throw CoursePortableStateError.crossCourseReference }
+        }
     }
 
     private static func isSafeRelativePath(_ path: String) -> Bool {
         guard !path.isEmpty, !path.hasPrefix("/") else { return false }
-        let components = path.split(
-            separator: "/",
-            omittingEmptySubsequences: false
-        )
-        return !components.isEmpty
-            && components.allSatisfy { component in
-                guard !component.isEmpty,
-                      component != ".",
-                      component != ".." else {
-                    return false
-                }
-                let normalized = String(component)
-                    .precomposedStringWithCanonicalMapping
-                    .lowercased()
-                return !normalized.hasPrefix(".")
-            }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return !parts.isEmpty && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && !String($0).precomposedStringWithCanonicalMapping.lowercased().hasPrefix(".") }
     }
-
-    private static func hasValidRoleAndKind(
-        _ item: CoursePortableItem
-    ) -> Bool {
-        let components = item.courseRelativePath.split(
-            separator: "/",
-            omittingEmptySubsequences: false
-        )
-        guard components.count >= 2,
-              let first = components.first,
-              let fileName = components.last,
-              !fileName.isEmpty,
-              !fileName.hasPrefix(".") else {
-            return false
-        }
-        let pathExtension = (String(fileName) as NSString)
-            .pathExtension
-            .lowercased()
-        guard kind(forPathExtension: pathExtension) == item.kind else {
-            return false
-        }
-        let pathDefinesNotebookNote =
-            first == "笔记" && item.kind == .markdown
-        if item.isNotebookNote {
-            return pathDefinesNotebookNote
-                || (first == "文稿" && item.kind == .markdown)
-        }
-        return !pathDefinesNotebookNote
+    private static func hasValidRoleAndKind(_ item: CoursePortableItem) -> Bool {
+        let parts = item.courseRelativePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count >= 2, let first = parts.first, let file = parts.last,
+              !file.isEmpty, !file.hasPrefix("."), kind(forFileName: file) == item.kind else { return false }
+        let isNotePath = first == "笔记" && item.kind == .markdown
+        return item.isNotebookNote ? (isNotePath || (first == "文稿" && item.kind == .markdown)) : !isNotePath
     }
-
-    private static func isStrictCommonPath(
-        _ path: String,
-        isNotebookNote: Bool
-    ) -> Bool {
+    private static func isStrictCommonPath(_ path: String, isNotebookNote: Bool) -> Bool {
         guard isSafeRelativePath(path) else { return false }
-        let components = path.split(
-            separator: "/",
-            omittingEmptySubsequences: false
-        )
-        guard components.count == 2,
-              !components[1].hasPrefix(".") else {
-            return false
-        }
-        let detectedKind = kind(
-            forPathExtension: (String(components[1]) as NSString)
-                .pathExtension
-                .lowercased()
-        )
-        if isNotebookNote {
-            return (components[0] == "通用笔记"
-                || components[0] == "通用资料")
-                && detectedKind == .markdown
-        }
-        return (components[0] == "通用资料"
-            || components[0] == "共享文稿")
-            && detectedKind != nil
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[1].hasPrefix(".") else { return false }
+        let detected = kind(forFileName: parts[1])
+        return isNotebookNote
+            ? (parts[0] == "通用笔记" || parts[0] == "通用资料") && detected == .markdown
+            : (parts[0] == "通用资料" || parts[0] == "共享文稿") && detected != nil
     }
-
-    private static func kind(
-        forPathExtension pathExtension: String
-    ) -> StudyItemKind? {
-        switch pathExtension {
-        case "pdf":
-            return .pdf
-        case "html", "htm":
-            return .html
-        case "docx":
-            return .docx
-        case "pptx":
-            return .pptx
-        case "md", "markdown":
-            return .markdown
-        case "txt", "text":
-            return .text
-        case "png", "jpg", "jpeg", "webp", "gif", "heic", "tif",
-             "tiff", "bmp":
-            return .text
-        default:
-            return nil
-        }
+    private static func kind(forFileName fileName: Substring) -> StudyItemKind? {
+        let ext = (String(fileName) as NSString).pathExtension.lowercased()
+        if StudyItemKind.materialExtensions.contains(ext) { return StudyItemKind.detect(from: URL(fileURLWithPath: String(fileName))) }
+        return imageExtensions.contains(ext) ? .text : nil
     }
-
     private static func isSHA256(_ value: String) -> Bool {
-        value.count == 64
-            && value.unicodeScalars.allSatisfy {
-                ("0"..."9").contains(Character(String($0)))
-                    || ("a"..."f").contains(Character(String($0)))
-            }
+        value.utf8.count == 64 && value.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
     }
 }

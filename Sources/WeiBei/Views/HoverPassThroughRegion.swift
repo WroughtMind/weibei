@@ -1,10 +1,65 @@
-#if !targetEnvironment(macCatalyst)
-import AppKit
 import SwiftUI
 
-/// Hover probe that never wins hit-testing. Clicks fall through to the
-/// document underneath (HTML controls, PDF selection, note editor).
+/// The probe follows the resting layout of the controls, even while they are
+/// transparent. It never owns clicks on the reading surface.
+struct ToolbarHoverRegion: ViewModifier {
+    let identifier: String
+    var fullScreenEdgeInset: CGFloat? = nil
+    var controlsInteractive: Bool
+    @Binding var visible: Bool
+    @Environment(\.weibeiReduceMotion) private var reduceMotion
+    private enum Target { case probe, controls }
+    @State private var targets: Set<Target> = []
+    @State private var crossedAt = ContinuousClock.now
+    @State private var fadeOutEnds = ContinuousClock.now
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { pointerChanged(.controls, inside: $0) }
+            .allowsHitTesting(controlsInteractive)
+            .background {
+#if targetEnvironment(macCatalyst)
+                HoverPassThroughRegion(fullScreenEdgeInset: fullScreenEdgeInset, identifier: identifier, toolbarVisible: controlsInteractive) {
+                    pointerChanged(.probe, inside: $0)
+                }
+                .allowsHitTesting(false)
+#else
+                HoverPassThroughRegion(identifier: identifier) { pointerChanged(.probe, inside: $0) }
+#endif
+            }
+            .task(id: crossedAt) {
+                let inside = !targets.isEmpty
+                guard inside != visible else { return }
+                // A returning pointer can still see the controls during a fade.
+                // Reverse that fade immediately, even after the leave grace.
+                let reversingFade = inside && crossedAt < fadeOutEnds
+                if !reversingFade {
+                    let deadline = crossedAt + ToolbarHoverTiming.delay(showing: inside)
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                }
+                guard !Task.isCancelled else { return }
+                let duration = ToolbarHoverTiming.duration(showing: inside, reduceMotion: reduceMotion)
+                if !inside { fadeOutEnds = .now + .seconds(duration) }
+                let animation = ToolbarHoverTiming.curve(showing: inside)
+                    .animation(duration)
+                withAnimation(reduceMotion ? nil : animation) { visible = inside }
+            }
+    }
+
+    private func pointerChanged(_ target: Target, inside: Bool) {
+        guard targets.contains(target) != inside else { return }
+        let wasEmpty = targets.isEmpty
+        if inside { targets.insert(target) } else { targets.remove(target) }
+        // A newly interactive button can take hover from the underlying document.
+        if wasEmpty != targets.isEmpty { crossedAt = .now }
+    }
+}
+
+#if !targetEnvironment(macCatalyst)
+import AppKit
+
 struct HoverPassThroughRegion: NSViewRepresentable {
+    var identifier: String? = nil
     var onHoverChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> HoverPassThroughTrackingView {
@@ -13,6 +68,7 @@ struct HoverPassThroughRegion: NSViewRepresentable {
 
     func updateNSView(_ view: HoverPassThroughTrackingView, context: Context) {
         view.onHoverChange = onHoverChange
+        view.identifier = identifier.map { NSUserInterfaceItemIdentifier($0) }
     }
 }
 
@@ -26,32 +82,18 @@ final class HoverPassThroughTrackingView: NSView {
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let activeTrackingArea {
-            removeTrackingArea(activeTrackingArea)
-        }
-        let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
-        let trackingArea = NSTrackingArea(rect: .zero, options: options, owner: self)
-        addTrackingArea(trackingArea)
-        activeTrackingArea = trackingArea
+        if let activeTrackingArea { removeTrackingArea(activeTrackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        activeTrackingArea = area
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        onHoverChange(true)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        onHoverChange(false)
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        nil
-    }
+    override func mouseEntered(with event: NSEvent) { onHoverChange(true) }
+    override func mouseExited(with event: NSEvent) { onHoverChange(false) }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
-
 #endif

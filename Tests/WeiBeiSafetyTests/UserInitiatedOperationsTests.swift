@@ -342,7 +342,7 @@ final class UserInitiatedOperationsTests: XCTestCase {
     }
 
     func testExistingCourseOpensWithUnreadableHistoryAndRecoversWhenRestored() async throws {
-        let f = try await fixture()
+        let f = try await fixture(backupFails: false)
         defer { try? FileManager.default.removeItem(at: f.root) }
         let store = f.store
         let courseID = try XCTUnwrap(f.item.storage.ownerCourseID)

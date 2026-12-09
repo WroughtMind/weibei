@@ -41,19 +41,13 @@ final class NoteEditingSessionTests: XCTestCase {
     @MainActor
     func testRejectsSnapshotFromStaleDocumentGeneration() throws {
         var commands: [NoteEditorSnapshotRequest] = []
-        let session = NoteEditingSession(documentID: "note-a") {
-            commands.append($0)
-        }
+        let session = NoteEditingSession(documentID: "note-a") { commands.append($0) }
         session.requestSnapshot()
         let staleCommand = try XCTUnwrap(commands.first)
 
         session.replaceDocument(with: "note-b")
 
-        XCTAssertFalse(
-            session.receive(
-                snapshot(for: staleCommand, revision: 0, markdown: "stale")
-            )
-        )
+        XCTAssertFalse(session.receive(snapshot(for: staleCommand, revision: 0, markdown: "stale")))
         XCTAssertEqual(session.documentID, "note-b")
         XCTAssertEqual(session.currentRevision, 0)
     }
@@ -67,45 +61,27 @@ final class NoteEditingSessionTests: XCTestCase {
             onSnapshotRequest: { commands.append($0) },
             onSnapshotAccepted: { accepted.append($0) }
         )
-        XCTAssertTrue(
-            session.receive(
-                dirtyEvent(for: session, revision: 4)
-            )
-        )
+        XCTAssertTrue(session.receive(dirtyEvent(for: session, revision: 4)))
         session.requestSnapshot()
 
         let first = try XCTUnwrap(commands.first)
         XCTAssertTrue(session.receive(dirtyEvent(for: session, revision: 5)))
-        XCTAssertFalse(
-            session.receive(
-                snapshot(for: first, revision: 4, markdown: "old")
-            )
-        )
+        XCTAssertFalse(session.receive(snapshot(for: first, revision: 4, markdown: "old")))
         XCTAssertEqual(commands.count, 2)
         XCTAssertEqual(commands.last?.minimumRevision, 5)
         let retry = try XCTUnwrap(commands.last)
-        XCTAssertTrue(
-            session.receive(
-                snapshot(for: retry, revision: 5, markdown: "fresh")
-            )
-        )
+        XCTAssertTrue(session.receive(snapshot(for: retry, revision: 5, markdown: "fresh")))
         XCTAssertEqual(accepted.map(\.markdown), ["fresh"])
     }
 
     @MainActor
     func testSavingSnapshotDoesNotClearLaterTyping() throws {
         var commands: [NoteEditorSnapshotRequest] = []
-        let session = NoteEditingSession(documentID: "note-a") {
-            commands.append($0)
-        }
+        let session = NoteEditingSession(documentID: "note-a") { commands.append($0) }
         session.receive(dirtyEvent(for: session, revision: 1))
         session.requestSnapshot()
         let command = try XCTUnwrap(commands.first)
-        XCTAssertTrue(
-            session.receive(
-                snapshot(for: command, revision: 1, markdown: "first")
-            )
-        )
+        XCTAssertTrue(session.receive(snapshot(for: command, revision: 1, markdown: "first")))
 
         session.receive(dirtyEvent(for: session, revision: 2))
         XCTAssertTrue(session.markSaved(revision: 1, as: .writtenToFile))
@@ -118,15 +94,10 @@ final class NoteEditingSessionTests: XCTestCase {
     @MainActor
     func testConcurrentSnapshotRequestsShareOneFlight() throws {
         var commands: [NoteEditorSnapshotRequest] = []
-        let session = NoteEditingSession(documentID: "note-a") {
-            commands.append($0)
-        }
+        let session = NoteEditingSession(documentID: "note-a") { commands.append($0) }
 
-        // Two callers requesting before the flight lands must share it. The
-        // async snapshot() wrapper schedules through the MainActor, and
-        // async-let children are not guaranteed to start within a single
-        // Task.yield() on current toolchains, so drive the synchronous
-        // requestSnapshot path directly: same contract, no scheduling dependence.
+        // Two callers requesting before the flight lands must share it. Drive the
+        // synchronous requestSnapshot path directly: same contract, no scheduling dependence.
         var firstResult: Result<NoteEditorSnapshotReadyEvent, NoteEditingSessionError>?
         var secondResult: Result<NoteEditorSnapshotReadyEvent, NoteEditingSessionError>?
         XCTAssertTrue(session.requestSnapshot { firstResult = $0 })
@@ -134,11 +105,7 @@ final class NoteEditingSessionTests: XCTestCase {
 
         XCTAssertEqual(commands.count, 1)
         let command = try XCTUnwrap(commands.first)
-        XCTAssertTrue(
-            session.receive(
-                snapshot(for: command, revision: 0, markdown: "shared")
-            )
-        )
+        XCTAssertTrue(session.receive(snapshot(for: command, revision: 0, markdown: "shared")))
 
         XCTAssertEqual(try firstResult?.get().markdown, "shared")
         XCTAssertEqual(try secondResult?.get().markdown, "shared")
@@ -181,12 +148,7 @@ final class NoteEditingSessionTests: XCTestCase {
             onSnapshotAccepted: { saved.append($0.markdown) }
         )
 
-        do {
-            _ = try await session.snapshot(persists: false)
-            XCTFail("export should time out")
-        } catch {
-            XCTAssertEqual(error as? NoteEditingSessionError, .snapshotTimedOut)
-        }
+        await assertSnapshotThrows(session, persists: false, expected: .snapshotTimedOut)
 
         let request = try XCTUnwrap(requests.first)
         XCTAssertFalse(session.receive(snapshot(for: request, revision: 1, markdown: "late export")))
@@ -197,26 +159,17 @@ final class NoteEditingSessionTests: XCTestCase {
     @MainActor
     func testAsyncSnapshotResumesWithFlightResult() async throws {
         var commands: [NoteEditorSnapshotRequest] = []
-        let session = NoteEditingSession(documentID: "note-a") {
-            commands.append($0)
-        }
+        let session = NoteEditingSession(documentID: "note-a") { commands.append($0) }
 
         async let awaited = session.snapshot()
-        // The continuation registers before the child task's first suspension,
-        // so waiting for the issued command deterministically waits for the
-        // caller to be attached to the flight.
+        // The continuation registers before the child task's first suspension.
         var waits = 0
         while commands.isEmpty && waits < 10_000 {
             waits += 1
             await Task.yield()
         }
         let command = try XCTUnwrap(commands.first)
-
-        XCTAssertTrue(
-            session.receive(
-                snapshot(for: command, revision: 0, markdown: "shared")
-            )
-        )
+        XCTAssertTrue(session.receive(snapshot(for: command, revision: 0, markdown: "shared")))
         let result = try await awaited
         XCTAssertEqual(result.markdown, "shared")
         XCTAssertEqual(commands.count, 1)
@@ -225,13 +178,9 @@ final class NoteEditingSessionTests: XCTestCase {
     @MainActor
     func testOnlyCurrentBridgeTokenCanUnbindSender() {
         let session = NoteEditingSession(documentID: "note-a")
-        let staleToken = session.bindSnapshotRequestHandler { _ in
-            XCTFail("stale handler received a command")
-        }
+        let staleToken = session.bindSnapshotRequestHandler { _ in XCTFail("stale handler received a command") }
         var commands: [NoteEditorSnapshotRequest] = []
-        let currentToken = session.bindSnapshotRequestHandler {
-            commands.append($0)
-        }
+        let currentToken = session.bindSnapshotRequestHandler { commands.append($0) }
 
         session.unbindSnapshotRequestHandler(staleToken)
         XCTAssertTrue(session.requestSnapshot())
@@ -239,13 +188,7 @@ final class NoteEditingSessionTests: XCTestCase {
 
         session.unbindSnapshotRequestHandler(currentToken)
         var failure: NoteEditingSessionError?
-        XCTAssertFalse(
-            session.requestSnapshot { result in
-                if case let .failure(error) = result {
-                    failure = error
-                }
-            }
-        )
+        XCTAssertFalse(session.requestSnapshot { if case let .failure(error) = $0 { failure = error } })
         XCTAssertEqual(failure, .bridgeUnavailable)
     }
 
@@ -261,11 +204,7 @@ final class NoteEditingSessionTests: XCTestCase {
 
         session.receive(dirtyEvent(for: session, revision: 1))
         session.receive(dirtyEvent(for: session, revision: 2))
-        // Poll instead of one fixed sleep: on a loaded CI runner the 20ms idle
-        // timer can outrun the main thread well past any fixed window, which
-        // made this test flap (commands still empty at assertion time). The
-        // happy path still returns in one idle delay; only a real failure now
-        // waits out the deadline.
+        // Poll instead of one fixed sleep so loaded CI runners don't flap.
         let deadline = Date().addingTimeInterval(2)
         while commands.isEmpty && Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
@@ -287,20 +226,14 @@ final class NoteEditingSessionTests: XCTestCase {
         )
         session.receive(dirtyEvent(for: session, revision: 1))
 
-        do {
-            _ = try await session.snapshot()
-            XCTFail("snapshot should time out")
-        } catch {
-            XCTAssertEqual(error as? NoteEditingSessionError, .snapshotTimedOut)
-        }
+        await assertSnapshotThrows(session, expected: .snapshotTimedOut)
         XCTAssertTrue(session.dirty)
         XCTAssertEqual(session.saveStatus, .saving)
         XCTAssertFalse(session.saveStatus.showsStatusLabel)
+
         let request = try XCTUnwrap(requests.first)
         var retriedText: String?
-        session.requestSnapshot { result in
-            retriedText = try? result.get().markdown
-        }
+        session.requestSnapshot { retriedText = try? $0.get().markdown }
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(requests.last?.requestID, request.requestID)
         XCTAssertTrue(session.receive(snapshot(for: request, revision: 1, markdown: "Late draft")))
@@ -313,13 +246,7 @@ final class NoteEditingSessionTests: XCTestCase {
     @MainActor
     func testFreshSnapshotGateFailsWhenEditorBridgeIsUnavailable() async {
         let session = NoteEditingSession(documentID: "note-a")
-
-        do {
-            _ = try await session.snapshot()
-            XCTFail("snapshot unexpectedly succeeded")
-        } catch {
-            XCTAssertEqual(error as? NoteEditingSessionError, .bridgeUnavailable)
-        }
+        await assertSnapshotThrows(session, expected: .bridgeUnavailable)
     }
 
     @MainActor
@@ -335,11 +262,26 @@ final class NoteEditingSessionTests: XCTestCase {
         XCTAssertTrue(session.dirty)
     }
 
+    // MARK: - Helpers
+
     @MainActor
-    private func dirtyEvent(
-        for session: NoteEditingSession,
-        revision: UInt64
-    ) -> NoteEditorDirtyChangedEvent {
+    private func assertSnapshotThrows(
+        _ session: NoteEditingSession,
+        persists: Bool = true,
+        expected: NoteEditingSessionError,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        do {
+            _ = try await session.snapshot(persists: persists)
+            XCTFail("snapshot unexpectedly succeeded", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? NoteEditingSessionError, expected, file: file, line: line)
+        }
+    }
+
+    @MainActor
+    private func dirtyEvent(for session: NoteEditingSession, revision: UInt64) -> NoteEditorDirtyChangedEvent {
         NoteEditorDirtyChangedEvent(
             documentID: session.documentID,
             documentGeneration: session.documentGeneration,

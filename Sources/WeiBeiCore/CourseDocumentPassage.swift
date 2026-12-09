@@ -3,34 +3,18 @@ import Markdown
 
 /// 同一页或章节的原文；技术分块不改变它的位置或正文。
 public struct CourseDocumentPassage: Sendable, Equatable {
-    public var location: String
-    public var title: String?
-    public var pageIndex: Int?
-    public var sectionOrdinal: Int?
-    public var text: String
+    public var location: String, title: String?, pageIndex: Int?, sectionOrdinal: Int?, text: String
 
     init(storedLocation: String, text: String) {
         self.text = text
-        if storedLocation.hasPrefix("第 "),
-           let number = Int(storedLocation.split(separator: " ").dropFirst().first ?? "") {
-            pageIndex = number - 1
-            location = "page-\(number)"
-            title = nil
-            sectionOrdinal = nil
+        if storedLocation.hasPrefix("第 "), let number = Int(storedLocation.split(separator: " ").dropFirst().first ?? "") {
+            (location, title, pageIndex, sectionOrdinal) = ("page-\(number)", nil, number - 1, nil)
         } else {
-            let parts = storedLocation.split(separator: " ", maxSplits: 1)
+            let parts = storedLocation.split(separator: " ", maxSplits: 1), rawTitle = parts.dropFirst().first.map(String.init)
             location = parts.first.map(String.init) ?? ""
-            title = parts.dropFirst().first.map(String.init)
-            if title?.hasPrefix("html-heading-") == true {
-                title = title?.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init)
-            }
+            title = rawTitle?.hasPrefix("html-heading-") == true ? rawTitle?.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) : rawTitle
             pageIndex = nil
-            if location.hasPrefix("markdown-heading-"),
-               let index = Int(location.dropFirst("markdown-heading-".count)) {
-                sectionOrdinal = index + 1
-            } else {
-                sectionOrdinal = nil
-            }
+            sectionOrdinal = location.hasPrefix("markdown-heading-") ? Int(location.dropFirst("markdown-heading-".count)).map { $0 + 1 } : nil
         }
     }
 
@@ -43,117 +27,75 @@ public struct CourseDocumentPassage: Sendable, Equatable {
     public func excerpt(matching query: String, maximumCharacters: Int = 2_000) -> CourseDocumentPassage? {
         guard !query.isEmpty, let match = text.range(of: query, options: .caseInsensitive) else { return nil }
         var result = self
-        let start = text.index(match.lowerBound, offsetBy: -maximumCharacters / 4, limitedBy: text.startIndex)
-            ?? text.startIndex
-        let end = text.index(start, offsetBy: max(maximumCharacters, text.distance(from: start, to: match.upperBound)), limitedBy: text.endIndex)
-            ?? text.endIndex
+        let start = text.index(match.lowerBound, offsetBy: -maximumCharacters / 4, limitedBy: text.startIndex) ?? text.startIndex
+        let end = text.index(start, offsetBy: max(maximumCharacters, text.distance(from: start, to: match.upperBound)), limitedBy: text.endIndex) ?? text.endIndex
         result.text = String(text[start..<end])
         return result
     }
 }
 
 enum CourseMarkdownSections {
-    struct Section {
-        var location: String
-        var title: String?
-        var text: String
-    }
+    struct Section { var location: String, title: String?, text: String }
 
     static func parse(_ source: String) -> [Section] {
         let lines = source.components(separatedBy: "\n")
-        var parsingLines = lines
-        var contentStartLine = 0
-        // 编辑器将文件头独立显示；保留行数供解析范围回指原文。
+        var masked = lines, contentStart = 0
         if lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") {
-            for index in 0...end { parsingLines[index] = "" }
-            contentStartLine = end + 1
+            masked.replaceSubrange(0...end, with: repeatElement("", count: end + 1))
+            contentStart = end + 1
         }
-        // 与编辑器已有的块公式一致：公式内容不产生 Markdown 标题。
-        var mathFence = false
-        var mathStartLine: Int?
-        var mathRanges: [Range<Int>] = []
-        var codeFence: (Character, Int)?
-        for index in parsingLines.indices {
-            let line = parsingLines[index].trimmingCharacters(in: .whitespaces)
-            let marker = line.prefix(while: { $0 == "`" || $0 == "~" })
+        var mathStart: Int?, mathRanges: [Range<Int>] = [], codeFence: (Character, Int)?
+        for index in masked.indices {
+            let line = masked[index].trimmingCharacters(in: .whitespaces), marker = line.prefix(while: { $0 == "`" || $0 == "~" })
             if let first = marker.first, marker.count >= 3, marker.allSatisfy({ $0 == first }) {
                 if let fence = codeFence {
                     if first == fence.0, marker.count >= fence.1 { codeFence = nil }
-                } else if !mathFence { codeFence = (first, marker.count) }
+                } else if mathStart == nil { codeFence = (first, marker.count) }
             }
             guard codeFence == nil else { continue }
             if line.hasPrefix("$$") {
-                parsingLines[index] = ""
-                if mathFence {
-                    mathRanges.append((mathStartLine ?? index)..<(index + 1))
-                    mathStartLine = nil
-                    mathFence = false
-                } else if line.dropFirst(2).contains("$$") {
-                    mathRanges.append(index..<(index + 1))
-                } else {
-                    mathStartLine = index
-                    mathFence = true
-                }
-            } else if mathFence { parsingLines[index] = "" }
+                masked[index] = ""
+                if let start = mathStart {
+                    mathRanges.append(start..<(index + 1))
+                    mathStart = nil
+                } else if line.dropFirst(2).contains("$$") { mathRanges.append(index..<(index + 1)) }
+                else { mathStart = index }
+            } else if mathStart != nil { masked[index] = "" }
         }
-        if let mathStartLine {
-            mathRanges.append(mathStartLine..<lines.count)
-        }
-        let document = Document(parsing: parsingLines.joined(separator: "\n"))
-        var headings: [(line: Int, title: String)] = []
+        if let mathStart { mathRanges.append(mathStart..<lines.count) }
+        let document = Document(parsing: masked.joined(separator: "\n"))
+        var headings: [(start: Int, title: String)] = []
         func visit(_ node: Markup) {
-            if let heading = node as? Heading, let range = heading.range {
-                headings.append((range.lowerBound.line - 1, heading.plainText))
-            }
-            for child in node.children { visit(child) }
+            if let h = node as? Heading, let range = h.range { headings.append((range.lowerBound.line - 1, h.plainText)) }
+            node.children.forEach(visit)
         }
         visit(document)
-        var result: [Section] = []
-        if let first = headings.first, first.line > contentStartLine {
-            let preamble = lines[contentStartLine..<first.line].joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !preamble.isEmpty {
-                result.append(Section(location: "markdown-preamble", title: String(preamble.prefix(80)), text: preamble))
+        func makeSections(_ items: [(start: Int, title: String)], prefix: String) -> [Section] {
+            items.enumerated().map { idx, item in
+                let end = idx + 1 < items.count ? items[idx + 1].start : lines.count
+                return Section(location: "\(prefix)-\(idx)", title: item.title, text: lines[item.start..<end].joined(separator: "\n") + (end < lines.count ? "\n" : ""))
             }
-        } else if headings.isEmpty {
-            // swift-markdown does not load Milkdown's math extension. Ordinary
-            // blocks therefore come from the formula-masked AST; every recorded
-            // $$ range is merged back as exactly one top-level reading block.
-            var locatedBlocks: [(start: Int, title: String)] = document.children.compactMap { node in
-                guard let range = node.range else { return nil }
-                let start = max(range.lowerBound.line - 1, 0)
-                let end = min(max(range.upperBound.line, start + 1), lines.count)
+        }
+        if headings.isEmpty {
+            func collapsedTitle(_ range: Range<Int>) -> String {
+                String(lines[range].joined(separator: "\n").split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(80))
+            }
+            let blocks: [(start: Int, title: String)] = (document.children.compactMap { node -> (Int, String)? in
+                guard let r = node.range else { return nil }
+                let start = max(r.lowerBound.line - 1, 0), end = min(max(r.upperBound.line, start + 1), lines.count)
                 guard start < end else { return nil }
-                let titleText = lines[start..<end].joined(separator: "\n")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !titleText.isEmpty else { return nil }
-                let title = titleText
-                    .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-                    .prefix(80)
-                return (start, String(title))
-            }
-            locatedBlocks.append(contentsOf: mathRanges.compactMap { range in
-                guard !range.isEmpty, range.lowerBound < lines.count else { return nil }
-                let end = min(range.upperBound, lines.count)
-                let title = lines[range.lowerBound..<end].joined(separator: "\n")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-                    .prefix(80)
-                return (range.lowerBound, String(title))
-            })
-            let blocks = locatedBlocks.sorted { $0.start < $1.start }
-            return blocks.enumerated().map { index, block in
-                let end = index + 1 < blocks.count ? blocks[index + 1].start : lines.count
-                let text = lines[block.start..<end].joined(separator: "\n")
-                    + (end < lines.count ? "\n" : "")
-                return Section(location: "markdown-block-\(index)", title: block.title, text: text)
-            }
+                let title = collapsedTitle(start..<end)
+                return title.isEmpty ? nil : (start, title)
+            } + mathRanges.compactMap { r in
+                !r.isEmpty && r.lowerBound < lines.count ? (r.lowerBound, collapsedTitle(r.lowerBound..<min(r.upperBound, lines.count))) : nil
+            }).sorted { $0.0 < $1.0 }
+            return makeSections(blocks, prefix: "markdown-block")
         }
-        for (index, heading) in headings.enumerated() {
-            let end = index + 1 < headings.count ? headings[index + 1].line : lines.count
-            let text = lines[heading.line..<end].joined(separator: "\n") + (end < lines.count ? "\n" : "")
-            result.append(Section(location: "markdown-heading-\(index)", title: heading.title, text: text))
-        }
-        return result
+        let preamble: [Section] = headings.first.flatMap { first in
+            guard first.start > contentStart else { return nil }
+            let text = lines[contentStart..<first.start].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : [Section(location: "markdown-preamble", title: String(text.prefix(80)), text: text)]
+        } ?? []
+        return preamble + makeSections(headings, prefix: "markdown-heading")
     }
 }

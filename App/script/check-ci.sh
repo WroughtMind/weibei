@@ -6,10 +6,10 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 SCENARIO=all
 if (( $# > 0 )); then
-  [[ $# == 2 && "$1" == --scenario ]] || { echo 'usage: check-ci.sh [--scenario all|conversation|business|picker]' >&2; exit 2; }
+  [[ $# == 2 && "$1" == --scenario ]] || { echo 'usage: check-ci.sh [--scenario all|conversation|business|picker|toolbar]' >&2; exit 2; }
   SCENARIO="$2"
 fi
-case "$SCENARIO" in all|conversation|business|picker) ;; *) echo 'unknown diagnostic scenario' >&2; exit 2 ;; esac
+case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknown diagnostic scenario' >&2; exit 2 ;; esac
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py
 node --test App/script/floating-label-check.test.mjs App/script/mermaid-measurement-observer.test.mjs App/script/mermaid-mounted-label-geometry.test.mjs
@@ -129,12 +129,13 @@ with ui_log.open('w') as log:
 if ui_result.returncode:
     print(ui_log.read_text()[-16000:])
 ui_result.check_returncode()
-if scenario == 'picker':
+if scenario in ('picker', 'toolbar'):
     focused = verify(business_path, 'source', 'diagnostic_passed')
-    assert focused['scenario'] == 'picker'
-    assert focused['checks']['material_and_note_pickers_align'] == 'passed'
-    shutil.copy2(business_path, evidence / 'ci-picker-diagnostic.json')
-    print('选择界面定向诊断通过；不替代完整合并检查。')
+    assert focused['scenario'] == scenario
+    required = {'material_and_note_pickers_align'} if scenario == 'picker' else {'windowed_reader_pointer', 'full_screen_pdf_toolbar_handoff'}
+    assert required <= focused['checks'].keys()
+    shutil.copy2(business_path, evidence / f'ci-{scenario}-diagnostic.json')
+    print(f'{scenario} 定向诊断通过。')
     sys.exit(0)
 verify(business_path, 'source', 'awaiting_reopen')
 launch('--exit-after-check')

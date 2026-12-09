@@ -6,7 +6,7 @@ import XCTest
 final class AgentConnectionCreationTests: XCTestCase {
     private let preferenceKeys = [
         "weibei.agentCredentialProfiles.v1",
-        "weibei.agentCredentialActiveProfileID.v1",
+        "weibei.agentCredentialActiveProfileID.v1"
     ]
     private var savedPreferences: [Any?] = []
     private var storeFixture: (store: WorkspaceStore, root: URL)?
@@ -20,19 +20,13 @@ final class AgentConnectionCreationTests: XCTestCase {
         try super.setUpWithError()
         precondition(Thread.isMainThread)
         savedPreferences = preferenceKeys.map { UserDefaults.standard.object(forKey: $0) }
-        storeFixture = try MainActor.assumeIsolated {
+        storeFixture = MainActor.assumeIsolated {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("WeiBeiConnectionCreation-\(UUID().uuidString)")
-            let store = WorkspaceStore(
-                workspaceDirectory: root,
-                startsAtBlankEntries: true,
-                startsCourseFileMaintenance: false
-            )
+            let store = WorkspaceStore(workspaceDirectory: root, startsAtBlankEntries: true, startsCourseFileMaintenance: false)
             let original = AgentCredentialProfile(
-                name: "Synthetic original",
-                provider: .custom,
-                modelName: "synthetic-model",
-                baseURL: "https://old-gateway.example.test/v1"
+                name: "Synthetic original", provider: .custom,
+                modelName: "synthetic-model", baseURL: "https://old-gateway.example.test/v1"
             )
             store.agentCredentialProfiles = [original]
             AgentCredentialProfileStore.saveProfiles([original])
@@ -52,47 +46,12 @@ final class AgentConnectionCreationTests: XCTestCase {
     }
 
     @MainActor
-    private func assertRejected(
-        provider: AgentProviderID,
-        baseURL: String,
-        expectedError: AgentProviderEndpointError,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) throws {
-        let store = try XCTUnwrap(storeFixture, file: file, line: line).store
-        let profiles = store.agentCredentialProfiles
-        let active = store.activeAgentProfileID
-        let providerBefore = store.agentProviderID
-        let urlBefore = store.agentBaseURL
-        let modelBefore = store.modelName
-        let authBefore = store.agentAuthMethod
-        let persisted = UserDefaults.standard.data(forKey: preferenceKeys[0])
-        XCTAssertThrowsError(
-            try store.createAgentConnection(provider: provider, authMethod: .apiKey, baseURL: baseURL),
-            file: file,
-            line: line
-        ) { error in
-            XCTAssertEqual(error as? AgentProviderEndpointError, expectedError, file: file, line: line)
-        }
-        XCTAssertEqual(store.agentCredentialProfiles, profiles, file: file, line: line)
-        XCTAssertEqual(store.activeAgentProfileID, active, file: file, line: line)
-        XCTAssertEqual(store.agentProviderID, providerBefore, file: file, line: line)
-        XCTAssertEqual(store.agentBaseURL, urlBefore, file: file, line: line)
-        XCTAssertEqual(store.modelName, modelBefore, file: file, line: line)
-        XCTAssertEqual(store.agentAuthMethod, authBefore, file: file, line: line)
-        XCTAssertEqual(UserDefaults.standard.data(forKey: preferenceKeys[0]), persisted, file: file, line: line)
-        XCTAssertEqual(AgentCredentialProfileStore.activeProfileID(), active, file: file, line: line)
-    }
-
-    @MainActor
     func testBlankRequiredURLsLeaveOriginalConnectionUntouched() throws {
         let store = try XCTUnwrap(storeFixture).store
         for previous in [AgentProviderID.custom, .azureOpenAI] {
             store.setAgentProviderID(previous)
-            store.updateAgentBaseURL(previous == .custom
-                ? "https://old-gateway.example.test/v1" : "https://old-resource.openai.azure.com")
-            for provider in [AgentProviderID.azureOpenAI, .custom, .llamaCpp,
-                             .googleVertex, .cloudflareAIGateway, .cloudflareWorkersAI] {
+            store.updateAgentBaseURL(previous == .custom ? "https://old-gateway.example.test/v1" : "https://old-resource.openai.azure.com")
+            for provider in [AgentProviderID.azureOpenAI, .custom, .llamaCpp, .googleVertex, .cloudflareAIGateway, .cloudflareWorkersAI] {
                 for url in ["", "  \n "] {
                     try assertRejected(provider: provider, baseURL: url, expectedError: .missing)
                 }
@@ -105,18 +64,17 @@ final class AgentConnectionCreationTests: XCTestCase {
         let store = try XCTUnwrap(storeFixture).store
         for previous in [AgentProviderID.custom, .azureOpenAI] {
             store.setAgentProviderID(previous)
-            store.updateAgentBaseURL(previous == .custom
-                ? "https://old-gateway.example.test/v1" : "https://old-resource.openai.azure.com")
+            store.updateAgentBaseURL(previous == .custom ? "https://old-gateway.example.test/v1" : "https://old-resource.openai.azure.com")
             for provider in [AgentProviderID.azureOpenAI, .custom] {
-                for url in ["not a URL", "https://user:synthetic@example.test/v1",
-                            "https://example.test/v1?token=synthetic", "https://example.test/v1#fragment"] {
+                for url in [
+                    "not a URL",
+                    "https://user:synthetic@example.test/v1",
+                    "https://example.test/v1?token=synthetic",
+                    "https://example.test/v1#fragment"
+                ] {
                     try assertRejected(provider: provider, baseURL: url, expectedError: .invalid)
                 }
-                try assertRejected(
-                    provider: provider,
-                    baseURL: "http://public.example.test/v1",
-                    expectedError: .insecurePublicHTTP
-                )
+                try assertRejected(provider: provider, baseURL: "http://public.example.test/v1", expectedError: .insecurePublicHTTP)
             }
         }
     }
@@ -127,27 +85,15 @@ final class AgentConnectionCreationTests: XCTestCase {
         let store = fixture.store
         let original = store.agentCredentialProfiles[0]
         let id = try store.createAgentConnection(
-            provider: .azureOpenAI,
-            authMethod: .apiKey,
-            baseURL: "  HTTPS://Resource-B.openai.azure.com:443/  "
+            provider: .azureOpenAI, authMethod: .apiKey, baseURL: "  HTTPS://Resource-B.openai.azure.com:443/  "
         )
         XCTAssertEqual(store.activeAgentProfileID, id)
         XCTAssertEqual(store.agentProviderID, .azureOpenAI)
         XCTAssertEqual(store.agentBaseURL, "https://resource-b.openai.azure.com")
         XCTAssertEqual(store.agentCredentialProfiles[0], original)
-        let endpoint = try AgentProviderEndpoint(provider: store.agentProviderID, baseURL: store.agentBaseURL)
-        let credentials = NativeAgentCredentialStore(fileURL: fixture.root.appendingPathComponent("synthetic-credentials.json"))
-        try credentials.upsert(NativeAgentCredentialRecord(
-            provider: endpoint.credentialProviderID,
-            apiKey: "synthetic-new-key",
-            boundEndpoint: endpoint.baseURL
-        ))
-        let adapter = try await NativeLLMAdapterFactory.make(
-            provider: .azureOpenAI,
-            model: "synthetic-deployment",
-            endpoint: endpoint,
-            authMethod: .apiKey,
-            credentialStore: credentials
+
+        let (adapter, credentials, endpoint) = try await makeBoundAdapter(
+            provider: .azureOpenAI, model: "synthetic-deployment", apiKey: "synthetic-new-key", fixture: fixture
         )
         let responses = try XCTUnwrap(adapter as? OpenAIResponsesProvider)
         let request = responses.makeURLRequest(NativeLLMRequest(model: "synthetic-deployment", messages: []))
@@ -165,26 +111,12 @@ final class AgentConnectionCreationTests: XCTestCase {
         store.setAgentProviderID(.azureOpenAI)
         store.updateAgentBaseURL("https://old-resource.openai.azure.com")
         let original = store.agentCredentialProfiles[0]
-        try store.createAgentConnection(
-            provider: .custom,
-            authMethod: .apiKey,
-            baseURL: "https://new-gateway.example.test/v1/"
-        )
+        try store.createAgentConnection(provider: .custom, authMethod: .apiKey, baseURL: "https://new-gateway.example.test/v1/")
         XCTAssertEqual(store.agentBaseURL, "https://new-gateway.example.test/v1")
         XCTAssertEqual(store.agentCredentialProfiles[0], original)
-        let endpoint = try AgentProviderEndpoint(provider: .custom, baseURL: store.agentBaseURL)
-        let credentials = NativeAgentCredentialStore(fileURL: fixture.root.appendingPathComponent("synthetic-credentials.json"))
-        try credentials.upsert(NativeAgentCredentialRecord(
-            provider: endpoint.credentialProviderID,
-            apiKey: "synthetic-custom-key",
-            boundEndpoint: endpoint.baseURL
-        ))
-        let adapter = try await NativeLLMAdapterFactory.make(
-            provider: .custom,
-            model: "synthetic-model",
-            endpoint: endpoint,
-            authMethod: .apiKey,
-            credentialStore: credentials
+
+        let (adapter, _, _) = try await makeBoundAdapter(
+            provider: .custom, model: "synthetic-model", apiKey: "synthetic-custom-key", fixture: fixture
         )
         let completions = try XCTUnwrap(adapter as? OpenAIChatCompletionsProvider)
         let request = try completions.makeURLRequest(NativeLLMRequest(model: "synthetic-model", messages: []))
@@ -213,7 +145,10 @@ final class AgentConnectionCreationTests: XCTestCase {
             XCTAssertEqual(store.agentBaseURL, "")
             XCTAssertEqual(store.agentAuthMethod, auth)
             let endpoint = try AgentProviderEndpoint(provider: provider, baseURL: store.agentBaseURL)
-            XCTAssertEqual(NativeProviderRouting.resolvedBaseURL(provider: provider, endpoint: endpoint), NativeProviderRouting.route(provider).baseURL)
+            XCTAssertEqual(
+                NativeProviderRouting.resolvedBaseURL(provider: provider, endpoint: endpoint),
+                NativeProviderRouting.route(provider).baseURL
+            )
         }
         XCTAssertEqual(store.agentCredentialProfiles[0], original)
     }
@@ -224,11 +159,12 @@ final class AgentConnectionCreationTests: XCTestCase {
         try store.createAgentConnection(provider: .amazonBedrock, authMethod: .apiKey, baseURL: "")
         XCTAssertEqual(store.agentBaseURL, "")
         let defaultEndpoint = try AgentProviderEndpoint(provider: .amazonBedrock, baseURL: store.agentBaseURL)
-        XCTAssertEqual(NativeProviderRouting.resolvedBaseURL(provider: .amazonBedrock, endpoint: defaultEndpoint), NativeProviderRouting.route(.amazonBedrock).baseURL)
+        XCTAssertEqual(
+            NativeProviderRouting.resolvedBaseURL(provider: .amazonBedrock, endpoint: defaultEndpoint),
+            NativeProviderRouting.route(.amazonBedrock).baseURL
+        )
         try store.createAgentConnection(
-            provider: .amazonBedrock,
-            authMethod: .apiKey,
-            baseURL: "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1/"
+            provider: .amazonBedrock, authMethod: .apiKey, baseURL: "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1/"
         )
         XCTAssertEqual(store.agentBaseURL, "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1")
     }
@@ -250,8 +186,9 @@ final class AgentConnectionCreationTests: XCTestCase {
         let fixture = try XCTUnwrap(storeFixture)
         let existing = NativeAgentCredentialStore(fileURL: fixture.root.appendingPathComponent("existing-credentials.json"))
         let profile = AgentCredentialProfile(name: "Existing", provider: .openai, modelName: "chosen-model")
-        try existing.upsert(NativeAgentCredentialRecord(provider: profile.provider.credentialProviderID,
-                                                        apiKey: "synthetic-original-key"))
+        try existing.upsert(NativeAgentCredentialRecord(
+            provider: profile.provider.credentialProviderID, apiKey: "synthetic-original-key"
+        ))
         var draft: AgentAccountService? = AgentAccountService.connectionDraft()
         let temporaryStore = try XCTUnwrap(draft).connectionCredentialStore()
         XCTAssertTrue(try XCTUnwrap(draft).startAPIKeyLogin("synthetic-unconfirmed-key", provider: .openai))
@@ -275,8 +212,7 @@ final class AgentConnectionCreationTests: XCTestCase {
         store.replaceComposerDraft(question, for: session.id)
         let connectionID = UUID()
 
-        try store.createAgentConnection(id: connectionID, provider: .openaiCodex,
-                                        authMethod: .subscription, baseURL: "")
+        try store.createAgentConnection(id: connectionID, provider: .openaiCodex, authMethod: .subscription, baseURL: "")
         XCTAssertTrue(store.completeAgentSubscriptionLogin(provider: .openaiCodex, profileID: connectionID))
         store.updateModelName("chosen-model")
 
@@ -291,15 +227,8 @@ final class AgentConnectionCreationTests: XCTestCase {
         let store = try XCTUnwrap(storeFixture).store
         let target = try store.createAgentConnection(provider: .xai, authMethod: .apiKey, baseURL: "")
         let current = try store.createAgentConnection(provider: .openai, authMethod: .apiKey, baseURL: "")
-        let currentRunID = UUID()
-        let currentTask = Task<Void, Never> {
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
-        }
-        defer { currentTask.cancel() }
-        let currentRun = AgentConversationRun(chatID: currentRunID)
-        currentRun.agentRequestTask = currentTask
-        currentRun.credentialProviderID = AgentProviderID.openai.credentialProviderID
-        store.agentRuns[currentRunID] = currentRun
+        let currentRun = pendingRun(in: store, credentialProviderID: AgentProviderID.openai.credentialProviderID)
+        defer { currentRun.task.cancel() }
 
         XCTAssertTrue(store.completeAgentSubscriptionLogin(provider: .xai, profileID: target))
 
@@ -308,7 +237,7 @@ final class AgentConnectionCreationTests: XCTestCase {
         XCTAssertEqual(store.agentAuthMethod, .apiKey)
         XCTAssertEqual(store.agentCredentialProfiles.first(where: { $0.id == target })?.authMethod, .subscription)
         XCTAssertEqual(store.agentCredentialProfiles.first(where: { $0.id == current })?.authMethod, .apiKey)
-        XCTAssertFalse(currentTask.isCancelled)
+        XCTAssertFalse(currentRun.task.isCancelled)
     }
 
     @MainActor
@@ -342,41 +271,29 @@ final class AgentConnectionCreationTests: XCTestCase {
         let other = pendingRun(in: store, credentialProviderID: AgentProviderID.openai.credentialProviderID)
         defer { current.task.cancel(); other.task.cancel() }
 
-        NotificationCenter.default.post(name: .weiBeiAgentCredentialsDidChange, object: nil,
-            userInfo: ["provider": currentCredential, "type": AgentCredentialType.apiKey.rawValue])
-
-        XCTAssertTrue(current.task.isCancelled)
-        XCTAssertFalse(other.task.isCancelled)
-        await store.waitForAgentRequestsToStop()
-        XCTAssertFalse(store.isAgentRunning(in: current.id))
-        XCTAssertTrue(store.isAgentRunning(in: other.id))
-        store.cancelAllAgentRequests()
-        await store.waitForAgentRequestsToStop()
+        NotificationCenter.default.post(
+            name: .weiBeiAgentCredentialsDidChange, object: nil,
+            userInfo: ["provider": currentCredential, "type": AgentCredentialType.apiKey.rawValue]
+        )
+        await assertOnlyCancelled(current, keeping: other, in: store)
     }
 
     @MainActor
     func testSelectingNewOAuthConnectionKeepsOtherProvidersRunAlive() async throws {
         let store = try XCTUnwrap(storeFixture).store
-        let originalCredential = AgentProviderReadiness.activeCredentialProviderID(for: store)
-        let original = pendingRun(in: store, credentialProviderID: originalCredential)
+        let original = pendingRun(in: store, credentialProviderID: AgentProviderReadiness.activeCredentialProviderID(for: store))
         let target = try store.createAgentConnection(provider: .openaiCodex, authMethod: .subscription, baseURL: "")
         let targetRun = pendingRun(in: store, credentialProviderID: AgentProviderID.openaiCodex.credentialProviderID)
         defer { original.task.cancel(); targetRun.task.cancel() }
 
         XCTAssertTrue(store.completeAgentSubscriptionLogin(provider: .openaiCodex, profileID: target))
-
-        XCTAssertFalse(original.task.isCancelled)
-        XCTAssertTrue(targetRun.task.isCancelled)
-        await store.waitForAgentRequestsToStop()
-        XCTAssertTrue(store.isAgentRunning(in: original.id))
-        XCTAssertFalse(store.isAgentRunning(in: targetRun.id))
-        store.cancelAllAgentRequests()
-        await store.waitForAgentRequestsToStop()
+        await assertOnlyCancelled(targetRun, keeping: original, in: store)
     }
 
     @MainActor
     func testDeletingLastConnectionPersistsAnEmptyListAndAllowsAddingAgain() throws {
-        let store = try XCTUnwrap(storeFixture).store
+        let fixture = try XCTUnwrap(storeFixture)
+        let store = fixture.store
         while let profile = store.agentCredentialProfiles.first {
             store.selectAgentCredentialProfile(profile.id)
             store.deleteActiveAgentCredentialProfile()
@@ -385,11 +302,13 @@ final class AgentConnectionCreationTests: XCTestCase {
         XCTAssertTrue(AgentCredentialProfileStore.loadProfiles().isEmpty)
         XCTAssertNil(AgentCredentialProfileStore.activeProfileID())
         XCTAssertTrue(store.modelName.isEmpty)
-        let reopened = WorkspaceStore(workspaceDirectory: try XCTUnwrap(storeFixture).root.appendingPathComponent("reopened"),
-            startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+
+        let reopened = WorkspaceStore(
+            workspaceDirectory: fixture.root.appendingPathComponent("reopened"),
+            startsAtBlankEntries: true, startsCourseFileMaintenance: false
+        )
         XCTAssertTrue(reopened.agentCredentialProfiles.isEmpty)
-        let created = try reopened.createAgentConnection(provider: .custom, authMethod: .apiKey,
-            baseURL: "https://new.example.test/v1")
+        let created = try reopened.createAgentConnection(provider: .custom, authMethod: .apiKey, baseURL: "https://new.example.test/v1")
         XCTAssertEqual(reopened.agentCredentialProfiles.map(\.id), [created])
         XCTAssertEqual(reopened.activeAgentProfileID, created)
     }
@@ -398,23 +317,14 @@ final class AgentConnectionCreationTests: XCTestCase {
     func testOtherCredentialChangeStopsOnlyItsBackgroundRun() async throws {
         let store = try XCTUnwrap(storeFixture).store
         let currentCredential = AgentProviderReadiness.activeCredentialProviderID(for: store)
-        let changedCredential = try AgentProviderEndpoint(
-            provider: .custom, baseURL: "https://other-gateway.example.test/v1"
-        ).credentialProviderID
+        let changedCredential = try AgentProviderEndpoint(provider: .custom, baseURL: "https://other-gateway.example.test/v1").credentialProviderID
         XCTAssertNotEqual(currentCredential, changedCredential)
         let current = pendingRun(in: store, credentialProviderID: currentCredential)
         let background = pendingRun(in: store, credentialProviderID: changedCredential)
         defer { current.task.cancel(); background.task.cancel() }
 
         XCTAssertFalse(store.handleAgentCredentialChange(providerID: changedCredential))
-
-        XCTAssertFalse(current.task.isCancelled)
-        XCTAssertTrue(background.task.isCancelled)
-        await store.waitForAgentRequestsToStop()
-        XCTAssertTrue(store.isAgentRunning(in: current.id))
-        XCTAssertFalse(store.isAgentRunning(in: background.id))
-        store.cancelAllAgentRequests()
-        await store.waitForAgentRequestsToStop()
+        await assertOnlyCancelled(background, keeping: current, in: store)
     }
 
     @MainActor
@@ -426,22 +336,14 @@ final class AgentConnectionCreationTests: XCTestCase {
         defer { current.task.cancel(); background.task.cancel() }
 
         XCTAssertTrue(store.handleAgentCredentialChange(providerID: currentCredential))
-
-        XCTAssertTrue(current.task.isCancelled)
-        XCTAssertFalse(background.task.isCancelled)
-        await store.waitForAgentRequestsToStop()
-        XCTAssertFalse(store.isAgentRunning(in: current.id))
-        XCTAssertTrue(store.isAgentRunning(in: background.id))
-        store.cancelAllAgentRequests()
-        await store.waitForAgentRequestsToStop()
+        await assertOnlyCancelled(current, keeping: background, in: store)
     }
 
     @MainActor
     func testUnidentifiedCredentialChangePreservesActiveRequests() async throws {
         let store = try XCTUnwrap(storeFixture).store
         for providerID in [nil, " \n", "unrecognized-credential-identity"] as [String?] {
-            let run = pendingRun(in: store,
-                credentialProviderID: AgentProviderReadiness.activeCredentialProviderID(for: store))
+            let run = pendingRun(in: store, credentialProviderID: AgentProviderReadiness.activeCredentialProviderID(for: store))
             defer { run.task.cancel() }
 
             XCTAssertTrue(store.handleAgentCredentialChange(providerID: providerID))
@@ -455,8 +357,7 @@ final class AgentConnectionCreationTests: XCTestCase {
     @MainActor
     func testKnownCredentialChangeDoesNotCancelAnUnidentifiedRun() async throws {
         let store = try XCTUnwrap(storeFixture).store
-        let known = pendingRun(in: store,
-            credentialProviderID: AgentProviderReadiness.activeCredentialProviderID(for: store))
+        let known = pendingRun(in: store, credentialProviderID: AgentProviderReadiness.activeCredentialProviderID(for: store))
         let unknown = pendingRun(in: store, credentialProviderID: " \n")
         defer { known.task.cancel(); unknown.task.cancel() }
 
@@ -480,6 +381,7 @@ final class AgentConnectionCreationTests: XCTestCase {
             return StudyAgentReply(text: "Synthetic response")
         }
         defer { store.selfCheckAgentResponder = nil; store.cancelAllAgentRequests() }
+
         let session = try XCTUnwrap(store.createStudySession(courseID: nil))
         store.agentDraft = "Synthetic credential isolation question"
         XCTAssertNil(store.askAgent())
@@ -488,9 +390,7 @@ final class AgentConnectionCreationTests: XCTestCase {
         XCTAssertEqual(run.credentialProviderID, originalCredential)
         await fulfillment(of: [started], timeout: 8)
 
-        try store.createAgentConnection(provider: .custom, authMethod: .apiKey,
-            baseURL: "https://new-gateway.example.test/v1")
-
+        try store.createAgentConnection(provider: .custom, authMethod: .apiKey, baseURL: "https://new-gateway.example.test/v1")
         XCTAssertNotEqual(AgentProviderReadiness.activeCredentialProviderID(for: store), originalCredential)
         XCTAssertEqual(run.credentialProviderID, originalCredential)
         XCTAssertFalse(store.handleAgentCredentialChange(providerID: originalCredential))
@@ -499,9 +399,39 @@ final class AgentConnectionCreationTests: XCTestCase {
         XCTAssertFalse(store.isAgentRunning(in: session.id))
     }
 
+    // MARK: - Helpers
+
     @MainActor
-    private func pendingRun(in store: WorkspaceStore, credentialProviderID: String?)
-        -> (id: UUID, task: Task<Void, Never>) {
+    private func assertRejected(provider: AgentProviderID, baseURL: String, expectedError: AgentProviderEndpointError, file: StaticString = #filePath, line: UInt = #line) throws {
+        let store = try XCTUnwrap(storeFixture, file: file, line: line).store
+        let profiles = store.agentCredentialProfiles
+        let active = store.activeAgentProfileID
+        let (providerBefore, urlBefore, modelBefore, authBefore) = (store.agentProviderID, store.agentBaseURL, store.modelName, store.agentAuthMethod)
+        let persisted = UserDefaults.standard.data(forKey: preferenceKeys[0])
+        XCTAssertThrowsError(try store.createAgentConnection(provider: provider, authMethod: .apiKey, baseURL: baseURL), file: file, line: line) {
+            XCTAssertEqual($0 as? AgentProviderEndpointError, expectedError, file: file, line: line)
+        }
+        XCTAssertEqual(store.agentCredentialProfiles, profiles, file: file, line: line)
+        XCTAssertEqual(store.activeAgentProfileID, active, file: file, line: line)
+        XCTAssertEqual(store.agentProviderID, providerBefore, file: file, line: line)
+        XCTAssertEqual(store.agentBaseURL, urlBefore, file: file, line: line)
+        XCTAssertEqual(store.modelName, modelBefore, file: file, line: line)
+        XCTAssertEqual(store.agentAuthMethod, authBefore, file: file, line: line)
+        XCTAssertEqual(UserDefaults.standard.data(forKey: preferenceKeys[0]), persisted, file: file, line: line)
+        XCTAssertEqual(AgentCredentialProfileStore.activeProfileID(), active, file: file, line: line)
+    }
+
+    @MainActor
+    private func makeBoundAdapter(provider: AgentProviderID, model: String, apiKey: String, fixture: (store: WorkspaceStore, root: URL)) async throws -> (NativeLLMAdapter, NativeAgentCredentialStore, AgentProviderEndpoint) {
+        let endpoint = try AgentProviderEndpoint(provider: provider, baseURL: fixture.store.agentBaseURL)
+        let credentials = NativeAgentCredentialStore(fileURL: fixture.root.appendingPathComponent("synthetic-credentials.json"))
+        try credentials.upsert(NativeAgentCredentialRecord(provider: endpoint.credentialProviderID, apiKey: apiKey, boundEndpoint: endpoint.baseURL))
+        let adapter = try await NativeLLMAdapterFactory.make(provider: provider, model: model, endpoint: endpoint, authMethod: .apiKey, credentialStore: credentials)
+        return (adapter, credentials, endpoint)
+    }
+
+    @MainActor
+    private func pendingRun(in store: WorkspaceStore, credentialProviderID: String?) -> (id: UUID, task: Task<Void, Never>) {
         let id = UUID()
         let task = Task<Void, Never> { try? await Task.sleep(nanoseconds: 60_000_000_000) }
         let run = AgentConversationRun(chatID: id)
@@ -509,5 +439,16 @@ final class AgentConnectionCreationTests: XCTestCase {
         run.agentRequestTask = task
         store.agentRuns[id] = run
         return (id, task)
+    }
+
+    @MainActor
+    private func assertOnlyCancelled(_ cancelled: (id: UUID, task: Task<Void, Never>), keeping kept: (id: UUID, task: Task<Void, Never>), in store: WorkspaceStore, file: StaticString = #filePath, line: UInt = #line) async {
+        XCTAssertTrue(cancelled.task.isCancelled, file: file, line: line)
+        XCTAssertFalse(kept.task.isCancelled, file: file, line: line)
+        await store.waitForAgentRequestsToStop()
+        XCTAssertFalse(store.isAgentRunning(in: cancelled.id), file: file, line: line)
+        XCTAssertTrue(store.isAgentRunning(in: kept.id), file: file, line: line)
+        store.cancelAllAgentRequests()
+        await store.waitForAgentRequestsToStop()
     }
 }

@@ -1,284 +1,157 @@
+import Darwin
 import Foundation
 
 /// Silent per-note backup ring used before overwriting external Markdown.
-///
-/// Layout: `<root>/<sanitizedItemID>/<ISO8601 timestamp>.md`
-/// Default root: `~/Library/Application Support/WeiBei/Backups`
-///
-/// Limits: keep the newest `maxBackupsPerNote` entries per note, and drop the
-/// oldest entries across the whole ring until total size ≤ `maxTotalBytes`.
-/// All writes use atomic replace so a crash never leaves a half-written backup.
 public enum NoteBackupRing {
-    public static let maxBackupsPerNote = 20
-    public static let maxTotalBytes: Int64 = 50 * 1_024 * 1_024
-    public static let subdirectoryName = "Backups"
+    public static let maxBackupsPerNote = 20, maxTotalBytes: Int64 = 50 * 1_024 * 1_024, subdirectoryName = "Backups"
 
     public struct Entry: Equatable, Sendable {
         public var url: URL
         public var itemID: String
         public var timestamp: Date
         public var byteCount: Int64
-
-        public init(url: URL, itemID: String, timestamp: Date, byteCount: Int64) {
-            self.url = url
-            self.itemID = itemID
-            self.timestamp = timestamp
-            self.byteCount = byteCount
-        }
+        public init(url: URL, itemID: String, timestamp: Date, byteCount: Int64) { (self.url, self.itemID, self.timestamp, self.byteCount) = (url, itemID, timestamp, byteCount) }
     }
+
+    private static let allowedIDScalars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+    private static let trimIDSet = CharacterSet(charactersIn: "._"), lock = NSLock()
+    private static var trackedBytesByRoot: [String: Int64] = [:]
+    private static let fallbackISOFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let fallbackISOPlain = ISO8601DateFormatter()
+    private static let emptyIDError = NSError(domain: "WeiBei.NoteBackupRing", code: 1, userInfo: [NSLocalizedDescriptionKey: "备份环需要非空笔记 ID"])
 
     public static func defaultRootURL(fileManager: FileManager = .default) -> URL {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        return base
-            .appendingPathComponent("WeiBei", isDirectory: true)
-            .appendingPathComponent(subdirectoryName, isDirectory: true)
+        (fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)).appendingPathComponent("WeiBei/\(subdirectoryName)", isDirectory: true)
     }
 
-    /// Copy the current on-disk file into the ring before overwriting it.
-    /// Returns `nil` when the source is missing (nothing to protect).
     @discardableResult
-    public static func capture(
-        sourceURL: URL,
-        itemID: String,
-        rootURL: URL,
-        now: Date = Date(),
-        fileManager: FileManager = .default
-    ) throws -> Entry? {
-        let sanitizedID = sanitizeItemID(itemID)
-        guard !sanitizedID.isEmpty else {
-            throw error(code: 1, message: "备份环需要非空笔记 ID")
-        }
-        guard fileManager.fileExists(atPath: sourceURL.path) else {
-            return nil
-        }
-
-        let data = try Data(contentsOf: sourceURL, options: [.mappedIfSafe])
-        let noteDirectory = rootURL.appendingPathComponent(sanitizedID, isDirectory: true)
-        try fileManager.createDirectory(at: noteDirectory, withIntermediateDirectories: true)
-
-        let fileName = backupFileName(for: now, existing: existingBackupURLs(in: noteDirectory, fileManager: fileManager))
-        let targetURL = noteDirectory.appendingPathComponent(fileName)
-        try data.write(to: targetURL, options: [.atomic])
-
-        let entry = Entry(
-            url: targetURL,
-            itemID: sanitizedID,
-            timestamp: now,
-            byteCount: Int64(data.count)
-        )
-        try prune(rootURL: rootURL, fileManager: fileManager)
-        return entry
+    public static func capture(sourceURL: URL, itemID: String, rootURL: URL, now: Date = Date(), fileManager: FileManager = .default) throws -> Entry? {
+        guard !sanitizeItemID(itemID).isEmpty else { throw emptyIDError }
+        guard fileManager.fileExists(atPath: sourceURL.path) else { return nil }
+        return try capture(content: Data(contentsOf: sourceURL, options: [.mappedIfSafe]), itemID: itemID, rootURL: rootURL, now: now, fileManager: fileManager)
     }
 
-    /// Capture raw content (used when the caller already holds the bytes that will be replaced).
     @discardableResult
-    public static func capture(
-        content: Data,
-        itemID: String,
-        rootURL: URL,
-        now: Date = Date(),
-        fileManager: FileManager = .default
-    ) throws -> Entry {
+    public static func capture(content: Data, itemID: String, rootURL: URL, now: Date = Date(), fileManager: FileManager = .default) throws -> Entry {
         let sanitizedID = sanitizeItemID(itemID)
-        guard !sanitizedID.isEmpty else {
-            throw error(code: 1, message: "备份环需要非空笔记 ID")
-        }
-
+        guard !sanitizedID.isEmpty else { throw emptyIDError }
         let noteDirectory = rootURL.appendingPathComponent(sanitizedID, isDirectory: true)
         try fileManager.createDirectory(at: noteDirectory, withIntermediateDirectories: true)
-
-        let fileName = backupFileName(for: now, existing: existingBackupURLs(in: noteDirectory, fileManager: fileManager))
-        let targetURL = noteDirectory.appendingPathComponent(fileName)
+        let existing = Set(((try? fileManager.contentsOfDirectory(atPath: noteDirectory.path)) ?? []).filter { !$0.hasPrefix(".") })
+        let targetURL = noteDirectory.appendingPathComponent(backupFileName(for: now, existing: existing))
         try content.write(to: targetURL, options: [.atomic])
+        let entry = Entry(url: targetURL, itemID: sanitizedID, timestamp: now, byteCount: Int64(content.count))
 
-        let entry = Entry(
-            url: targetURL,
-            itemID: sanitizedID,
-            timestamp: now,
-            byteCount: Int64(content.count)
-        )
-        try prune(rootURL: rootURL, fileManager: fileManager)
+        let noteEntries = try entries(in: noteDirectory, itemID: sanitizedID, fileManager: fileManager).sorted { $0.timestamp > $1.timestamp }
+        let kept = noteEntries.prefix(maxBackupsPerNote), dropped = noteEntries.dropFirst(maxBackupsPerNote)
+        dropped.forEach { try? fileManager.removeItem(at: $0.url) }
+        let noteBytes = kept.reduce(Int64(0)) { $0 + $1.byteCount }, removedBytes = dropped.reduce(Int64(0)) { $0 + $1.byteCount }
+        let rootKey = rootURL.standardizedFileURL.path
+        let estimated = lock.withLock { trackedBytesByRoot[rootKey] }.map { max(noteBytes, $0 + entry.byteCount - removedBytes) } ?? totalRingBytes(rootURL: rootURL, skipNoteID: sanitizedID, seedBytes: noteBytes, fileManager: fileManager)
+        lock.withLock { trackedBytesByRoot[rootKey] = estimated }
+        if estimated > maxTotalBytes { try prune(rootURL: rootURL, fileManager: fileManager) }
         return entry
     }
 
-    public static func list(
-        itemID: String,
-        rootURL: URL,
-        fileManager: FileManager = .default
-    ) throws -> [Entry] {
-        let sanitizedID = sanitizeItemID(itemID)
-        let noteDirectory = rootURL.appendingPathComponent(sanitizedID, isDirectory: true)
-        guard fileManager.fileExists(atPath: noteDirectory.path) else {
-            return []
-        }
-        return try entries(in: noteDirectory, itemID: sanitizedID, fileManager: fileManager)
-            .sorted { $0.timestamp > $1.timestamp }
+    public static func list(itemID: String, rootURL: URL, fileManager: FileManager = .default) throws -> [Entry] {
+        let sanitizedID = sanitizeItemID(itemID), dir = rootURL.appendingPathComponent(sanitizedID, isDirectory: true)
+        return fileManager.fileExists(atPath: dir.path) ? try entries(in: dir, itemID: sanitizedID, fileManager: fileManager).sorted { $0.timestamp > $1.timestamp } : []
     }
 
-    public static func listAll(
-        rootURL: URL,
-        fileManager: FileManager = .default
-    ) throws -> [Entry] {
-        guard fileManager.fileExists(atPath: rootURL.path) else {
-            return []
-        }
-        let noteDirs = try fileManager.contentsOfDirectory(
-            at: rootURL,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        )
-        var result: [Entry] = []
-        for dir in noteDirs {
-            var isDirectory: ObjCBool = false
-            guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDirectory),
-                  isDirectory.boolValue else {
-                continue
-            }
-            let itemID = dir.lastPathComponent
-            result.append(contentsOf: try entries(in: dir, itemID: itemID, fileManager: fileManager))
-        }
-        return result.sorted { $0.timestamp > $1.timestamp }
+    public static func listAll(rootURL: URL, fileManager: FileManager = .default) throws -> [Entry] {
+        try noteDirectories(in: rootURL, fileManager: fileManager).flatMap { try entries(in: $0, itemID: $0.lastPathComponent, fileManager: fileManager) }.sorted { $0.timestamp > $1.timestamp }
     }
 
-    /// Drop oldest backups until per-note and total-size limits hold.
-    public static func prune(
-        rootURL: URL,
-        fileManager: FileManager = .default
-    ) throws {
+    public static func prune(rootURL: URL, fileManager: FileManager = .default) throws {
         guard fileManager.fileExists(atPath: rootURL.path) else { return }
-
-        var all = try listAll(rootURL: rootURL, fileManager: fileManager)
-        // Per-note cap: keep newest N.
-        var keptByNote: [String: [Entry]] = [:]
-        for entry in all.sorted(by: { $0.timestamp > $1.timestamp }) {
-            var list = keptByNote[entry.itemID] ?? []
-            if list.count < maxBackupsPerNote {
-                list.append(entry)
-                keptByNote[entry.itemID] = list
-            } else {
-                try? fileManager.removeItem(at: entry.url)
-            }
+        var kept: [Entry] = [], countByNote: [String: Int] = [:]
+        for entry in try listAll(rootURL: rootURL, fileManager: fileManager) {
+            if countByNote[entry.itemID, default: 0] < maxBackupsPerNote {
+                countByNote[entry.itemID, default: 0] += 1
+                kept.append(entry)
+            } else { try? fileManager.removeItem(at: entry.url) }
         }
-        all = keptByNote.values.flatMap { $0 }.sorted { $0.timestamp > $1.timestamp }
-
-        // Global size cap: drop oldest until under budget.
-        var total = all.reduce(Int64(0)) { $0 + $1.byteCount }
-        if total <= maxTotalBytes {
-            removeEmptyNoteDirectories(rootURL: rootURL, fileManager: fileManager)
-            return
-        }
-        for entry in all.sorted(by: { $0.timestamp < $1.timestamp }) {
-            guard total > maxTotalBytes else { break }
+        var total = kept.reduce(Int64(0)) { $0 + $1.byteCount }
+        for entry in kept.reversed() where total > maxTotalBytes {
             try? fileManager.removeItem(at: entry.url)
             total -= entry.byteCount
         }
-        removeEmptyNoteDirectories(rootURL: rootURL, fileManager: fileManager)
+        for dir in (try? noteDirectories(in: rootURL, fileManager: fileManager)) ?? [] where ((try? fileManager.contentsOfDirectory(atPath: dir.path)) ?? []).isEmpty { try? fileManager.removeItem(at: dir) }
+        lock.withLock { trackedBytesByRoot[rootURL.standardizedFileURL.path] = total }
     }
-
-    // MARK: - Helpers
 
     public static func sanitizeItemID(_ raw: String) -> String {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
-        let mapped = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
-        let collapsed = String(mapped)
-            .replacingOccurrences(of: "_+", with: "_", options: .regularExpression)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "._"))
-        if collapsed.isEmpty {
-            return "item"
-        }
-        return String(collapsed.prefix(120))
-    }
-
-    private static func backupFileName(for date: Date, existing: [URL]) -> String {
-        let formatter = isoFormatter
-        var base = formatter.string(from: date) + ".md"
-        // ISO8601 may contain ":" which is fine on APFS; still avoid collisions within the same second.
-        if !existing.contains(where: { $0.lastPathComponent == base }) {
-            return base
-        }
-        var index = 2
-        while true {
-            let candidate = formatter.string(from: date) + "-\(index).md"
-            if !existing.contains(where: { $0.lastPathComponent == candidate }) {
-                return candidate
+        var result = "", prevUnderscore = false
+        for scalar in raw.unicodeScalars {
+            if allowedIDScalars.contains(scalar) && scalar != "_" {
+                result.unicodeScalars.append(scalar)
+                prevUnderscore = false
+            } else if !prevUnderscore {
+                result.append("_")
+                prevUnderscore = true
             }
-            index += 1
+        }
+        let trimmed = result.trimmingCharacters(in: trimIDSet)
+        return trimmed.isEmpty ? "item" : String(trimmed.prefix(120))
+    }
+
+    private static func noteDirectories(in rootURL: URL, fileManager: FileManager) throws -> [URL] {
+        guard fileManager.fileExists(atPath: rootURL.path) else { return [] }
+        return try fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]).filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+    }
+
+    private static func totalRingBytes(rootURL: URL, skipNoteID: String, seedBytes: Int64, fileManager: FileManager) -> Int64 {
+        ((try? noteDirectories(in: rootURL, fileManager: fileManager)) ?? []).filter { $0.lastPathComponent != skipNoteID }.reduce(seedBytes) { total, dir in
+            total + ((try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles])) ?? []).filter { $0.pathExtension.lowercased() == "md" }.reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
         }
     }
 
-    private static var isoFormatter: ISO8601DateFormatter {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
+    private static func backupFileName(for date: Date, existing: Set<String>) -> String {
+        let (q, r) = Int64((date.timeIntervalSince1970 * 1000).rounded()).quotientAndRemainder(dividingBy: 1000)
+        var secs = time_t(r < 0 ? q - 1 : q), t = Darwin.tm()
+        gmtime_r(&secs, &t)
+        let stamp = String(format: "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", Int(t.tm_year) + 1900, Int(t.tm_mon) + 1, Int(t.tm_mday), Int(t.tm_hour), Int(t.tm_min), Int(t.tm_sec), Int(r < 0 ? r + 1000 : r))
+        if !existing.contains("\(stamp).md") { return "\(stamp).md" }
+        var index = 2
+        while existing.contains("\(stamp)-\(index).md") { index += 1 }
+        return "\(stamp)-\(index).md"
     }
 
-    private static func existingBackupURLs(in noteDirectory: URL, fileManager: FileManager) -> [URL] {
-        (try? fileManager.contentsOfDirectory(
-            at: noteDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )) ?? []
-    }
-
-    private static func entries(
-        in noteDirectory: URL,
-        itemID: String,
-        fileManager: FileManager
-    ) throws -> [Entry] {
-        let urls = try fileManager.contentsOfDirectory(
-            at: noteDirectory,
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        )
-        return urls.compactMap { url -> Entry? in
+    private static func entries(in dir: URL, itemID: String, fileManager: FileManager) throws -> [Entry] {
+        try fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles]).compactMap { url in
             guard url.pathExtension.lowercased() == "md" else { return nil }
             let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            let byteCount = Int64(values?.fileSize ?? 0)
-            let timestamp = timestamp(fromFileName: url.lastPathComponent)
-                ?? values?.contentModificationDate
-                ?? Date.distantPast
-            return Entry(url: url, itemID: itemID, timestamp: timestamp, byteCount: byteCount)
+            return Entry(url: url, itemID: itemID, timestamp: parseTimestamp(fromFileName: url.lastPathComponent) ?? values?.contentModificationDate ?? .distantPast, byteCount: Int64(values?.fileSize ?? 0))
         }
     }
 
-    private static func timestamp(fromFileName name: String) -> Date? {
-        let stem = (name as NSString).deletingPathExtension
-        // Strip optional "-N" collision suffix.
-        let core = stem.replacingOccurrences(
-            of: "-\\d+$",
-            with: "",
-            options: .regularExpression
-        )
-        return isoFormatter.date(from: core) ?? ISO8601DateFormatter().date(from: core)
-    }
-
-    private static func removeEmptyNoteDirectories(rootURL: URL, fileManager: FileManager) {
-        guard let dirs = try? fileManager.contentsOfDirectory(
-            at: rootURL,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
-        for dir in dirs {
-            var isDirectory: ObjCBool = false
-            guard fileManager.fileExists(atPath: dir.path, isDirectory: &isDirectory),
-                  isDirectory.boolValue else {
-                continue
+    private static func parseTimestamp(fromFileName name: String) -> Date? {
+        var core = name.lastIndex(of: ".").map { name[..<$0] } ?? name[...]
+        if let dash = core.lastIndex(of: "-"), dash > core.startIndex, !core[core.index(after: dash)...].isEmpty, core[core.index(after: dash)...].allSatisfy({ $0.isASCII && $0.isNumber }) { core = core[..<dash] }
+        let b = Array(core.utf8)
+        func digits(_ start: Int, _ count: Int) -> Int? {
+            guard (1...9).contains(count) else { return nil }
+            var acc = 0
+            for i in start..<(start + count) {
+                let d = Int(b[i]) - 48
+                guard (0...9).contains(d) else { return nil }
+                acc = acc * 10 + d
             }
-            let remaining = (try? fileManager.contentsOfDirectory(atPath: dir.path)) ?? []
-            if remaining.isEmpty {
-                try? fileManager.removeItem(at: dir)
-            }
+            return acc
         }
-    }
-
-    private static func error(code: Int, message: String) -> NSError {
-        NSError(
-            domain: "WeiBei.NoteBackupRing",
-            code: code,
-            userInfo: [NSLocalizedDescriptionKey: message]
-        )
+        if b.count >= 20, b[4] == 45, b[7] == 45, b[10] == 84, (b[13] == 58 || b[13] == 45), (b[16] == 58 || b[16] == 45), (b[b.count - 1] == 90 || b[b.count - 1] == 122),
+           let yr = digits(0, 4), let mo = digits(5, 2), let dy = digits(8, 2), let hr = digits(11, 2), let mn = digits(14, 2), let sc = digits(17, 2),
+           (1...12).contains(mo), (1...31).contains(dy), (0...23).contains(hr), (0...59).contains(mn), (0...60).contains(sc),
+           let frac: Double = b.count == 20 ? Double?(0) : (b[19] == 46 ? digits(20, b.count - 21).map { Double($0) / pow(10.0, Double(b.count - 21)) } : nil) {
+            let y = mo <= 2 ? yr - 1 : yr, era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400
+            let days = Int64(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + dy - 719_469)
+            return Date(timeIntervalSince1970: Double(days * 86_400 + Int64(hr * 3600 + mn * 60 + sc)) + frac)
+        }
+        let str = String(core)
+        return lock.withLock { fallbackISOFractional.date(from: str) ?? fallbackISOPlain.date(from: str) }
     }
 }

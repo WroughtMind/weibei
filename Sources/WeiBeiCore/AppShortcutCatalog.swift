@@ -1,330 +1,152 @@
 #if targetEnvironment(macCatalyst)
 import UIKit
 public typealias AppShortcutModifiers = UIKeyModifierFlags
-
-extension UIKeyModifierFlags {
-    public static var option: Self { .alternate }
-}
+extension UIKeyModifierFlags { public static var option: Self { .alternate } }
 #else
 import AppKit
 public typealias AppShortcutModifiers = NSEvent.ModifierFlags
 #endif
 import Foundation
 
-// MARK: - Customizable app shortcuts
-//
-// Defaults match the historical hard-coded chords in WorkspaceStore.handleAppShortcut.
-// Settings can rebind any of these; overrides persist in UserDefaults.
-
 public enum AppShortcutID: String, CaseIterable, Identifiable, Codable, Sendable {
-    case commandPalette
-    case newConversation
-    case toggleAppearance
-    case navigateBack
-    case navigateForward
-    case courseIndex
-    case searchInMaterial
-    case focusLibrary
-    case focusReader
-    case focusNotes
-    case focusChat
-    case previousMaterial
-    case nextMaterial
-    case selectionPrompt
-    case hideChatOverlay
-    case applyAgentAnswerToNote
-    case replaceNoteSelection
-    case applyAgentPatchToEditor
-    case copyCurrentReference
-    case submitAgentDraft
+    case commandPalette, newConversation, toggleAppearance, navigateBack, navigateForward
+    case courseIndex, searchInMaterial, focusLibrary, focusReader, focusNotes, focusChat
+    case previousMaterial, nextMaterial, selectionPrompt, hideChatOverlay
+    case applyAgentAnswerToNote, replaceNoteSelection, applyAgentPatchToEditor
+    case copyCurrentReference, submitAgentDraft
 
     public var id: String { rawValue }
-
-    public func title(language: WeiBeiInterfaceLanguage) -> String {
+    private var spec: (zh: String, en: String, group: AppShortcutGroup, key: String, modifiers: AppShortcutModifiers) {
         switch self {
-        case .commandPalette: return language.text("命令面板", "Command Palette")
-        case .newConversation: return language.text("新建对话", "New Chat")
-        case .toggleAppearance: return language.text("切换深浅色", "Toggle Light and Dark")
-        case .navigateBack: return language.text("后退", "Back")
-        case .navigateForward: return language.text("前进", "Forward")
-        case .courseIndex: return language.text("课程栏", "Course sidebar")
-        case .searchInMaterial: return language.text("在文稿中查找", "Find in document")
-        case .focusLibrary: return language.text("聚焦课程栏", "Focus course sidebar")
-        case .focusReader: return language.text("聚焦阅读", "Focus Reader")
-        case .focusNotes: return language.text("聚焦笔记", "Focus Notes")
-        case .focusChat: return language.text("聚焦对话", "Focus Chat")
-        case .previousMaterial: return language.text("上一份文稿", "Previous document")
-        case .nextMaterial: return language.text("下一份文稿", "Next document")
-        case .selectionPrompt: return language.text("选区轻提示", "Selection Prompt")
-        case .hideChatOverlay: return language.text("关闭选区浮层", "Close Selection Panel")
-        case .applyAgentAnswerToNote: return language.text("插入回答到笔记", "Insert Answer into Note")
-        case .replaceNoteSelection: return language.text("替换笔记选区", "Replace Note Selection")
-        case .applyAgentPatchToEditor: return language.text("追加回答到笔记末尾", "Append Answer to End of Note")
-        case .copyCurrentReference: return language.text("复制当前引用", "Copy Current Reference")
-        case .submitAgentDraft: return language.text("发送问题", "Send question")
+        case .commandPalette: ("命令面板", "Command Palette", .global, "k", .command)
+        case .newConversation: ("新建对话", "New Chat", .global, "n", [.command, .shift])
+        case .toggleAppearance: ("切换深浅色", "Toggle Light and Dark", .global, "t", [.command, .control])
+        case .navigateBack: ("后退", "Back", .global, "[", .command)
+        case .navigateForward: ("前进", "Forward", .global, "]", .command)
+        case .courseIndex: ("课程栏", "Course sidebar", .navigation, "b", [.command, .option])
+        case .searchInMaterial: ("在文稿中查找", "Find in document", .navigation, "f", .command)
+        case .focusLibrary: ("聚焦课程栏", "Focus course sidebar", .navigation, "1", .command)
+        case .focusReader: ("聚焦阅读", "Focus Reader", .navigation, "2", .command)
+        case .focusNotes: ("聚焦笔记", "Focus Notes", .navigation, "3", .command)
+        case .focusChat: ("聚焦对话", "Focus Chat", .navigation, "4", .command)
+        case .previousMaterial: ("上一份文稿", "Previous document", .navigation, "up", [.command, .option])
+        case .nextMaterial: ("下一份文稿", "Next document", .navigation, "down", [.command, .option])
+        case .selectionPrompt: ("选区轻提示", "Selection Prompt", .selection, "3", [.control, .option])
+        case .hideChatOverlay: ("关闭选区浮层", "Close Selection Panel", .selection, "0", [.control, .option])
+        case .applyAgentAnswerToNote: ("插入回答到笔记", "Insert Answer into Note", .global, "a", [.command, .shift])
+        case .replaceNoteSelection: ("替换笔记选区", "Replace Note Selection", .global, "r", [.command, .shift])
+        case .applyAgentPatchToEditor: ("追加回答到笔记末尾", "Append Answer to End of Note", .global, "e", [.command, .shift])
+        case .copyCurrentReference: ("复制当前引用", "Copy Current Reference", .global, "c", [.command, .shift])
+        case .submitAgentDraft: ("发送问题", "Send question", .global, "return", .command)
         }
     }
-
-    public var group: AppShortcutGroup {
-        switch self {
-        case .commandPalette, .newConversation, .toggleAppearance, .navigateBack, .navigateForward,
-             .applyAgentAnswerToNote, .replaceNoteSelection, .applyAgentPatchToEditor,
-             .copyCurrentReference, .submitAgentDraft:
-            return .global
-        case .courseIndex, .searchInMaterial, .focusLibrary, .focusReader, .focusNotes, .focusChat,
-             .previousMaterial, .nextMaterial:
-            return .navigation
-        case .selectionPrompt, .hideChatOverlay:
-            return .selection
-        }
-    }
-
-    public var defaultChord: AppShortcutChord {
-        switch self {
-        case .commandPalette: return AppShortcutChord(key: "k", modifiers: .command)
-        case .newConversation: return AppShortcutChord(key: "n", modifiers: [.command, .shift])
-        case .toggleAppearance: return AppShortcutChord(key: "t", modifiers: [.command, .control])
-        case .navigateBack: return AppShortcutChord(key: "[", modifiers: .command)
-        case .navigateForward: return AppShortcutChord(key: "]", modifiers: .command)
-        case .courseIndex: return AppShortcutChord(key: "b", modifiers: [.command, .option])
-        case .searchInMaterial: return AppShortcutChord(key: "f", modifiers: .command)
-        case .focusLibrary: return AppShortcutChord(key: "1", modifiers: .command)
-        case .focusReader: return AppShortcutChord(key: "2", modifiers: .command)
-        case .focusNotes: return AppShortcutChord(key: "3", modifiers: .command)
-        case .focusChat: return AppShortcutChord(key: "4", modifiers: .command)
-        case .previousMaterial: return AppShortcutChord(key: "up", modifiers: [.command, .option])
-        case .nextMaterial: return AppShortcutChord(key: "down", modifiers: [.command, .option])
-        case .selectionPrompt: return AppShortcutChord(key: "3", modifiers: [.control, .option])
-        case .hideChatOverlay: return AppShortcutChord(key: "0", modifiers: [.control, .option])
-        case .applyAgentAnswerToNote: return AppShortcutChord(key: "a", modifiers: [.command, .shift])
-        case .replaceNoteSelection: return AppShortcutChord(key: "r", modifiers: [.command, .shift])
-        case .applyAgentPatchToEditor: return AppShortcutChord(key: "e", modifiers: [.command, .shift])
-        case .copyCurrentReference: return AppShortcutChord(key: "c", modifiers: [.command, .shift])
-        case .submitAgentDraft: return AppShortcutChord(key: "return", modifiers: .command)
-        }
-    }
+    public func title(language: WeiBeiInterfaceLanguage) -> String { language.text(spec.zh, spec.en) }
+    public var group: AppShortcutGroup { spec.group }
+    public var defaultChord: AppShortcutChord { AppShortcutChord(key: spec.key, modifiers: spec.modifiers) }
 }
 
 public enum AppShortcutGroup: String, CaseIterable, Identifiable, Sendable {
-    case global
-    case navigation
-    case selection
-
+    case global, navigation, selection
     public var id: String { rawValue }
-
+    public var shortcuts: [AppShortcutID] { AppShortcutID.allCases.filter { $0.group == self } }
     public func title(language: WeiBeiInterfaceLanguage) -> String {
         switch self {
-        case .global: return language.text("全局", "Global")
-        case .navigation: return language.text("导航", "Navigation")
-        case .selection: return language.text("选区", "Selection")
+        case .global: language.text("全局", "Global")
+        case .navigation: language.text("导航", "Navigation")
+        case .selection: language.text("选区", "Selection")
         }
-    }
-
-    public var shortcuts: [AppShortcutID] {
-        AppShortcutID.allCases.filter { $0.group == self }
     }
 }
 
 public struct AppShortcutChord: Codable, Equatable, Hashable, Sendable {
     public var key: String
-    /// Normalized raw value of `AppShortcutModifiers` intersection with command/option/control/shift.
     public var modifiersRaw: UInt
+    public static let mask: AppShortcutModifiers = [.command, .option, .control, .shift]
+    private static let displayKeys = ["return": "↩", "up": "↑", "down": "↓", "left": "←", "right": "→"]
 
     public init(key: String, modifiers: AppShortcutModifiers) {
-        self.key = key
-        self.modifiersRaw = UInt(modifiers.intersection(Self.mask).rawValue)
+        (self.key, self.modifiersRaw) = (key, UInt(modifiers.intersection(Self.mask).rawValue))
     }
-
-    public init(key: String, modifiersRaw: UInt) {
-        self.key = key
-        self.modifiersRaw = modifiersRaw
-    }
-
-    public static let mask: AppShortcutModifiers = [.command, .option, .control, .shift]
-
-    public var modifiers: AppShortcutModifiers {
-        AppShortcutModifiers(rawValue: numericCast(modifiersRaw & UInt(Self.mask.rawValue)))
-    }
-
+    public init(key: String, modifiersRaw: UInt) { (self.key, self.modifiersRaw) = (key, modifiersRaw) }
+    public var modifiers: AppShortcutModifiers { AppShortcutModifiers(rawValue: numericCast(modifiersRaw & UInt(Self.mask.rawValue))) }
     public var display: String {
-        var parts: [String] = []
-        let flags = modifiers
-        if flags.contains(.control) { parts.append("⌃") }
-        if flags.contains(.option) { parts.append("⌥") }
-        if flags.contains(.shift) { parts.append("⇧") }
-        if flags.contains(.command) { parts.append("⌘") }
-        parts.append(Self.displayKey(key))
-        return parts.joined()
+        let f = modifiers
+        return (f.contains(.control) ? "⌃" : "") + (f.contains(.option) ? "⌥" : "")
+            + (f.contains(.shift) ? "⇧" : "") + (f.contains(.command) ? "⌘" : "")
+            + (Self.displayKeys[key] ?? key.uppercased())
     }
 
 #if targetEnvironment(macCatalyst)
+    private static let hidMap: [UIKeyboardHIDUsage: String] = [
+        .keyboardReturnOrEnter: "return", .keypadEnter: "return",
+        .keyboardLeftArrow: "left", .keyboardRightArrow: "right",
+        .keyboardUpArrow: "up", .keyboardDownArrow: "down",
+        .keyboardOpenBracket: "[", .keyboardCloseBracket: "]", .keyboard0: "0",
+    ]
     public static func from(key: UIKey) -> AppShortcutChord? {
-        let value: String
         let code = key.keyCode.rawValue
-        switch key.keyCode {
-        case .keyboardReturnOrEnter, .keypadEnter: value = "return"
-        case .keyboardLeftArrow: value = "left"
-        case .keyboardRightArrow: value = "right"
-        case .keyboardUpArrow: value = "up"
-        case .keyboardDownArrow: value = "down"
-        case .keyboardOpenBracket: value = "["
-        case .keyboardCloseBracket: value = "]"
-        case .keyboard0: value = "0"
-        default:
-            if (UIKeyboardHIDUsage.keyboardA.rawValue...UIKeyboardHIDUsage.keyboardZ.rawValue).contains(code) {
-                value = String(UnicodeScalar(97 + code - UIKeyboardHIDUsage.keyboardA.rawValue)!)
-            } else if (UIKeyboardHIDUsage.keyboard1.rawValue...UIKeyboardHIDUsage.keyboard9.rawValue).contains(code) {
-                value = String(code - UIKeyboardHIDUsage.keyboard1.rawValue + 1)
-            } else { return nil }
-        }
-        let flags = key.modifierFlags.intersection(mask)
-        let chord = AppShortcutChord(key: value, modifiers: flags)
-        guard AppShortcutCatalog.acceptsRecording(chord) else { return nil }
-        return chord
+        let value: String? = hidMap[key.keyCode]
+            ?? ((UIKeyboardHIDUsage.keyboardA.rawValue...UIKeyboardHIDUsage.keyboardZ.rawValue).contains(code)
+                ? String(UnicodeScalar(97 + code - UIKeyboardHIDUsage.keyboardA.rawValue)!)
+                : (UIKeyboardHIDUsage.keyboard1.rawValue...UIKeyboardHIDUsage.keyboard9.rawValue).contains(code)
+                ? String(code - UIKeyboardHIDUsage.keyboard1.rawValue + 1) : nil)
+        guard let value else { return nil }
+        let chord = AppShortcutChord(key: value, modifiers: key.modifierFlags.intersection(mask))
+        return AppShortcutCatalog.acceptsRecording(chord) ? chord : nil
     }
 #else
+    private static let keyCodeMap: [UInt16: String] = [
+        0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g", 6: "z", 7: "x", 8: "c", 9: "v",
+        11: "b", 12: "q", 13: "w", 14: "e", 15: "r", 16: "y", 17: "t",
+        18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 25: "9", 26: "7", 28: "8", 29: "0",
+        30: "]", 33: "[", 36: "return", 123: "left", 124: "right", 125: "down", 126: "up",
+    ]
     public static func from(event: NSEvent) -> AppShortcutChord? {
         guard let key = key(from: event) else { return nil }
-        let flags = event.modifierFlags.intersection(mask)
-        let chord = AppShortcutChord(key: key, modifiers: flags)
-        guard AppShortcutCatalog.acceptsRecording(chord) else { return nil }
-        return chord
+        let chord = AppShortcutChord(key: key, modifiers: event.modifierFlags.intersection(mask))
+        return AppShortcutCatalog.acceptsRecording(chord) ? chord : nil
     }
-
     public static func key(from event: NSEvent) -> String? {
-        switch event.keyCode {
-        case 0: return "a"
-        case 1: return "s"
-        case 2: return "d"
-        case 3: return "f"
-        case 4: return "h"
-        case 5: return "g"
-        case 6: return "z"
-        case 7: return "x"
-        case 8: return "c"
-        case 9: return "v"
-        case 11: return "b"
-        case 12: return "q"
-        case 13: return "w"
-        case 14: return "e"
-        case 15: return "r"
-        case 16: return "y"
-        case 17: return "t"
-        case 18: return "1"
-        case 19: return "2"
-        case 20: return "3"
-        case 21: return "4"
-        case 22: return "6"
-        case 23: return "5"
-        case 25: return "9"
-        case 26: return "7"
-        case 28: return "8"
-        case 29: return "0"
-        case 30: return "]"
-        case 33: return "["
-        case 36: return "return"
-        case 123: return "left"
-        case 124: return "right"
-        case 125: return "down"
-        case 126: return "up"
-        default:
-            if let chars = event.charactersIgnoringModifiers?.lowercased(),
-               let first = chars.first,
-               first.isLetter || first.isNumber {
-                return String(first)
-            }
-            return nil
-        }
+        if let mapped = keyCodeMap[event.keyCode] { return mapped }
+        if let first = event.charactersIgnoringModifiers?.lowercased().first, first.isLetter || first.isNumber { return String(first) }
+        return nil
     }
-
 #endif
-
-    private static func displayKey(_ key: String) -> String {
-        switch key {
-        case "return": return "↩"
-        case "up": return "↑"
-        case "down": return "↓"
-        case "left": return "←"
-        case "right": return "→"
-        default: return key.uppercased()
-        }
-    }
 }
 
 public enum AppShortcutCatalog {
     public static let defaultsKey = "weibei.customAppShortcuts.v1"
+    private static let reservedCommandKeys: Set<String> = ["a", "b", "c", "n", "o", "q", "v", "w", "x", "z"]
 
     public static func loadOverrides() -> [AppShortcutID: AppShortcutChord] {
         guard let data = UserDefaults.standard.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode([String: AppShortcutChord].self, from: data)
-        else { return [:] }
-        var result: [AppShortcutID: AppShortcutChord] = [:]
-        for (raw, chord) in decoded {
-            guard let id = AppShortcutID(rawValue: raw) else { continue }
-            result[id] = chord
-        }
-        return result
+              let decoded = try? JSONDecoder().decode([String: AppShortcutChord].self, from: data) else { return [:] }
+        return decoded.reduce(into: [:]) { if let id = AppShortcutID(rawValue: $1.key) { $0[id] = $1.value } }
     }
-
     public static func saveOverrides(_ map: [AppShortcutID: AppShortcutChord]) {
-        let payload = Dictionary(uniqueKeysWithValues: map.map { ($0.key.rawValue, $0.value) })
-        if let data = try? JSONEncoder().encode(payload) {
+        if let data = try? JSONEncoder().encode(Dictionary(uniqueKeysWithValues: map.map { ($0.key.rawValue, $0.value) })) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
         }
     }
-
     public static func chord(for id: AppShortcutID, overrides: [AppShortcutID: AppShortcutChord]) -> AppShortcutChord {
-        guard let chord = overrides[id], !isReservedTextEditingChord(chord) else {
-            return id.defaultChord
-        }
-        return chord
+        overrides[id].flatMap { isReservedTextEditingChord($0) ? nil : $0 } ?? id.defaultChord
     }
-
-    public static func executableChord(
-        for id: AppShortcutID,
-        overrides: [AppShortcutID: AppShortcutChord]
-    ) -> AppShortcutChord? {
-        let chord = chord(for: id, overrides: overrides)
-        return action(matching: chord, overrides: overrides) == id ? chord : nil
+    public static func executableChord(for id: AppShortcutID, overrides: [AppShortcutID: AppShortcutChord]) -> AppShortcutChord? {
+        let c = chord(for: id, overrides: overrides)
+        return action(matching: c, overrides: overrides) == id ? c : nil
     }
-
-    /// Resolve which action (if any) matches a pressed chord.
-    public static func action(
-        matching chord: AppShortcutChord,
-        overrides: [AppShortcutID: AppShortcutChord]
-    ) -> AppShortcutID? {
+    public static func action(matching chord: AppShortcutChord, overrides: [AppShortcutID: AppShortcutChord]) -> AppShortcutID? {
         guard !isReservedTextEditingChord(chord) else { return nil }
-        let matches = AppShortcutID.allCases.filter {
-            self.chord(for: $0, overrides: overrides) == chord
-        }
+        let matches = AppShortcutID.allCases.filter { self.chord(for: $0, overrides: overrides) == chord }
         return matches.count == 1 ? matches[0] : nil
     }
-
-    /// System editing and app-lifecycle chords. Custom bindings cannot take these.
-    /// ⌘B stays reserved for bold, alongside the text-editing and window chords.
     public static func isReservedTextEditingChord(_ chord: AppShortcutChord) -> Bool {
-        let reserved = ["a", "b", "c", "n", "o", "q", "v", "w", "x", "z"]
-        return chord.modifiers == .command && reserved.contains(chord.key)
+        chord.modifiers == .command && reservedCommandKeys.contains(chord.key)
     }
-
-    /// Recording must include ⌘, ⌃, or ⌥. Shift alone is not enough.
     public static func acceptsRecording(_ chord: AppShortcutChord) -> Bool {
-        let flags = chord.modifiers
-        let hasPrimary = flags.contains(.command) || flags.contains(.control) || flags.contains(.option)
-        return hasPrimary && !isReservedTextEditingChord(chord)
+        !chord.modifiers.isDisjoint(with: [.command, .control, .option]) && !isReservedTextEditingChord(chord)
     }
-
-    /// Another action already using this chord (excluding `excluding`).
-    public static func conflict(
-        for chord: AppShortcutChord,
-        excluding: AppShortcutID,
-        overrides: [AppShortcutID: AppShortcutChord]
-    ) -> AppShortcutID? {
-        for id in AppShortcutID.allCases where id != excluding {
-            if self.chord(for: id, overrides: overrides) == chord {
-                return id
-            }
-        }
-        return nil
+    public static func conflict(for chord: AppShortcutChord, excluding: AppShortcutID, overrides: [AppShortcutID: AppShortcutChord]) -> AppShortcutID? {
+        AppShortcutID.allCases.first { $0 != excluding && self.chord(for: $0, overrides: overrides) == chord }
     }
 }

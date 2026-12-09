@@ -1,8 +1,6 @@
 import Foundation
 
-public enum WeiBeiAgentDataPathError: Error, Equatable {
-    case outsideWorkspace
-}
+public enum WeiBeiAgentDataPathError: Error, Equatable { case outsideWorkspace }
 
 /// On-disk locations owned by WeiBei for Agent credentials.
 public enum WeiBeiAgentDataPaths {
@@ -15,10 +13,7 @@ public enum WeiBeiAgentDataPaths {
         return base.appendingPathComponent("com.changfenhuang.weibei", isDirectory: true)
 #endif
     }
-
-    public static var nativeAgentDirectory: URL {
-        applicationSupportRoot.appendingPathComponent("NativeAgent", isDirectory: true)
-    }
+    public static var nativeAgentDirectory: URL { applicationSupportRoot.appendingPathComponent("NativeAgent", isDirectory: true) }
 
     @discardableResult
     public static func ensureNativeAgentDirectory() throws -> URL {
@@ -28,60 +23,30 @@ public enum WeiBeiAgentDataPaths {
         return dir
     }
 
-    /// Creates an Agent-owned directory only when its real path remains inside
-    /// the workspace. This rejects pre-existing symlinks that redirect writes.
+    /// Creates an Agent-owned directory only when its real path remains inside `workspaceRoot`.
     @discardableResult
-    public static func ensureOwnedDirectory(
-        _ directory: URL,
-        inside workspaceRoot: URL
-    ) throws -> URL {
-        let declaredRoot = workspaceRoot.standardizedFileURL
-        let declaredDirectory = directory.standardizedFileURL
-        guard contains(declaredDirectory, inside: declaredRoot) else {
+    public static func ensureOwnedDirectory(_ directory: URL, inside workspaceRoot: URL) throws -> URL {
+        let (declaredRoot, declaredDir) = (workspaceRoot.standardizedFileURL, directory.standardizedFileURL)
+        let resolvedRoot = resolved(declaredRoot)
+        guard contains(declaredDir, inside: declaredRoot), contains(resolved(declaredDir), inside: resolvedRoot) else {
             throw WeiBeiAgentDataPathError.outsideWorkspace
         }
-
-        let resolvedRoot = declaredRoot.resolvingSymlinksInPath().standardizedFileURL
-        guard contains(
-            declaredDirectory.resolvingSymlinksInPath().standardizedFileURL,
-            inside: resolvedRoot
-        ) else {
+        var ancestor = declaredDir
+        while !FileManager.default.fileExists(atPath: ancestor.path), ancestor.pathComponents.count > declaredRoot.pathComponents.count {
+            ancestor = ancestor.deletingLastPathComponent()
+        }
+        let resolvedAncestor = resolved(ancestor)
+        guard resolvedAncestor == resolvedRoot || contains(resolvedAncestor, inside: resolvedRoot) else {
             throw WeiBeiAgentDataPathError.outsideWorkspace
         }
-
-        // resolvingSymlinksInPath 解析不了尚不存在的路径段：若中间某级是指向
-        // 工作区外的符号链接，直接 createDirectory 会先把目录建到外面。
-        // 因此创建前先校验「最深已存在祖先」的真实位置。
-        var existingAncestor = declaredDirectory
-        while !FileManager.default.fileExists(atPath: existingAncestor.path),
-              existingAncestor.pathComponents.count > declaredRoot.pathComponents.count {
-            existingAncestor = existingAncestor.deletingLastPathComponent()
-        }
-        let resolvedAncestor = existingAncestor
-            .resolvingSymlinksInPath().standardizedFileURL
-        guard resolvedAncestor == resolvedRoot
-            || contains(resolvedAncestor, inside: resolvedRoot) else {
-            throw WeiBeiAgentDataPathError.outsideWorkspace
-        }
-
-        try FileManager.default.createDirectory(
-            at: declaredDirectory,
-            withIntermediateDirectories: true
-        )
-        guard contains(
-            declaredDirectory.resolvingSymlinksInPath().standardizedFileURL,
-            inside: resolvedRoot
-        ) else {
-            throw WeiBeiAgentDataPathError.outsideWorkspace
-        }
-        return declaredDirectory
+        try FileManager.default.createDirectory(at: declaredDir, withIntermediateDirectories: true)
+        guard contains(resolved(declaredDir), inside: resolvedRoot) else { throw WeiBeiAgentDataPathError.outsideWorkspace }
+        return declaredDir
     }
 
+    private static func resolved(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
     private static func contains(_ child: URL, inside root: URL) -> Bool {
-        let rootComponents = root.pathComponents
-        let childComponents = child.pathComponents
-        return childComponents.count > rootComponents.count
-            && childComponents.prefix(rootComponents.count).elementsEqual(rootComponents)
+        let (rc, cc) = (root.pathComponents, child.pathComponents)
+        return cc.count > rc.count && cc.prefix(rc.count).elementsEqual(rc)
     }
-
 }

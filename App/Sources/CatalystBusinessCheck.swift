@@ -8,281 +8,322 @@ import WeiBeiCore
 import MarkdownView
 import Litext
 
-/// One isolated product round trip through the production store, HTTP client,
-/// editor bridge and write gate. Enabled only in the separately identified check App.
+/// Isolated acceptance round trip through the production store, HTTP client,
+/// editor bridge, and write gate. Enabled only in the check App.
 @MainActor
 enum CatalystBusinessCheck {
     private static var started = false
-    private static var fileDropDiagnostics: [String: Any] = [:]
-    private static var contextualPickerDiagnostics: [String: Any] = [:]
     private static var lastOnboardingUIElement: [String: String] = [:]
-    private struct Failure: LocalizedError {
-        let errorDescription: String?
-        init(_ description: String) { errorDescription = description }
-    }
     private static let finalMarker = "【候选真实业务链路结束】"
     private static let noteMarker = "编辑器输入、保存与重开验证：中文 café 👩🏽‍💻。"
     private static let floatingBodyMarker = "WB514_FLOATING_BODY"
-    // Executed against the actual mounted GenUI DOM. Diagnostics contain only
-    // the synthetic labels, geometry and effective fonts, never the SVG CSS.
     private static let floatingDiagramCheckScript = #"""
     (() => {
-      const root = document.querySelector('#genui-content');
-      const svg = root?.querySelector('svg');
+      const root = document.querySelector('#genui-content'), svg = root?.querySelector('svg');
       const result = {ok: false, stage: 'diagram_root_missing', labels: []};
       if (!root) return result;
       if (!svg) { result.stage = 'diagram_svg_missing'; return result; }
-      const rect = svg.getBoundingClientRect();
-      const pack = r => [r.left, r.top, r.width, r.height].map(v => Math.round(v * 100) / 100);
-      result.width = rect.width; result.height = rect.height;
-      result.svg_rect = pack(rect);
-      result.observed_labels = Array.from(svg.querySelectorAll('.nodeLabel'))
-        .slice(0, 4).map(label => label.textContent.trim().slice(0, 32));
+      const rect = svg.getBoundingClientRect(), pack = r => [r.left, r.top, r.width, r.height].map(v => Math.round(v * 100) / 100);
+      result.width = rect.width; result.height = rect.height; result.svg_rect = pack(rect);
+      result.observed_labels = Array.from(svg.querySelectorAll('.nodeLabel')).slice(0, 4).map(l => l.textContent.trim().slice(0, 32));
       if (root.querySelector('[data-genui-error]')) { result.stage = 'diagram_render_error'; return result; }
       const text = svg.textContent || '';
-      if (!text.includes('WB514_START') || !text.includes('WB514_END') || root.textContent.includes('graph LR')) {
-        result.stage = 'diagram_labels_or_raw_source'; return result;
-      }
-      if (rect.width <= 0 || rect.height <= 0 || rect.left < -1 || rect.right > innerWidth + 1 || rect.top < -1 || rect.bottom > innerHeight + 1) {
-        result.stage = 'diagram_svg_bounds'; return result;
-      }
-      const fits = (r, b, x, y) => (!x || (r.left >= b.left - 1 && r.right <= b.right + 1))
-        && (!y || (r.top >= b.top - 1 && r.bottom <= b.bottom + 1));
-      const clips = value => ['hidden', 'clip', 'scroll', 'auto', 'overlay'].includes(value);
+      if (!text.includes('WB514_START') || !text.includes('WB514_END') || root.textContent.includes('graph LR')) { result.stage = 'diagram_labels_or_raw_source'; return result; }
+      if (rect.width <= 0 || rect.height <= 0 || rect.left < -1 || rect.right > innerWidth + 1 || rect.top < -1 || rect.bottom > innerHeight + 1) { result.stage = 'diagram_svg_bounds'; return result; }
+      const fits = (r, b, x, y) => (!x || (r.left >= b.left - 1 && r.right <= b.right + 1)) && (!y || (r.top >= b.top - 1 && r.bottom <= b.bottom + 1));
+      const clips = v => ['hidden', 'clip', 'scroll', 'auto', 'overlay'].includes(v);
       const labels = Array.from(svg.querySelectorAll('.nodeLabel'));
       const inspectLabel = expected => {
-        const matches = labels.filter(label => label.textContent.trim() === expected);
-        const observed = {text: expected, matches: matches.length, visible: false};
-        const fail = stage => { observed.stage = stage; return observed; };
+        const matches = labels.filter(l => l.textContent.trim() === expected), obs = {text: expected, matches: matches.length, visible: false};
+        const fail = s => { obs.stage = s; return obs; };
         if (matches.length !== 1) return fail('diagram_label_count');
-        const label = matches[0];
-        const font = getComputedStyle(label);
-        observed.font = {family: font.fontFamily.slice(0, 96), size: font.fontSize, line_height: font.lineHeight};
-        const foreign = label.closest('foreignObject');
+        const label = matches[0], font = getComputedStyle(label), foreign = label.closest('foreignObject');
+        obs.font = {family: font.fontFamily.slice(0, 96), size: font.fontSize, line_height: font.lineHeight};
         if (!foreign) return fail('diagram_label_foreign_object_missing');
         const bounds = foreign.getBoundingClientRect();
-        observed.foreign_rect = pack(bounds);
-        observed.foreign_size = [foreign.getAttribute('width'), foreign.getAttribute('height')];
-        const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
-        const ranges = [];
+        obs.foreign_rect = pack(bounds); obs.foreign_size = [foreign.getAttribute('width'), foreign.getAttribute('height')];
+        const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT), ranges = [];
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           if (!node.textContent.trim()) continue;
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          ranges.push(...Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0));
+          const r = document.createRange(); r.selectNodeContents(node);
+          ranges.push(...Array.from(r.getClientRects()).filter(x => x.width > 0 && x.height > 0));
         }
-        observed.text_rects = ranges.map(pack);
-        observed.label_width = [label.clientWidth, label.scrollWidth];
+        obs.text_rects = ranges.map(pack); obs.label_width = [label.clientWidth, label.scrollWidth];
         if (!ranges.length) return fail('diagram_label_text_empty');
-        if (!ranges.every(r => fits(r, bounds, true, true))) {
-          return fail('diagram_label_foreign_object_clip');
+        if (!ranges.every(r => fits(r, bounds, true, true))) return fail('diagram_label_foreign_object_clip');
+        obs.clips = [];
+        for (let p = label; p && root.contains(p); p = p.parentElement) {
+          const st = getComputedStyle(p), cx = clips(st.overflowX), cy = clips(st.overflowY);
+          if (!cx && !cy) continue;
+          const pb = p.getBoundingClientRect(), vis = ranges.every(r => fits(r, pb, cx, cy));
+          obs.clips.push({tag: p.localName, rect: pack(pb), x: st.overflowX, y: st.overflowY, visible: vis});
+          if (!vis) return fail('diagram_label_ancestor_clip');
         }
-        observed.clips = [];
-        for (let parent = label; parent && root.contains(parent); parent = parent.parentElement) {
-          const style = getComputedStyle(parent);
-          const clipX = clips(style.overflowX), clipY = clips(style.overflowY);
-          if (!clipX && !clipY) continue;
-          const parentBounds = parent.getBoundingClientRect();
-          const visible = ranges.every(r => fits(r, parentBounds, clipX, clipY));
-          observed.clips.push({tag: parent.localName, rect: pack(parentBounds),
-            x: style.overflowX, y: style.overflowY, visible});
-          if (!visible) return fail('diagram_label_ancestor_clip');
-        }
-        observed.visible = true; observed.stage = 'passed';
-        return observed;
+        obs.visible = true; obs.stage = 'passed'; return obs;
       };
       result.labels = ['WB514_START', 'WB514_END'].map(inspectLabel);
-      const failed = result.labels.find(label => !label.visible);
+      const failed = result.labels.find(l => !l.visible);
       if (failed) { result.stage = failed.stage; return result; }
-      result.ok = true; result.stage = 'passed';
-      return result;
+      result.ok = true; result.stage = 'passed'; return result;
     })()
     """#
 
-    /// Real Quit while a confirmed action is in flight must save both the note and
-    /// its executed state. The gate exists only in the isolated acceptance App.
+    // MARK: - Shared Helpers & UI Driver DSL
+
+    private typealias Composer = AgentComposerTextEditor.ComposerTextView
+    private enum Step {
+        case press(String, String? = nil), wait(String), awaitEl(String, String), fill(String, String), shot(String), snap(String), hover(String)
+    }
+
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ description: String) { errorDescription = description }
+    }
+
+    private static var bridge: CatalystWindowBridge { CatalystDesktopWindow.shared }
+    static func require(_ ok: Bool, _ msg: String) throws { if !ok { throw Failure(msg) } }
+    static func unwrap<T>(_ value: T?, _ msg: String) throws -> T {
+        guard let value else { throw Failure(msg) }
+        return value
+    }
+    static func mkdir(_ url: URL) throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+    private static func near(_ a: CGFloat, _ b: CGFloat, _ tol: CGFloat = 1) -> Bool { abs(a - b) < tol }
+    private static func rect(_ v: UIView, in target: UIView) -> CGRect { v.convert(v.bounds, to: target) }
+    private static func sleep(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
+    private static func isReady(_ item: [String: String]?) -> Bool { item?["enabled"] == "true" && item?["hittable"] == "true" }
+    private static func exitIfRequested(_ code: Int32) { if CommandLine.arguments.contains("--exit-after-check") { exit(code) } }
+    private static func buildMeta() -> [String: Any] {
+        ["source": Bundle.main.object(forInfoDictionaryKey: "WeiBeiGitCommit") as? String ?? "",
+         "source_dirty": Bundle.main.object(forInfoDictionaryKey: "WeiBeiSourceDirty") as? Bool ?? true]
+    }
+    private static func allScenes() -> [UIWindowScene] { UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene } }
+    private static func allWindows() -> [UIWindow] { allScenes().flatMap(\.windows) }
+    private static func workspaceToolbar() -> NSToolbar? { allScenes().compactMap { $0.titlebar?.toolbar }.first { $0.identifier == "weibei.workspace" } }
+    private static func toolbarItems(in tb: NSToolbar? = nil) -> [NSUIViewToolbarItem] { (tb ?? workspaceToolbar())?.items.compactMap { $0 as? NSUIViewToolbarItem } ?? [] }
+    private static func revealToolbar(_ toolbar: NSToolbar, error: String) async throws {
+        try require(bridge.postToolbarHoverForCheck(toolbar: toolbar, inside: true)["queued"] == "true", error)
+        try await until("toolbar revealed") { bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_shown"] == "true" }
+    }
+    private static func cliOption(_ prefix: String) -> String? { CommandLine.arguments.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) } }
+    private static func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
+    private static func descendants<T>(_ type: T.Type, in view: UIView) -> [T] { descendants(view).compactMap { $0 as? T } }
+    private static func first<T>(_ type: T.Type, in view: UIView, where pred: (T) -> Bool = { _ in true }) -> T? { descendants(type, in: view).first(where: pred) }
+    private static func byID(_ id: String, in view: UIView) -> UIView? { descendants(view).first { $0.accessibilityIdentifier == id } }
+    private static func visiblePanes(in w: UIWindow) -> [PersistentPaneHost.Container] { descendants(PersistentPaneHost.Container.self, in: w).filter { !$0.isHidden && $0.bounds.width > 0 } }
+    private static func activeImportSheet(requireContent: Bool = true) -> CatalystIndependentSheetSizingProbe.Probe? {
+        CatalystIndependentSheetSizingProbe.Probe.checkInstances.allObjects.first { $0.window?.isHidden == false && (!requireContent || (!$0.isHidden && $0.contentSize != nil)) }
+    }
+    private static func writeJSON(_ object: Any, to url: URL, pretty: Bool = true) throws {
+        try mkdir(url.deletingLastPathComponent())
+        try JSONSerialization.data(withJSONObject: object, options: pretty ? [.prettyPrinted, .sortedKeys] : [.sortedKeys]).write(to: url, options: .atomic)
+    }
+    static func saveSnapshot(_ view: UIView, to url: URL, header: String? = nil) throws {
+        try mkdir(url.deletingLastPathComponent())
+        let h: CGFloat = header == nil ? 0 : 32
+        let image = UIGraphicsImageRenderer(size: CGSize(width: view.bounds.width, height: view.bounds.height + h)).image { ctx in
+            if let header {
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: view.bounds.width, height: h))
+                NSString(string: header).draw(at: CGPoint(x: 10, y: 8), withAttributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.black])
+                ctx.cgContext.translateBy(x: -view.bounds.minX, y: h - view.bounds.minY)
+            }
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        try unwrap(image.pngData(), "screenshot unavailable: \(url.lastPathComponent)").write(to: url)
+    }
+    static func snap(_ view: UIView, _ file: String, header: String? = nil) throws { try saveSnapshot(view, to: LabMetrics.directory.appendingPathComponent(file), header: header) }
+    private static func setComposer(_ composer: UITextView, text: String) {
+        composer.text = text
+        composer.delegate?.textViewDidChange?(composer)
+    }
+    private static func submitComposer(_ composer: UITextView) {
+        _ = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
+    }
+    private static func waitEditorReady(_ store: WorkspaceStore, noteID: String, seconds: Double = 20) async throws -> MarkdownWebView {
+        try await until("note editor ready", seconds: seconds) {
+            guard !store.activeNoteIsLoading, store.activeNoteItemID == noteID,
+                  let ed = await editor(documentID: store.activeNoteEditorDocumentID) else { return false }
+            return (try? await ed.evaluateJavaScript("Boolean(document.querySelector('.ProseMirror'))") as? Bool) == true
+        }
+        return try unwrap(await editor(documentID: store.activeNoteEditorDocumentID), "note editor unavailable")
+    }
+    private static func paneFadeValid(_ pane: PersistentPaneHost.Container, in window: UIWindow, expectedBottom: CGFloat) -> Bool {
+        guard let fade = pane.layer.mask as? CAGradientLayer, let end = fade.locations?.dropLast().last, let colors = fade.colors as? [CGColor] else { return false }
+        let bottom = pane.convert(CGPoint(x: 0, y: CGFloat(end.doubleValue) * pane.bounds.height), to: window).y
+        return fade.frame == pane.bounds && fade.opacity == 1 && colors.first?.alpha == 0 && colors.last?.alpha == 1 && near(bottom, expectedBottom)
+    }
+    private static func chatExtendsUnderToolbar(_ chat: ConversationController, in w: UIWindow) -> Bool {
+        near(rect(chat.collection, in: w).minY, 0) && near(chat.collection.adjustedContentInset.top, chat.collection.contentInset.top) && conversationReachesToolbar(chat)
+    }
+    private static func settingsMounted(in windows: [UIWindow]? = nil) -> Bool { (windows ?? allWindows()).contains { byID("settings-panel-viewport", in: $0) != nil } }
+    private static func threePaneSplit(in controller: ConversationController) throws -> StableDocumentSplitView {
+        guard let split = controller.view.window.flatMap({ first(StableDocumentSplitView.self, in: $0) }),
+              split.dividerViews.count == 2, split.dividerViews.allSatisfy({ !$0.isHidden }) else { throw Failure("three-pane dividers unavailable") }
+        return split
+    }
+    private static func fullScreenHover(in window: UIWindow) -> HoverPassThroughRegion.Probe? {
+        first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "fullscreen-toolbar-hover" && !$0.bounds.isEmpty }
+    }
+    private static func run(_ steps: [Step], in window: UIWindow? = nil) async throws {
+        for step in steps {
+            switch step {
+            case let .press(id, val):
+                if val == nil { try await waitForControl(id) }
+                _ = try await ui("press", id, value: val)
+            case let .wait(id): try await waitForControl(id)
+            case let .awaitEl(id, desc): try await until(desc) { try await el(id) != nil }
+            case let .fill(id, val):
+                try await waitForControl(id)
+                _ = try await ui("fill", id, value: val)
+            case let .shot(name): _ = try await ui("screenshot", name)
+            case let .snap(name):
+                window?.layoutIfNeeded()
+                if let window { try snap(window, name + ".png") }
+            case let .hover(id):
+                try await waitForControl(id)
+                _ = try await ui("hover", id)
+            }
+        }
+    }
+
+    // MARK: - Quit Save & Drag Profile
+
     static func runQuitSaveCheck(store: WorkspaceStore) async {
-        guard !started else { return }; started = true
-        let path = store.workspaceDirectory.appendingPathComponent("quit-save.json")
-        let marker = "【退出时完成笔记动作】"
+        guard !started else { return }
+        started = true
+        let path = store.workspaceDirectory.appendingPathComponent("quit-save.json"), marker = "【退出时完成笔记动作】"
         do {
             if CommandLine.arguments.contains("--verify-quit-save") {
                 var result = try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as! [String: Any]
-                let chatID = UUID(uuidString: result["chat_id"] as! String)!
-                let payload = try StudySessionMessageFile.decoder().decode(PersistedStudySessionMessages.self,
-                    from: Data(contentsOf: StudySessionMessageFile.fileURL(sessionID: chatID, in: store.workspaceDirectory)))
+                let payload = try StudySessionMessageFile.decoder().decode(
+                    PersistedStudySessionMessages.self,
+                    from: Data(contentsOf: StudySessionMessageFile.fileURL(sessionID: UUID(uuidString: result["chat_id"] as! String)!, in: store.workspaceDirectory)))
                 let action = payload.messages.first { $0.id.uuidString == result["message_id"] as? String }?.actions.first
                 let body = try String(contentsOfFile: result["note_path"] as! String, encoding: .utf8)
-                guard action?.id.uuidString == result["action_id"] as? String,
-                      action?.state == .executed,
-                      body.components(separatedBy: marker).count == 2,
-                      action?.resultContentDigest == WorkspaceStore.noteContentDigest(Data(body.utf8)) else {
-                    throw Failure("Quit left note content and action state inconsistent")
-                }
+                try require(action?.id.uuidString == result["action_id"] as? String && action?.state == .executed
+                    && body.components(separatedBy: marker).count == 2 && action?.resultContentDigest == WorkspaceStore.noteContentDigest(Data(body.utf8)),
+                    "Quit left note content and action state inconsistent")
                 result["status"] = "passed"
-                try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: path, options: .atomic)
+                try writeJSON(result, to: path)
                 exit(0)
             }
             let courseID = try await store.createCourseInLibraryAsync(title: "退出保存检查")
             guard let chat = store.createStudySession(courseID: courseID),
-                  let noteID = await store.createCourseNotebookNote(courseID: courseID, title: "退出保存笔记",
-                    markdown: "原始正文", revealInWorkspace: false),
-                  let noteURL = store.importedItems.first(where: { $0.id == noteID })?.url else {
-                throw Failure("Quit check could not create its isolated note")
-            }
+                  let noteID = await store.createCourseNotebookNote(courseID: courseID, title: "退出保存笔记", markdown: "原始正文", revealInWorkspace: false),
+                  let noteURL = store.importedItems.first(where: { $0.id == noteID })?.url else { throw Failure("Quit check could not create its isolated note") }
             store.associateStudySession(chat.id, with: [courseID])
             let action = AgentReplyAction(kind: .writeNote, targetItemID: noteID, proposedMarkdown: marker)
             let reply = AgentMessage(role: .assistant, text: "已确认的笔记动作", source: nil, actions: [action],
-                origin: AgentReplyOrigin(requestID: UUID(), chatID: chat.id, courseID: courseID))
+                                     origin: AgentReplyOrigin(requestID: UUID(), chatID: chat.id, courseID: courseID))
             store.appendAgentMessage(reply)
-            guard await store.flushPendingWorkspaceSaveAsync() else { throw Failure("Quit check initial save failed") }
-            let result: [String: Any] = [
-                "source": Bundle.main.object(forInfoDictionaryKey: "WeiBeiGitCommit") as? String ?? "",
-                "source_dirty": Bundle.main.object(forInfoDictionaryKey: "WeiBeiSourceDirty") as? Bool ?? true,
+            try require(await store.flushPendingWorkspaceSaveAsync(), "Quit check initial save failed")
+            let result = buildMeta().merging([
                 "pid": ProcessInfo.processInfo.processIdentifier, "chat_id": chat.id.uuidString,
-                "message_id": reply.id.uuidString, "action_id": action.id.uuidString,
-                "note_path": noteURL.path, "status": "awaiting_quit"
-            ]
+                "message_id": reply.id.uuidString, "action_id": action.id.uuidString, "note_path": noteURL.path, "status": "awaiting_quit"
+            ]) { _, n in n }
             store.agentActionSaveCheck = {
-                try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: path, options: .atomic)
-                await withCheckedContinuation { done in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { done.resume() }
-                }
+                try? writeJSON(result, to: path)
+                try? await sleep(2000)
             }
             await store.confirmAgentReplyAction(messageID: reply.id, actionID: action.id)
             store.agentActionSaveCheck = nil
-            // The external CI process requests normal Quit; do not replace it with exit().
         } catch {
             try? error.localizedDescription.write(to: path, atomically: true, encoding: .utf8)
             exit(1)
         }
     }
 
-    /// Drives the real three-pane divider the way a pointer does — a new width on
-    /// every frame — over a synthetic long conversation, and records the display
-    /// callback intervals. Isolated identity only; never the production workspace.
     static func runDragProfile(store: WorkspaceStore) async {
-        guard !started else { return }; started = true
+        guard !started else { return }
+        started = true
         do {
             UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
-            // --drag-panes=agent-notes (default) | reader-agent | reader-notes
-            let panes = CommandLine.arguments.first { $0.hasPrefix("--drag-panes=") }.map { String($0.dropFirst("--drag-panes=".count)) } ?? "agent-notes"
+            let panes = cliOption("--drag-panes=") ?? "agent-notes", full = CommandLine.arguments.contains("--drag-content=full")
             store.paneState.setDocumentPanes(reader: true, agent: panes != "reader-notes", notes: panes != "reader-agent")
-            // --drag-content=full opens a real material in the reader and a real note in the
-            // editor, like a working session; default leaves both panes at their empty state.
-            if CommandLine.arguments.contains("--drag-content=full") {
+            if full {
                 let inputs = store.storageURL.deletingLastPathComponent().appendingPathComponent("DragInputs", isDirectory: true)
-                try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
-                let materialURL = inputs.appendingPathComponent("拖动采样材料.txt")
-                try (0..<80).map { LabFixture.history($0) }.joined(separator: "\n\n").write(to: materialURL, atomically: true, encoding: .utf8)
-                let noteURL = inputs.appendingPathComponent("拖动采样笔记.md")
-                try ("# 拖动采样笔记\n\n" + (0..<40).map { LabFixture.history($0) }.joined(separator: "\n\n")).write(to: noteURL, atomically: true, encoding: .utf8)
-                let materials: [StudyItem] = await withCheckedContinuation { done in store.importFiles([materialURL]) { done.resume(returning: $0) } }
-                let notes: [StudyItem] = await withCheckedContinuation { done in store.importFiles([noteURL], markdownAsNotes: true) { done.resume(returning: $0) } }
-                guard let material = materials.first, let note = notes.first else { throw Failure("drag inputs") }
-                store.openCourseNote(note.id)
-                try await until("note editor ready", seconds: 60) {
-                    guard !store.activeNoteIsLoading, store.activeNoteItemID == note.id,
-                          let editor = await editor(documentID: store.activeNoteEditorDocumentID) else { return false }
-                    return (try? await editor.evaluateJavaScript("Boolean(document.querySelector('.ProseMirror'))") as? Bool) == true
+                try mkdir(inputs)
+                func seed(_ name: String, body: String, asNotes: Bool) async throws -> StudyItem {
+                    let u = inputs.appendingPathComponent(name)
+                    try body.write(to: u, atomically: true, encoding: .utf8)
+                    let items: [StudyItem] = await withCheckedContinuation { c in store.importFiles([u], markdownAsNotes: asNotes) { c.resume(returning: $0) } }
+                    return try unwrap(items.first, "drag inputs")
                 }
+                let material = try await seed("拖动采样材料.txt", body: (0..<80).map(LabFixture.history).joined(separator: "\n\n"), asNotes: false)
+                let note = try await seed("拖动采样笔记.md", body: "# 拖动采样笔记\n\n" + (0..<40).map(LabFixture.history).joined(separator: "\n\n"), asNotes: true)
+                store.openCourseNote(note.id)
+                _ = try await waitEditorReady(store, noteID: note.id, seconds: 60)
                 store.select(itemID: material.id)
-                try await Task.sleep(for: .milliseconds(1500))
+                try await sleep(1500)
             }
-            guard store.createStudySession(courseID: nil) != nil else { throw Failure("session") }
+            try require(store.createStudySession(courseID: nil) != nil, "session")
             let history = (0..<240).map { AgentMessage(role: $0 % 4 == 0 ? .user : .assistant, text: LabFixture.history($0), source: nil) }
             store.messages = history
             try await until("history displayed", seconds: 60) {
                 conversation()?.messages.count == 240 && conversation()?.messages.last?.id == history.last?.id.uuidString
             }
             let controller = conversation()!
-            if panes == "reader-notes" { try await Task.sleep(for: .milliseconds(400)) }
+            if panes == "reader-notes" { try await sleep(400) }
+            let split = try unwrap((controller.view.window ?? allWindows().first).flatMap { first(StableDocumentSplitView.self, in: $0) }, "split")
             if CommandLine.arguments.contains("--pane-open-check") {
-                // Two panes at an uneven split, then a third opens: the two already on
-                // screen must keep their proportion inside the space left to them.
-                guard let window = controller.view.window ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first,
-                      let split = descendants(window).compactMap({ $0 as? StableDocumentSplitView }).first else { throw Failure("split") }
                 store.paneState.showNotes = false
-                try await Task.sleep(for: .milliseconds(700))
-                let divider = split.dividerViews[0]
-                divider.onDragStart?(); divider.onDragChange?(-160); divider.onDragEnd?(0)
-                try await Task.sleep(for: .milliseconds(700))
+                try await sleep(700)
+                let d = split.dividerViews[0]
+                d.onDragStart?()
+                d.onDragChange?(-160)
+                d.onDragEnd?(0)
+                try await sleep(700)
                 let before = [WorkspacePaneRole.reader, .agent].map { split.roleHosts[$0]!.frame.width }
                 store.paneState.showNotes = true
-                try await Task.sleep(for: .milliseconds(900))
+                try await sleep(900)
                 let after = [WorkspacePaneRole.reader, .agent, .notes].map { split.roleHosts[$0]!.frame.width }
-                let ratioBefore = before[0] / before[1], ratioAfter = after[0] / after[1]
-                let result: [String: Any] = ["before": before.map { Double($0) }, "after": after.map { Double($0) },
-                    "ratio_before": Double(ratioBefore), "ratio_after": Double(ratioAfter),
-                    "passed": abs(ratioBefore - ratioAfter) < 0.05 && abs(ratioBefore - 1) > 0.2]
-                try FileManager.default.createDirectory(at: LabMetrics.directory, withIntermediateDirectories: true)
-                try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: LabMetrics.directory.appendingPathComponent("pane-open.json"), options: .atomic)
-                exit(result["passed"] as! Bool ? 0 : 1)
+                let rb = before[0] / before[1], ra = after[0] / after[1], passed = abs(rb - ra) < 0.05 && abs(rb - 1) > 0.2
+                try writeJSON(["before": before.map(Double.init), "after": after.map(Double.init), "ratio_before": Double(rb), "ratio_after": Double(ra), "passed": passed],
+                              to: LabMetrics.directory.appendingPathComponent("pane-open.json"))
+                exit(passed ? 0 : 1)
             }
-            guard let window = controller.view.window ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first,
-                  let split = descendants(window).compactMap({ $0 as? StableDocumentSplitView }).first,
-                  split.dividerViews.count == 2 else { throw Failure("dividers") }
-            try await Task.sleep(for: .milliseconds(600))
+            try require(split.dividerViews.count == 2, "dividers")
+            try await sleep(600)
             controller.collection.contentOffset.y = controller.collection.contentSize.height / 3
             controller.collection.layoutIfNeeded()
-            try await Task.sleep(for: .milliseconds(600))
-            let divider = split.dividerViews[panes == "agent-notes" ? 1 : 0]
-            let metrics = controller.metrics
+            try await sleep(600)
+            let divider = split.dividerViews[panes == "agent-notes" ? 1 : 0], metrics = controller.metrics
             metrics.checks["drag_panes"] = panes
-            let seconds = 20.0
-            let amplitude = CommandLine.arguments.first { $0.hasPrefix("--drag-amplitude=") }.flatMap { Double($0.dropFirst("--drag-amplitude=".count)) } ?? 140
-            let themeRevisionBefore = controller.store.themeRevision
-            var widths: [CGFloat] = []
-            // Per-pane host layout cost, so a stall can be attributed to a pane.
-            var hostTimes: [String: [Double]] = [:]
-            for (role, host) in split.roleHosts {
-                let key = "\(role.rawValue)"
-                host.layoutTiming = { hostTimes[key, default: []].append($0 * 1000) }
-            }
-            defer { for host in split.roleHosts.values { host.layoutTiming = nil } }
-            // --drag-nofooters removes the SwiftUI footers (user bubbles / actions) to
-            // measure their share; product behaviour is unchanged otherwise.
-            let savedAuxiliary = controller.auxiliaryView
+            let amplitude = cliOption("--drag-amplitude=").flatMap(Double.init) ?? 140, hz = cliOption("--drag-hz=").flatMap(Double.init) ?? 60
+            let themeBefore = controller.store.themeRevision
+            var widths: [CGFloat] = [], hostTimes: [String: [Double]] = [:]
+            for (role, host) in split.roleHosts { host.layoutTiming = { hostTimes[role.rawValue, default: []].append($0 * 1000) } }
+            defer { split.roleHosts.values.forEach { $0.layoutTiming = nil } }
+            let savedAux = controller.auxiliaryView
             if CommandLine.arguments.contains("--drag-nofooters") {
                 controller.auxiliaryView = nil
                 controller.collection.reloadData()
-                try await Task.sleep(for: .milliseconds(300))
+                try await sleep(300)
             }
-            defer { controller.auxiliaryView = savedAuxiliary }
-            let sampler = DisplayIntervalSampler(name: "product_drag", metrics: metrics)
+            defer { controller.auxiliaryView = savedAux }
+            let sampler = DragSampler(name: "product_drag", metrics: metrics)
             sampler.start()
-            let turns = RunLoopTurnSampler(metrics: metrics)
-            turns.start()
-            defer { turns.stop() }
+            defer { sampler.stop() }
             divider.onDragStart?()
             let started = CACurrentMediaTime()
-            var frames = 0
-            // --drag-hz=60 (default: one event per display frame, like a pointer) | 125 (stress)
-            let hz = CommandLine.arguments.first { $0.hasPrefix("--drag-hz=") }.flatMap { Double($0.dropFirst("--drag-hz=".count)) } ?? 60
-            var deadline = ContinuousClock.now
-            while CACurrentMediaTime() - started < seconds {
-                let t = CACurrentMediaTime() - started
-                // Back-and-forth like a hand: 1.2 s period, ±amplitude pt, plus small jitter.
-                let delta = -amplitude * sin(t * 2 * .pi / 1.2) + CGFloat(frames % 3)
-                divider.onDragChange?(delta)
+            var (frames, deadline) = (0, ContinuousClock.now)
+            while CACurrentMediaTime() - started < 20.0 {
+                divider.onDragChange?(-amplitude * sin((CACurrentMediaTime() - started) * 2 * .pi / 1.2) + CGFloat(frames % 3))
                 widths.append(controller.bodyWidth)
                 frames += 1
                 deadline += .microseconds(Int64(1_000_000 / hz))
                 try await Task.sleep(until: deadline, clock: .continuous)
             }
-            metrics.record("product_drag_hz", hz)
             divider.onDragChange?(0)
             divider.onDragEnd?(0)
-            try await Task.sleep(for: .milliseconds(800))
+            try await sleep(800)
             sampler.stop()
-            metrics.record("product_drag_events", Double(frames))
-            for (key, values) in hostTimes { for value in values { metrics.record("product_drag_host_\(key)_layout_ms", value) } }
-            metrics.checks["drag_content"] = CommandLine.arguments.contains("--drag-content=full") ? "full" : "empty"
-            metrics.record("product_drag_amplitude", amplitude)
-            metrics.record("product_drag_theme_changes", Double(controller.store.themeRevision - themeRevisionBefore))
-            metrics.record("product_drag_body_width_min", Double(widths.min() ?? 0))
-            metrics.record("product_drag_body_width_max", Double(widths.max() ?? 0))
-            metrics.record("product_drag_messages", Double(controller.messages.count))
+            for (k, vals) in hostTimes { vals.forEach { metrics.record("product_drag_host_\(k)_layout_ms", $0) } }
+            metrics.checks["drag_content"] = full ? "full" : "empty"
+            for (k, v) in [("hz", hz), ("events", Double(frames)), ("amplitude", amplitude),
+                           ("theme_changes", Double(controller.store.themeRevision - themeBefore)),
+                           ("body_width_min", Double(widths.min() ?? 0)), ("body_width_max", Double(widths.max() ?? 0)),
+                           ("messages", Double(controller.messages.count))] { metrics.record("product_drag_\(k)", v) }
             _ = try metrics.write(controller: controller)
             exit(0)
         } catch {
@@ -291,912 +332,410 @@ enum CatalystBusinessCheck {
         }
     }
 
-    /// Wall time and main-thread CPU time per run-loop turn. A long turn with little
-    /// CPU means the main thread was blocked (render-server fences, IPC), which the
-    /// display-callback intervals alone cannot tell apart from computation.
-    @MainActor private final class RunLoopTurnSampler {
-        private var observer: CFRunLoopObserver?
-        private var turnStart: (wall: CFTimeInterval, cpu: Double)?
-        private let metrics: LabMetrics
-        init(metrics: LabMetrics) { self.metrics = metrics }
+    @MainActor private final class DragSampler: NSObject {
+        private var observer: CFRunLoopObserver?, link: CADisplayLink?, turnStart: (wall: CFTimeInterval, cpu: Double)?, previous: CFTimeInterval?
+        private let name: String, metrics: LabMetrics
+        init(name: String, metrics: LabMetrics) { (self.name, self.metrics) = (name, metrics) }
         private static func cpuSeconds() -> Double {
-            var info = thread_basic_info()
-            var count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
+            var info = thread_basic_info(), count = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
             let thread = mach_thread_self()
             defer { mach_port_deallocate(mach_task_self_, thread) }
-            let result = withUnsafeMutablePointer(to: &info) {
-                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count) }
-            }
-            guard result == KERN_SUCCESS else { return 0 }
-            return Double(info.user_time.seconds + info.system_time.seconds) + Double(info.user_time.microseconds + info.system_time.microseconds) / 1_000_000
+            let res = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count) } }
+            return res == KERN_SUCCESS ? Double(info.user_time.seconds + info.system_time.seconds) + Double(info.user_time.microseconds + info.system_time.microseconds) / 1_000_000 : 0
         }
         func start() {
-            let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self] _, activity in
+            link = CADisplayLink(target: self, selector: #selector(tick))
+            link?.add(to: .main, forMode: .common)
+            observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { [weak self] _, activity in
                 guard let self else { return }
-                if activity == .afterWaiting {
-                    self.turnStart = (CACurrentMediaTime(), Self.cpuSeconds())
-                } else if let start = self.turnStart {
-                    let wall = (CACurrentMediaTime() - start.wall) * 1000
-                    let cpu = (Self.cpuSeconds() - start.cpu) * 1000
-                    self.metrics.record("product_drag_turn_wall_ms", wall)
+                if activity == .afterWaiting { turnStart = (CACurrentMediaTime(), Self.cpuSeconds()) }
+                else if let s = turnStart {
+                    let wall = (CACurrentMediaTime() - s.wall) * 1000, cpu = (Self.cpuSeconds() - s.cpu) * 1000
+                    metrics.record("product_drag_turn_wall_ms", wall)
                     if wall > 20 {
-                        self.metrics.record("product_drag_long_turn_wall_ms", wall)
-                        self.metrics.record("product_drag_long_turn_cpu_ms", cpu)
+                        metrics.record("product_drag_long_turn_wall_ms", wall)
+                        metrics.record("product_drag_long_turn_cpu_ms", cpu)
                     }
-                    self.turnStart = nil
+                    turnStart = nil
                 }
             }
-            self.observer = observer
-            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+            if let observer { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes) }
         }
         func stop() {
+            link?.invalidate()
             if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
-            observer = nil
+            (link, observer) = (nil, nil)
         }
-    }
-
-    /// Mount the real presenter in the original native toolbar. The action must
-    /// arrive on the first posted mouse click while its reading panel is open.
-    private final class UpdatePopoverInputState: ObservableObject {
-        @Published var showing = true
-        var actions = 0
-        var clickedWhilePresented = false
-    }
-
-    private struct UpdatePopoverInputView: View {
-        @ObservedObject var state: UpdatePopoverInputState
-        var body: some View {
-            Button("更新浮窗输入检查") {
-                state.clickedWhilePresented = state.showing
-                state.actions += 1
-                state.showing = false
-            }
-            .buttonStyle(.plain)
-            .frame(width: 120, height: 30)
-            .contentShape(Rectangle())
-            .background {
-                UpdateNotesPopover(isPresented: $state.showing, content:
-                    WeiBeiUpdateNotesPanel(update: WeiBeiAvailableUpdate(version: "0.0.3",
-                        releaseNotesLines: ["## 修复", "更新说明展开时，点击按钮直接执行操作。"],
-                        informationOnly: false, informationURL: nil)))
-            }
-        }
-    }
-
-    @MainActor private static func verifyUpdatePopoverInput() async throws {
-        guard let toolbar = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-            .compactMap({ $0.titlebar?.toolbar }).first(where: { $0.identifier == "weibei.workspace" }),
-              let item = toolbar.items.compactMap({ $0 as? NSUIViewToolbarItem })
-                .first(where: { $0.itemIdentifier.rawValue == "weibei.navigation" }),
-              let host = item.uiView as? CatalystTopBar.HostingView else {
-            throw Failure("update popover toolbar unavailable")
-        }
-        // The update panel is opened by hovering a toolbar control. Preserve
-        // that real precondition before testing its first click.
-        guard CatalystDesktopWindow.shared.postToolbarHoverForCheck(toolbar: toolbar, inside: true)["queued"] == "true" else {
-            throw Failure("update toolbar hover unavailable")
-        }
-        try await until("update toolbar controls revealed") {
-            CatalystDesktopWindow.shared.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_shown"] == "true"
-        }
-        let original = host.controller.rootView
-        let state = UpdatePopoverInputState()
-        host.update(AnyView(UpdatePopoverInputView(state: state)))
-        defer { host.update(original) }
-        // Repeat after closing once: native focus and toolbar hosting windows
-        // differ on the second presentation. Use the outer workspace route.
-        for phase in ["initial", "reopened"] {
-            state.showing = true
-            state.clickedWhilePresented = false
-            try await until("update notes presented from toolbar (\(phase))") {
-                CatalystDesktopWindow.shared.updateNotesVisibleForCheck()
-            }
-            guard host.controller.presentedViewController == nil else {
-                throw Failure("update reading panel installed a modal input layer")
-            }
-            let expectedActions = state.actions + 1
-            let receipt = CatalystDesktopWindow.shared.postToolbarClickForCheck(toolbar: toolbar,
-                itemIdentifier: "weibei.navigation", xFraction: 0.5, yFraction: 0.5,
-                activateWindow: false, routeThroughWorkspace: true)
-            guard receipt["queued"] == "true" else { throw Failure("update pointer event unavailable") }
-            do {
-                try await until("first pointer click reaches update action (\(phase))") { state.actions == expectedActions }
-            } catch {
-                throw Failure("\(error.localizedDescription); receipt=\(receipt); toolbar=\(CatalystDesktopWindow.shared.toolbarAutoHideStateForCheck(toolbar: toolbar))")
-            }
-            guard state.clickedWhilePresented else {
-                throw Failure("update notes dismissed before the checked pointer action")
-            }
-            try await until("update notes close after action (\(phase))") {
-                !CatalystDesktopWindow.shared.updateNotesVisibleForCheck()
-            }
-        }
-    }
-
-    @MainActor private static func verifyUpdatePopoverPageInput(store: WorkspaceStore) async throws -> [String: Any] {
-        guard !store.courseWorkspacePresented,
-              let window = conversation()?.view.window, let root = window.rootViewController,
-              let toolbar = window.windowScene?.titlebar?.toolbar else {
-            throw Failure("update notes page window unavailable")
-        }
-        let state = UpdatePopoverInputState()
-        let host = CatalystTopBar.HostingView(index: 0, content: AnyView(UpdatePopoverInputView(state: state)))
-        defer {
-            host.tearDown()
-            host.removeFromSuperview()
-            store.dismissCourseWorkspace()
-        }
-        // The production course-page state owns visibility; changing the
-        // native toolbar directly would be overwritten by its SwiftUI owner.
-        store.presentCourseWorkspace()
-        try await until("course page hides the original native toolbar") { !toolbar.isVisible }
-        root.view.layoutIfNeeded()
-        host.frame = CGRect(x: 32, y: root.view.safeAreaInsets.top + 24, width: 120, height: 30)
-        root.view.addSubview(host)
-        var receipts: [String: Any] = ["course_workspace_presented": store.courseWorkspacePresented]
-        // The library/course header is ordinary page content with a hidden
-        // toolbar. A click derived from the native anchor must hit this button.
-        for phase in ["initial", "reopened"] {
-            state.showing = true
-            state.clickedWhilePresented = false
-            try await until("update notes presented from page (\(phase))") {
-                CatalystDesktopWindow.shared.updateNotesVisibleForCheck()
-            }
-            let expectedActions = state.actions + 1
-            var receipt = CatalystDesktopWindow.shared.clickUpdateNotesPageSourceForCheck()
-            receipt["uikit_window_bounds"] = NSCoder.string(for: window.bounds)
-            receipts[phase] = receipt
-            guard receipt["queued"] == "true", receipt["toolbar_visible"] == "false",
-                  let bounds = receipt["native_source_bounds"], NSCoder.cgRect(for: bounds).size == window.bounds.size else {
-                throw Failure("update notes page anchor does not match the original viewport: \(receipt)")
-            }
-            try await until("first pointer click reaches page update action (\(phase))") { state.actions == expectedActions }
-            guard state.clickedWhilePresented else { throw Failure("page update notes dismissed before action") }
-            try await until("page update notes close after action (\(phase))") {
-                !CatalystDesktopWindow.shared.updateNotesVisibleForCheck()
-            }
-        }
-        return receipts
-    }
-
-    @MainActor private final class DisplayIntervalSampler: NSObject {
-        private var link: CADisplayLink?
-        private var previous: CFTimeInterval?
-        private let name: String
-        private let metrics: LabMetrics
-        init(name: String, metrics: LabMetrics) { self.name = name; self.metrics = metrics }
-        func start() {
-            let link = CADisplayLink(target: self, selector: #selector(fire))
-            link.add(to: .main, forMode: .common); self.link = link
-        }
-        func stop() { link?.invalidate(); link = nil }
-        @objc private func fire() {
+        @objc private func tick() {
             let now = CACurrentMediaTime()
             if let previous { metrics.record("\(name)_display_callback_interval_ms", (now - previous) * 1000) }
             previous = now
         }
     }
 
+    // MARK: - Update Popover Input Checks
+
+    private final class UpdatePopoverInputState: ObservableObject {
+        @Published var showing = true
+        var actions = 0, clickedWhilePresented = false
+    }
+
+    private struct UpdatePopoverInputView: View {
+        @ObservedObject var state: UpdatePopoverInputState
+        var body: some View {
+            Button("更新浮窗输入检查") {
+                (state.clickedWhilePresented, state.actions, state.showing) = (state.showing, state.actions + 1, false)
+            }
+            .buttonStyle(.plain).frame(width: 120, height: 30).contentShape(Rectangle())
+            .background {
+                UpdateNotesPopover(isPresented: $state.showing, content: WeiBeiUpdateNotesPanel(
+                    update: WeiBeiAvailableUpdate(version: "0.0.3", releaseNotesLines: ["## 修复", "更新说明展开时，点击按钮直接执行操作。"],
+                                                  informationOnly: false, informationURL: nil)))
+            }
+        }
+    }
+
+    private static func verifyPopoverPhases(state: UpdatePopoverInputState, label: String, click: (String) async throws -> Void) async throws {
+        for phase in ["initial", "reopened"] {
+            (state.showing, state.clickedWhilePresented) = (true, false)
+            try await until("update notes presented from \(label) (\(phase))") { bridge.updateNotesVisibleForCheck() }
+            let expected = state.actions + 1
+            try await click(phase)
+            try await until("first pointer click reaches \(label) update action (\(phase))") { state.actions == expected }
+            try require(state.clickedWhilePresented, "\(label) update notes dismissed before action")
+            try await until("\(label) update notes close after action (\(phase))") { !bridge.updateNotesVisibleForCheck() }
+        }
+    }
+
+    private static func verifyUpdatePopoverInput() async throws {
+        guard let toolbar = workspaceToolbar(),
+              let item = toolbarItems(in: toolbar).first(where: { $0.itemIdentifier.rawValue == "weibei.navigation" }),
+              let host = item.uiView as? CatalystTopBar.HostingView else { throw Failure("update popover toolbar unavailable") }
+        try await revealToolbar(toolbar, error: "update toolbar hover unavailable")
+        let original = host.controller.rootView, state = UpdatePopoverInputState()
+        host.update(AnyView(UpdatePopoverInputView(state: state)))
+        defer { host.update(original) }
+        try await verifyPopoverPhases(state: state, label: "toolbar") { _ in
+            try require(host.controller.presentedViewController == nil, "update reading panel installed a modal input layer")
+            let receipt = bridge.postToolbarClickForCheck(toolbar: toolbar, itemIdentifier: "weibei.navigation", xFraction: 0.5, yFraction: 0.5, activateWindow: false, routeThroughWorkspace: true)
+            try require(receipt["queued"] == "true", "update pointer event unavailable")
+        }
+    }
+
+    private static func verifyUpdatePopoverPageInput(store: WorkspaceStore) async throws -> [String: Any] {
+        guard !store.courseWorkspacePresented, let window = conversation()?.view.window,
+              let root = window.rootViewController, let toolbar = window.windowScene?.titlebar?.toolbar else {
+            throw Failure("update notes page window unavailable")
+        }
+        let state = UpdatePopoverInputState(), host = CatalystTopBar.HostingView(index: 0, content: AnyView(UpdatePopoverInputView(state: state)))
+        defer {
+            host.tearDown()
+            host.removeFromSuperview()
+            store.dismissCourseWorkspace()
+        }
+        store.presentCourseWorkspace()
+        try await until("course page hides the original native toolbar") { !toolbar.isVisible }
+        root.view.layoutIfNeeded()
+        host.frame = CGRect(x: 32, y: root.view.safeAreaInsets.top + 24, width: 120, height: 30)
+        root.view.addSubview(host)
+        var receipts: [String: Any] = ["course_workspace_presented": store.courseWorkspacePresented]
+        try await verifyPopoverPhases(state: state, label: "page") { phase in
+            var receipt = bridge.clickUpdateNotesPageSourceForCheck()
+            receipt["uikit_window_bounds"] = NSCoder.string(for: window.bounds)
+            receipts[phase] = receipt
+            try require(receipt["queued"] == "true" && receipt["toolbar_visible"] == "false"
+                && receipt["native_source_bounds"].map { NSCoder.cgRect(for: $0).size == window.bounds.size } == true,
+                "update notes page anchor does not match the original viewport: \(receipt)")
+        }
+        return receipts
+    }
+
+    // MARK: - Main Business Round Trip
+
     static func run(store: WorkspaceStore, endpoint: String) async {
-        guard !started else { return }; started = true
+        guard !started else { return }
+        started = true
         let scenario = Bundle.main.object(forInfoDictionaryKey: "WeiBeiAcceptanceScenario") as? String ?? "all"
-        let root = store.storageURL.deletingLastPathComponent()
-        let resultURL = root.appendingPathComponent("business-check.json")
-        var result: [String: Any] = [
-            "source": Bundle.main.object(forInfoDictionaryKey: "WeiBeiGitCommit") as? String ?? "",
-            "source_dirty": Bundle.main.object(forInfoDictionaryKey: "WeiBeiSourceDirty") as? Bool ?? true,
-            "bundle_id": Bundle.main.bundleIdentifier ?? "", "platform": "Mac Catalyst",
-            "scenario": scenario,
-            "configuration": "Release", "transport": "original client against isolated local SSE fixture; no live model claim",
-            "ui_evidence": "in-process behavior checks; Xcode system pointer injection covers selection actions, quotes and floating geometry; no human hardware acceptance", "checks": [String: String]()
-        ]
+        let root = store.storageURL.deletingLastPathComponent(), resultURL = root.appendingPathComponent("business-check.json")
+        var result: [String: Any] = buildMeta().merging([
+            "bundle_id": Bundle.main.bundleIdentifier ?? "", "platform": "Mac Catalyst", "scenario": scenario,
+            "configuration": "Release", "checks": [String: String]()
+        ]) { _, n in n }
         var checks: [String: String] = [:]
+
         func write(_ status: String) throws {
-            result["checks"] = checks; result["status"] = status
-            let resizeEvents = CatalystDesktopWindow.shared.floatingResizeEventsForCheck()
+            (result["checks"], result["status"], result["recorded_at"]) = (checks, status, ISO8601DateFormatter().string(from: Date()))
+            let resizeEvents = bridge.floatingResizeEventsForCheck()
             if !resizeEvents.isEmpty { result["floating_resize_events"] = resizeEvents }
-            result["floating_resize_capture_state"] = CatalystDesktopWindow.shared.floatingResizeStateForCheck()
-            result["recorded_at"] = ISO8601DateFormatter().string(from: Date())
-            try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: resultURL, options: .atomic)
+            result["floating_resize_capture_state"] = bridge.floatingResizeStateForCheck()
+            try writeJSON(result, to: resultURL)
         }
         func check(_ name: String, _ value: Bool) throws {
             checks[name] = value ? "passed" : "failed"
             try write("running")
-            if !value { throw Failure(name) }
+            try require(value, name)
         }
-        func clickToolbar(_ itemIdentifier: String, xFraction: Double? = nil, firstIcon: Bool = false) async throws {
-            guard let toolbar = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .compactMap({ $0.titlebar?.toolbar }).first(where: { $0.identifier == "weibei.workspace" }),
-                  let item = toolbar.items.compactMap({ $0 as? NSUIViewToolbarItem })
-                    .first(where: { $0.itemIdentifier.rawValue == itemIdentifier }),
-                  item.uiView.bounds.width > 0 else { throw Failure("toolbar pointer target unavailable") }
-            guard CatalystDesktopWindow.shared.postToolbarHoverForCheck(toolbar: toolbar, inside: true)["queued"] == "true" else {
-                throw Failure("toolbar pointer hover unavailable")
-            }
-            try await until("toolbar revealed before pointer click") {
-                CatalystDesktopWindow.shared.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_shown"] == "true"
-            }
-            // Pane targets pass their actual equal-segment centers. Library is
-            // the first shared 34pt control, as is appearance; settings is last.
-            let iconCenterFraction = Double(WeiBeiTopBarButton.width * 0.5 * store.interfaceTextScale.multiplier / item.uiView.bounds.width)
-            let targetFraction = xFraction ?? ((itemIdentifier == "weibei.navigation" || firstIcon) ? iconCenterFraction : 1 - iconCenterFraction)
-            let settingsWasPresented = store.settingsPresented
-            var receipt = CatalystDesktopWindow.shared.postToolbarClickForCheck(toolbar: toolbar,
-                itemIdentifier: itemIdentifier, xFraction: targetFraction, yFraction: 0.5, activateWindow: true, routeThroughWorkspace: false)
-            receipt["settings_presented_before"] = String(settingsWasPresented)
-            if let window = item.uiView.window {
-                let point = CGPoint(x: item.uiView.bounds.minX + item.uiView.bounds.width * CGFloat(targetFraction),
-                                    y: item.uiView.bounds.midY)
-                let windowPoint = item.uiView.convert(point, to: window)
-                let hit = window.hitTest(windowPoint, with: nil)
-                receipt["ui_view_bounds"] = String(describing: item.uiView.bounds)
-                receipt["ui_point_in_window"] = String(describing: windowPoint)
-                receipt["ui_hit_type"] = hit.map { String(reflecting: type(of: $0)) } ?? "nil"
-                receipt["ui_hit_in_host"] = String(hit.map { $0 === item.uiView || $0.isDescendant(of: item.uiView) } ?? false)
-            }
-            var receipts = result["toolbar_pointer_events"] as? [[String: String]] ?? []
-            receipts.append(receipt)
-            result["toolbar_pointer_events"] = receipts
-            guard receipt["queued"] == "true" else { throw Failure("toolbar pointer events were not queued") }
+        func checkStep(_ name: String, _ work: () async throws -> Void) async throws {
+            try await work()
+            try check(name, true)
         }
-        func captureToolbarSnapshots() throws {
-            guard let toolbar = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .compactMap({ $0.titlebar?.toolbar }).first(where: { $0.identifier == "weibei.workspace" }) else {
-                throw Failure("toolbar snapshot source unavailable")
-            }
-            let items = toolbar.items.compactMap { $0 as? NSUIViewToolbarItem }
-            guard items.count == 3 else { throw Failure("toolbar snapshot groups unavailable") }
-            var snapshots: [[String: String]] = []
-            for item in items {
-                let host = item.uiView
-                guard host.window != nil, !host.bounds.isEmpty else { throw Failure("toolbar snapshot host unavailable") }
-                host.layoutIfNeeded()
-                var rendered = false
-                let image = UIGraphicsImageRenderer(bounds: host.bounds).image { _ in
-                    rendered = host.drawHierarchy(in: host.bounds, afterScreenUpdates: true)
-                }
-                guard rendered, let data = image.pngData() else { throw Failure("toolbar snapshot rendering incomplete") }
-                let file = item.itemIdentifier.rawValue.replacingOccurrences(of: "weibei.", with: "toolbar-") + ".png"
-                try data.write(to: LabMetrics.directory.appendingPathComponent(file))
-                snapshots.append(["item": item.itemIdentifier.rawValue, "file": file,
-                                  "ui_view_bounds": String(describing: host.bounds)])
-            }
-            result["toolbar_render_snapshots"] = snapshots
-            result["toolbar_snapshot_scope"] = "attached NSUIViewToolbarItem UIView hierarchy; excludes native window chrome"
-            try check("native_toolbar_render_snapshots", true)
+        func checkUntil(_ name: String, _ desc: String, seconds: Double = 20, _ ready: () async throws -> Bool) async throws {
+            try await until(desc, seconds: seconds, ready)
+            try check(name, true)
         }
-        func fullScreenToolbarHover(in window: UIWindow) -> HoverPassThroughRegion.Probe? {
-            descendants(window).compactMap { $0 as? HoverPassThroughRegion.Probe }
-                .first { $0.accessibilityIdentifier == "fullscreen-toolbar-hover" && !$0.bounds.isEmpty }
+        func flushNote(_ persistedNote: URL, marker: String, requireSnapshot: Bool = false) async throws -> Bool {
+            let captured = await store.freshActiveNoteEditorSnapshot()
+            await store.flushPendingNotePersistenceAsync(flushWorkspace: false)
+            let content = try String(contentsOf: persistedNote, encoding: .utf8)
+            return (!requireSnapshot || captured) && content.contains(marker)
         }
-
-        func verifyToolbarAutoHide(in window: UIWindow, name: String) async throws {
-            guard let scene = window.windowScene, let titlebar = scene.titlebar,
-                  let toolbar = titlebar.toolbar else { throw Failure("toolbar unavailable") }
-            let inFullScreen = scene.isFullScreen
-            let fullScreenHover = fullScreenToolbarHover(in: window)
-            let fullScreenFrame = fullScreenHover.map { $0.convert($0.bounds, to: window) }
-            if inFullScreen {
-                guard titlebar.autoHidesToolbarInFullScreen, toolbar.items.isEmpty,
-                      fullScreenFrame != nil else { throw Failure("system and workspace toolbars are not separated") }
+        func clickToolbar(_ controlID: String) async throws {
+            let scene = try unwrap(allScenes().first { $0.titlebar?.toolbar?.identifier == "weibei.workspace" }, "toolbar pointer target unavailable")
+            let toolbar = try unwrap(scene.titlebar?.toolbar, "toolbar pointer target unavailable")
+            let window = try unwrap(scene.keyWindow, "toolbar pointer target unavailable")
+            try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.safeAreaInsets.top / 2))
+            try await until("native toolbar reveals before clicking " + controlID) {
+                bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_shown"] == "true"
             }
-            let panes = descendants(window).compactMap { $0 as? PersistentPaneHost.Container }
-                .filter { !$0.isHidden && $0.bounds.width > 0 }
-            let hosts = panes.flatMap(\.subviews).compactMap { $0 as? CatalystHostingView }
-            guard hosts.count == 3 else { throw Failure("three reading panes unavailable") }
-            let scrollViews = hosts.flatMap(descendants).compactMap { $0 as? UIScrollView }
-            func geometry() -> [CGRect] { hosts.map { $0.convert($0.bounds, to: window) } }
-            let initialFrames = geometry()
-            let initialOffsets = scrollViews.map(\.contentOffset)
+            try await run([.press(controlID)])
+        }
+        func verifyAutoHide(in window: UIWindow, name: String) async throws -> [String: Any] {
+            guard let scene = window.windowScene, let titlebar = scene.titlebar, let toolbar = titlebar.toolbar else { throw Failure("toolbar unavailable") }
+            let inFullScreen = scene.isFullScreen, fsHover = fullScreenHover(in: window), fsFrame = fsHover.map { rect($0, in: window) }
+            if inFullScreen { try require(titlebar.autoHidesToolbarInFullScreen && toolbar.items.isEmpty && fsFrame != nil, "system and workspace toolbars are not separated") }
+            let panes = visiblePanes(in: window), hosts = panes.flatMap(\.subviews).compactMap { $0 as? CatalystHostingView }
+            try require(hosts.count == 3, "three reading panes unavailable")
+            let scrollViews = hosts.flatMap { descendants(UIScrollView.self, in: $0) }
+            let initialFrames = hosts.map { rect($0, in: window) }, initialOffsets = scrollViews.map(\.contentOffset)
+            let toolbarBottom = fsFrame?.maxY ?? window.safeAreaInsets.top
             var states: [[String: String]] = []
-            // Native events pass through the same monitor as user input. No
-            // fixture writes the controller's visibility or content geometry.
             for inside in [false, true, false] {
-                if inFullScreen, let fullScreenHover, let fullScreenFrame {
-                    let point = CGPoint(x: fullScreenFrame.midX,
-                                        y: inside ? fullScreenFrame.midY : fullScreenFrame.maxY + 40)
-                    guard CatalystDesktopWindow.shared.postFullScreenToolbarPointerForCheck(
-                        toolbar: toolbar, at: point, click: false
-                    ) else { throw Failure("full-screen workspace hover event unavailable") }
-                    try await until("\(name) in-content hover \(inside)") { fullScreenHover.inside == inside }
+                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: inside ? toolbarBottom / 2 : window.bounds.midY))
+                if inFullScreen, let fsHover {
+                    try await until("\(name) in-content hover \(inside)") { fsHover.toolbarVisible == inside }
                 } else {
-                    let receipt = CatalystDesktopWindow.shared.postToolbarHoverForCheck(toolbar: toolbar, inside: inside)
-                    guard receipt["queued"] == "true" else { throw Failure("toolbar hover event unavailable") }
                     try await until("\(name) toolbar \(inside ? "reveals" : "hides")") {
-                        let state = CatalystDesktopWindow.shared.toolbarAutoHideStateForCheck(toolbar: toolbar)
-                        result[name + "_latest_state"] = state
-                        return state[inside ? "all_shown" : "all_hidden"] == "true"
-                            && state[inside ? "window_buttons_shown" : "window_buttons_hidden"] == "true"
-                            && state["toolbar_visible"] == "true" && state["hover_attached"] == "true"
+                        let st = bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)
+                        return st[inside ? "all_shown" : "all_hidden"] == "true" && st[inside ? "window_buttons_shown" : "window_buttons_hidden"] == "true"
+                            && st["toolbar_visible"] == "true" && st["hover_attached"] == "true"
                     }
                 }
-                states.append(CatalystDesktopWindow.shared.toolbarAutoHideStateForCheck(toolbar: toolbar))
-                guard geometry() == initialFrames, scrollViews.map(\.contentOffset) == initialOffsets else {
-                    throw Failure("reading viewport moved during toolbar hover")
-                }
-                guard panes.allSatisfy({ pane in
-                    guard let fade = pane.layer.mask as? CAGradientLayer,
-                          let end = fade.locations?.dropLast().last,
-                          let colors = fade.colors as? [CGColor] else { return false }
-                    let fadeBottom = pane.convert(CGPoint(x: 0, y: CGFloat(end.doubleValue) * pane.bounds.height), to: window).y
-                    let expectedBottom = inFullScreen
-                        ? max(window.safeAreaInsets.top, pane.fullScreenToolbarHeight) : window.safeAreaInsets.top
-                    return fade.frame == pane.bounds && fade.opacity == 1
-                        && colors.first?.alpha == 0 && colors.last?.alpha == 1
-                        && abs(fadeBottom - expectedBottom) < 1
-                }) else {
-                    throw Failure("toolbar reading gradient disappeared during hover")
-                }
+                states.append(bridge.toolbarAutoHideStateForCheck(toolbar: toolbar))
+                try require(hosts.map { rect($0, in: window) } == initialFrames && scrollViews.map(\.contentOffset) == initialOffsets, "reading viewport moved during toolbar hover")
+                try require(panes.allSatisfy { paneFadeValid($0, in: window, expectedBottom: inFullScreen ? max(window.safeAreaInsets.top, $0.fullScreenToolbarHeight) : window.safeAreaInsets.top) },
+                            "toolbar reading gradient disappeared during hover")
             }
-            result[name + "_states"] = states
-            result[name + "_pane_frames"] = initialFrames.map { String(describing: $0) }
-            result[name + "_scroll_offsets"] = initialOffsets.map { String(describing: $0) }
-            result[name + "_gradient_preserved"] = true
+            let readerHover = try await verifyReaderToolbarHover(store, in: window, toolbarBottom: toolbarBottom)
+            try require(hosts.map { rect($0, in: window) } == initialFrames && scrollViews.map(\.contentOffset) == initialOffsets, "reading viewport moved during the toolbar handoff")
             try check(name, Set(states.compactMap { $0["content_layout_rect"] }).count == 1)
+            return readerHover
         }
+
         do {
-            // Focused business checks must not depend on a preceding conversation run.
-            try FileManager.default.createDirectory(at: LabMetrics.directory, withIntermediateDirectories: true)
-            if let previous = try? Data(contentsOf: resultURL),
-               let saved = try JSONSerialization.jsonObject(with: previous) as? [String: Any],
+            try mkdir(LabMetrics.directory)
+            if scenario == "toolbar" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                try await until("the workspace owns its document window") {
+                    allScenes().contains { $0.titlebar?.toolbar?.identifier == "weibei.workspace" && $0.keyWindow != nil }
+                }
+                let scene = try unwrap(allScenes().first { $0.titlebar?.toolbar?.identifier == "weibei.workspace" }, "workspace window unavailable")
+                let window = try unwrap(scene.keyWindow, "workspace window unavailable")
+                let notesURL = root.appendingPathComponent("阅读提纲.txt"), pdfURL = root.appendingPathComponent("阅读讲义.pdf")
+                try "阅读提纲".write(to: notesURL, atomically: true, encoding: .utf8)
+                try writeReadingCheckPDF(at: pdfURL)
+                let material = try await importHoverMaterial(notesURL, into: store), pdf = try await importHoverMaterial(pdfURL, into: store)
+                result["windowed_reader_hover"] = try await verifySingleReaderHover(store, in: window, pdf: pdf, originalMaterial: material)
+                try check("windowed_reader_pointer", true)
+                result["workspace_full_screen_transition"] = try await enterWorkspaceFullScreen(scene)
+                try await until("the full-screen toolbar is attached") { fullScreenHover(in: window) != nil }
+                result["single_reader_full_screen_hover"] = try await verifySingleReaderHover(store, in: window, pdf: pdf, originalMaterial: material)
+                try check("full_screen_pdf_toolbar_handoff", true)
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
+            if let previous = try? Data(contentsOf: resultURL), let saved = try JSONSerialization.jsonObject(with: previous) as? [String: Any],
                saved["status"] as? String == "awaiting_reopen" {
-                result = saved; checks = saved["checks"] as? [String: String] ?? [:]
+                (result, checks) = (saved, saved["checks"] as? [String: String] ?? [:])
                 store.continueLastWork()
                 store.ensureAllStudySessionMessagesLoaded()
                 try await until("reopened note editor") { !store.activeNoteIsLoading && store.noteText.contains(noteMarker) }
                 let renderedMarker = String(decoding: try JSONEncoder().encode(finalMarker), as: UTF8.self)
                 try await until("reopened note editor content") {
-                    guard let webView = await editor(documentID: store.activeNoteEditorDocumentID) else { return false }
-                    return (try? await webView.evaluateJavaScript("document.querySelector('.ProseMirror')?.textContent?.includes(\(renderedMarker)) === true") as? Bool) == true
+                    guard let wv = await editor(documentID: store.activeNoteEditorDocumentID) else { return false }
+                    return (try? await wv.evaluateJavaScript("document.querySelector('.ProseMirror')?.textContent?.includes(\(renderedMarker)) === true") as? Bool) == true
                 }
                 let history = store.studySessions.flatMap(\.messages)
                 try check("reopen_original_note_and_session_files",
-                    store.noteText.contains(finalMarker) && history.contains { $0.text.contains(finalMarker) && $0.completionState == .completed }
-                    && history.contains { $0.role == .assistant && $0.completionState == .interrupted && !$0.text.isEmpty })
-                try await until("reopened conversation display") {
-                    conversation()?.messages.last?.original?.completionState == .interrupted
-                }
-                if let window = conversation()?.view.window {
-                    let snapshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-                    }
-                    try snapshot.pngData()?.write(to: LabMetrics.directory.appendingPathComponent("workspace.png"))
-                }
+                          store.noteText.contains(finalMarker)
+                          && history.contains { $0.text.contains(finalMarker) && $0.completionState == .completed }
+                          && history.contains { $0.role == .assistant && $0.completionState == .interrupted && !$0.text.isEmpty })
+                try await until("reopened conversation display") { conversation()?.messages.last?.original?.completionState == .interrupted }
+                if let window = conversation()?.view.window { try snap(window, "workspace.png") }
                 try write("passed")
-                if CommandLine.arguments.contains("--exit-after-check") { exit(0) }
-                return
+                return exitIfRequested(0)
             }
+
             try check("mac_idiom_and_isolated_storage", UIDevice.current.userInterfaceIdiom == .mac
-                && root.path.contains(".businesscheck/")
-                && WeiBeiAgentDataPaths.nativeAgentDirectory.path.contains(".businesscheck/"))
+                      && root.path.contains(".businesscheck/") && WeiBeiAgentDataPaths.nativeAgentDirectory.path.contains(".businesscheck/"))
             try check("original_update_service_through_native_bridge", AppDelegate.updates.status != .failed)
-            // Verify that all three control groups live in native toolbar items,
-            // rather than being drawn underneath the window's titlebar hit region.
-            // Also require controller containment and bounds covering the full
-            // content. This checks hosting geometry, not real mouse delivery.
-            try await until("native workspace toolbar controls") {
-                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.contains { scene in
-                    let items = scene.titlebar?.toolbar?.items.compactMap { $0 as? NSUIViewToolbarItem } ?? []
+            try await checkUntil("native_workspace_toolbar_controls", "native workspace toolbar controls") {
+                allScenes().contains { scene in
+                    let items = toolbarItems(in: scene.titlebar?.toolbar)
                     return items.count == 3 && items.allSatisfy {
                         guard let host = $0.uiView as? CatalystTopBar.HostingView else { return false }
                         host.layoutIfNeeded()
-                        var responder = host.next
-                        while let value = responder, !(value is UIViewController) { responder = value.next }
-                        guard let parent = responder as? UIViewController,
-                              host.controller.parent === parent,
-                              host.controller.view.superview === host,
-                              host.controller.sizingOptions.contains(.intrinsicContentSize) else { return false }
-                        let contentSize = $0.uiView.intrinsicContentSize
-                        return $0.isEnabled && $0.uiView.isUserInteractionEnabled
-                            && $0.uiView.window != nil && !$0.uiView.bounds.isEmpty
-                            && contentSize.width > 0 && contentSize.height > 0
-                            && $0.uiView.bounds.width + 1 >= contentSize.width
-                            && $0.uiView.bounds.height + 1 >= contentSize.height
-                            && !$0.label.isEmpty
-                            && (($0.itemMenuFormRepresentation as? UIMenu)?.children.contains { $0 is UIAction } == true)
+                        let parent = sequence(first: host as UIResponder, next: { $0.next }).dropFirst().first { $0 is UIViewController } as? UIViewController
+                        let sz = $0.uiView.intrinsicContentSize
+                        return parent != nil && host.controller.parent === parent && host.controller.view.superview === host
+                            && host.controller.sizingOptions.contains(.intrinsicContentSize) && $0.isEnabled && $0.uiView.isUserInteractionEnabled
+                            && $0.uiView.window != nil && !$0.uiView.bounds.isEmpty && sz.width > 0 && sz.height > 0
+                            && $0.uiView.bounds.width + 1 >= sz.width && $0.uiView.bounds.height + 1 >= sz.height
+                            && !$0.label.isEmpty && (($0.itemMenuFormRepresentation as? UIMenu)?.children.contains { $0 is UIAction } == true)
                     }
                 }
             }
-            try check("native_workspace_toolbar_controls", true)
-            try await verifyUpdatePopoverInput()
-            try check("update_popover_first_pointer_click", true)
+            try await checkStep("update_popover_first_pointer_click", verifyUpdatePopoverInput)
             result["update_notes_page_anchor"] = try await verifyUpdatePopoverPageInput(store: store)
             try check("update_popover_page_anchor_and_first_pointer_click", true)
-            try await verifyLibraryOnboarding(store)
-            try check("library_onboarding_failure_retry_picker_cancel_and_recovery", true)
+            try await checkStep("library_onboarding_failure_retry_picker_cancel_and_recovery") { try await verifyLibraryOnboarding(store) }
             UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
-            let paneTargets: [(WorkspacePaneRole, Double)] = [(.reader, 1.0 / 6.0), (.agent, 3.0 / 6.0), (.notes, 5.0 / 6.0)]
-            for (role, fraction) in paneTargets {
-                let wasVisible = store.isPaneVisible(role)
-                try await clickToolbar("weibei.panes", xFraction: fraction)
-                try await until("\(role.rawValue) changes after native pointer click") { store.isPaneVisible(role) != wasVisible }
-                try await clickToolbar("weibei.panes", xFraction: fraction)
-                try await until("\(role.rawValue) restores after native pointer click") { store.isPaneVisible(role) == wasVisible }
+
+            let origPref = store.appearancePreference
+            for role in [WorkspacePaneRole.reader, .agent, .notes] {
+                let initial = store.isPaneVisible(role)
+                for expected in [false, true] {
+                    try await clickToolbar(role.systemImage)
+                    try await until("\(role.rawValue) changes after native pointer click") { (store.isPaneVisible(role) == initial) == expected }
+                }
                 try check("native_toolbar_\(role.rawValue)_pointer_toggle", true)
             }
             let libraryWasOpen = store.showLibrary
-            try await clickToolbar("weibei.navigation")
-            try await until("library changes after native pointer click") { store.showLibrary != libraryWasOpen }
-            try await clickToolbar("weibei.navigation")
-            try await until("library restores after native pointer click") { store.showLibrary == libraryWasOpen }
+            for expected in [false, true] {
+                try await clickToolbar("sidebar.left")
+                try await until("library changes after native pointer click") { (store.showLibrary == libraryWasOpen) == expected }
+            }
             try check("native_toolbar_library_pointer_toggle", true)
             let appearanceWasDark = store.appearanceMode.isDark
-            let originalAppearancePreference = store.appearancePreference
-            try await clickToolbar("weibei.actions", firstIcon: true)
+            try await clickToolbar(appearanceWasDark ? "sun.max" : "moon")
             try await until("appearance changes after native pointer click") { store.appearanceMode.isDark != appearanceWasDark }
-            try await clickToolbar("weibei.actions", firstIcon: true)
+            try await clickToolbar(appearanceWasDark ? "moon" : "sun.max")
             try await until("appearance restores after native pointer click") { store.appearanceMode.isDark == appearanceWasDark }
             try check("native_toolbar_appearance_pointer_toggle", true)
-            // Restore a possible system preference only after both event actions.
-            store.appearancePreference = originalAppearancePreference
-            try captureToolbarSnapshots()
-            try await clickToolbar("weibei.actions")
-            try await until("settings opens after native pointer click") {
-                store.settingsPresented && UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                    .flatMap(\.windows).flatMap(descendants).contains { $0.accessibilityIdentifier == "settings-panel-viewport" }
+            store.appearancePreference = origPref
+
+            try await checkStep("native_toolbar_render_snapshots") {
+                let tbItems = toolbarItems()
+                try require(tbItems.count == 3, "toolbar snapshot groups unavailable")
+                for item in tbItems {
+                    try require(item.uiView.window != nil && !item.uiView.bounds.isEmpty, "toolbar snapshot host unavailable")
+                    item.uiView.layoutIfNeeded()
+                    try snap(item.uiView, item.itemIdentifier.rawValue.replacingOccurrences(of: "weibei.", with: "toolbar-") + ".png")
+                }
             }
-            try check("native_toolbar_settings_pointer_open", true)
-            result["settings_pointer_observed"] = store.settingsPresented
-            // Fixture cleanup only; opening settings above must come from events.
+
+            try await clickToolbar("gearshape")
+            try await checkUntil("native_toolbar_settings_pointer_open", "settings opens after native pointer click") { store.settingsPresented && settingsMounted() }
             store.settingsPresented = false
-            try await until("settings closes after pointer-check cleanup") {
-                !UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                    .flatMap(\.windows).flatMap(descendants).contains { $0.accessibilityIdentifier == "settings-panel-viewport" }
-            }
-            let originalStyle = store.appearanceStyle
+            try await until("settings closes after pointer-check cleanup") { !settingsMounted() }
+
+            let origStyle = store.appearanceStyle
             store.appearanceStyle = .clearGlass
-            try await until("native window material") {
-                return CatalystDesktopWindow.shared.materialWindowCount() > 0
-            }
-            try check("signed_native_window_material", CatalystDesktopWindow.shared.materialWindowCount() > 0)
-            store.appearanceStyle = originalStyle
-            let inputs = root.appendingPathComponent("Inputs", isDirectory: true)
-            try FileManager.default.createDirectory(at: inputs, withIntermediateDirectories: true)
-            let materialURL = inputs.appendingPathComponent("候选验证材料.txt")
-            try "# 阅读位置\n\n候选独立合成资料：内容增长时保留同一处文字。材料标记 WB452_SOURCE。\n".write(to: materialURL, atomically: true, encoding: .utf8)
-            let noteTitle = "清晨散步"
-            let noteURL = inputs.appendingPathComponent(noteTitle + ".md")
-            try """
-            # \(noteTitle)
+            try await checkUntil("signed_native_window_material", "native window material") { bridge.materialWindowCount() > 0 }
+            store.appearanceStyle = origStyle
 
-            出门时天还阴着。沿河走到第三座桥，雾刚散开，水面也亮了起来。
-
-            ## 沿途所见
-
-            | 地点 | 记录 |
-            | --- | --- |
-            | 桥头 | 灰鹭停在浅滩，风把水纹推向东岸。 |
-            | 旧书摊 | 带回一本散文集，书页间夹着一张车票。 |
-            | 河边石阶 | 下过雨，石阶上留着几片银杏叶。 |
-
-            > 摊主说，下周还会带几本写这条河的旧书。
-
-            ## 下次再走
-
-            - 查查散文集里提到的那座旧桥。
-            - 从桥头沿河走回书摊，试试半小时能不能走完。
-            """.write(to: noteURL, atomically: true, encoding: .utf8)
-            var confirmedItems: [StudyItem] = []
-            let importSheet = {
-                // Catalyst can host the sheet outside connectedScenes.windows.
-                CatalystIndependentSheetSizingProbe.Probe.checkInstances.allObjects
-                    .first { $0.window?.isHidden == false && !$0.isHidden && $0.contentSize != nil }
-            }
-            for (url, asNotes) in [(materialURL, false), (noteURL, true)] {
-                let previousIDs = Set(store.importedItems.map(\.id))
-                let provider = NSItemProvider(item: url.absoluteString as NSString,
-                    typeIdentifier: "public.file-url")
-                var transferredDirectories: [URL] = []
-                if !asNotes {
-                    // Model the real Catalyst payload: content/Finder-node types
-                    // on the provider, with the file address on the native board.
-                    // This verifies the production UIKit entry; physical cross-app
-                    // mouse acceptance is recorded separately.
-                    var receiver: WorkspaceFileDropBridge.Probe?
-                    try await until("workspace UIKit file-drop registration") {
-                        receiver = workspaceFileDropReceiver()
-                        return receiver?.registeredInteraction != nil
-                    }
-                    guard let receiver, let interaction = receiver.registeredInteraction,
-                          let target = interaction.view, let window = target.window else {
-                        throw Failure("workspace file-drop receiver disappeared")
-                    }
-                    // The native board gives an inaccessible source address;
-                    // only the provider's exported representation is readable.
-                    let metadataFolder = inputs.appendingPathComponent("ProtectedMetadata", isDirectory: true)
-                    try FileManager.default.createDirectory(at: metadataFolder, withIntermediateDirectories: true)
-                    let metadataURL = metadataFolder.appendingPathComponent(url.lastPathComponent)
-                    try Data(contentsOf: url).write(to: metadataURL)
-                    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: metadataURL.path)
-                    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: metadataURL.path) }
-                    let contentProvider = NSItemProvider()
-                    contentProvider.registerFileRepresentation(forTypeIdentifier: "public.plain-text",
-                        fileOptions: [], visibility: .all) { completion in
-                        completion(url, false, nil)
-                        return nil
-                    }
-                    contentProvider.registerDataRepresentation(forTypeIdentifier: "com.apple.finder.node",
-                        visibility: .all) { completion in completion(Data(), nil); return nil }
-                    let session = FileDropCheckSession(provider: contentProvider, target: target)
-                    defer { CatalystDesktopWindow.shared.finishFileDropCheck() }
-                    _ = CatalystDesktopWindow.shared.prepareFileDropCheck(id: receiver.registrationID, urls: [])
-                    let rejectsText = !receiver.dropInteraction(interaction, canHandle: session)
-                    var checks = CatalystDesktopWindow.shared.prepareFileDropCheck(id: receiver.registrationID, urls: [metadataURL])
-                    checks["content_provider_without_file_url"] = !contentProvider.hasItemConformingToTypeIdentifier("public.file-url")
-                    checks["plain_text_rejected"] = rejectsText
-                    checks["mounted_root_receiver"] = target === window.rootViewController?.view
-                        && target.bounds.width >= window.bounds.width * 0.9
-                        && target.bounds.height >= window.bounds.height * 0.9
-                    checks["file_accepted_at_uikit_entry"] = receiver.dropInteraction(interaction, canHandle: session)
-                    receiver.dropInteraction(interaction, sessionDidEnter: session)
-                    checks["drag_guidance_shown"] = receiver.isTargeted?.wrappedValue == true
-                    checks["copy_proposed"] = receiver.dropInteraction(interaction, sessionDidUpdate: session).operation == .copy
-                    receiver.dropInteraction(interaction, performDrop: session)
-                    receiver.dropInteraction(interaction, sessionDidEnd: session)
-                    checks["drag_guidance_cleared"] = receiver.isTargeted?.wrappedValue == false
-                    fileDropDiagnostics = checks
-                    result["file_drop_state"] = checks
-                    try check("workspace_file_drop_receiver", checks["registered_window"] == true
-                        && checks["promised_file_recognized"] == true && checks.values.allSatisfy { $0 })
-                } else {
-                    guard store.receiveDroppedFiles([provider], asNotes: true) else {
-                        throw Failure("note file-drop provider was rejected")
-                    }
-                }
-                try await until("confirmed import review") {
-                    store.confirmedFileImport?.stage == .reviewing
-                }
-                if !asNotes {
-                    transferredDirectories = store.confirmedFileImportTemporaryDirectories
-                    guard let received = store.confirmedFileImport?.sourceURLs.first,
-                          transferredDirectories.count == 1,
-                          received.deletingLastPathComponent() == transferredDirectories.first,
-                          try Data(contentsOf: received) == Data(contentsOf: url),
-                          Set(store.importedItems.map(\.id)) == previousIDs else {
-                        throw Failure("external drop did not preserve the exported representation before confirmation")
-                    }
-                }
-                try await until("confirmed import fitted native sheet") {
-                    guard let sheet = importSheet(), let size = sheet.contentSize,
-                          let window = sheet.window, !window.isHidden,
-                          let sceneSize = window.windowScene?.effectiveGeometry.systemFrame.size else { return false }
-                    return abs(window.bounds.width - size.width) < 1
-                        && abs(window.bounds.height - size.height) < 1
-                        && abs(sceneSize.width - size.width) < 1
-                        && abs(sceneSize.height - size.height) < 1
-                        && size.width > 100 && size.height > 100
-                }
-                if !asNotes, let window = importSheet()?.window {
-                    let snapshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-                    }
-                    try snapshot.pngData()?.write(to: LabMetrics.directory.appendingPathComponent("confirmed-import.png"))
-                }
-                store.confirmFileImport()
-                try await until("confirmed import completes and dismisses") {
-                    store.confirmedFileImport == nil && importSheet() == nil
-                }
-                if !asNotes {
-                    try check("workspace_external_transfer_preserves_bytes_and_cleans_staging",
-                        store.confirmedFileImportTemporaryDirectories.isEmpty
-                            && transferredDirectories.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }
-                            && FileManager.default.fileExists(atPath: url.path))
-                }
-                let added = store.importedItems.filter { !previousIDs.contains($0.id) }
-                guard added.count == 1, let imported = added.first,
-                      let copiedURL = store.resolvedLibraryURL(for: imported),
-                      try Data(contentsOf: copiedURL) == Data(contentsOf: url) else {
-                    throw Failure("confirmed import did not preserve the material/note")
-                }
-                confirmedItems.append(imported)
-            }
-            let materials = Array(confirmedItems.prefix(1))
-            let notes = Array(confirmedItems.suffix(1))
-            try check("confirmed_import_review_copy_and_dismiss", confirmedItems.count == 2)
-            guard let material = materials.first, let note = notes.first,
-                  let persistedNote = store.resolvedLibraryURL(for: note) else { throw Failure("original import returned no material/note") }
+            let (material, note, persistedNote, inputs) = try await verifyImports(store: store, root: root, check: check)
             store.openCourseNote(note.id)
-            store.paneState.showReader = true; store.paneState.showAgent = true; store.paneState.showNotes = true
             store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
-            try await until("original editor ready") {
-                guard !store.activeNoteIsLoading, store.activeNoteItemID == note.id,
-                      let editor = await editor(documentID: store.activeNoteEditorDocumentID) else { return false }
-                return (try? await editor.evaluateJavaScript("Boolean(document.querySelector('.ProseMirror'))") as? Bool) == true
-            }
-            let noteEditor = await editor(documentID: store.activeNoteEditorDocumentID)!
-            try await until("note viewport extends under the native toolbar") {
-                guard let window = noteEditor.window else { return false }
-                return abs(noteEditor.convert(noteEditor.bounds, to: window).minY) < 1
-                    && noteEditor.scrollView.contentInsetAdjustmentBehavior == .never
-            }
-            try await until("conversation viewport extends under the native toolbar") {
-                guard let chat = conversation(), let window = chat.collection.window else { return false }
-                return chat.collection.contentInsetAdjustmentBehavior == .never
-                    && abs(chat.collection.adjustedContentInset.top - chat.collection.contentInset.top) < 1
-                    && abs(chat.collection.convert(chat.collection.bounds, to: window).minY) < 1
-                    && conversationReachesToolbar(chat)
-                    && abs(chat.flow.topInset - chat.view.safeAreaInsets.top) < 1
-                    && chat.collection.contentInset.top == 0
-            }
-            if #available(iOS 26.0, *) {
-                try await until("pane edges do not add separate toolbar materials") {
-                    guard let window = noteEditor.window, let chat = conversation(),
-                          let reader = descendants(window).first(where: { $0.accessibilityIdentifier == "persistent-pane-reader" }),
-                          let text = descendants(reader).compactMap({ $0 as? UITextView }).first else { return false }
-                    // The shared pane mask owns the effect for all three viewports.
-                    let scrolls: [UIScrollView] = [text, chat.collection, noteEditor.scrollView]
-                    return scrolls.allSatisfy { $0.topEdgeEffect.isHidden }
+            let noteEditor = try await waitEditorReady(store, noteID: note.id)
+            try await until("note and conversation viewports extend under the native toolbar") {
+                guard let w = noteEditor.window, let chat = conversation(), chat.collection.window === w else { return false }
+                let noteOK = near(rect(noteEditor, in: w).minY, 0) && noteEditor.scrollView.contentInsetAdjustmentBehavior == .never
+                let chatOK = chatExtendsUnderToolbar(chat, in: w) && chat.collection.contentInsetAdjustmentBehavior == .never
+                    && near(chat.flow.topInset, chat.view.safeAreaInsets.top) && chat.collection.contentInset.top == 0
+                let panes = visiblePanes(in: w), fadeOK = panes.count == 3 && panes.allSatisfy { paneFadeValid($0, in: w, expectedBottom: w.safeAreaInsets.top) }
+                if #available(iOS 26.0, *) {
+                    guard let reader = byID("persistent-pane-reader", in: w), let text = first(UITextView.self, in: reader),
+                          ([text, chat.collection, noteEditor.scrollView] as [UIScrollView]).allSatisfy({ $0.topEdgeEffect.isHidden }) else { return false }
                 }
+                return noteOK && chatOK && fadeOK
             }
-            try await until("all three panes fade within the original toolbar") {
-                guard let window = noteEditor.window else { return false }
-                let panes = descendants(window).compactMap { $0 as? PersistentPaneHost.Container }
-                    .filter { !$0.isHidden && $0.bounds.width > 0 }
-                return panes.count == 3 && panes.allSatisfy { pane in
-                    guard let fade = pane.layer.mask as? CAGradientLayer,
-                          let end = fade.locations?.dropLast().last else { return false }
-                    let fadeBottom = pane.convert(CGPoint(x: 0, y: CGFloat(end.doubleValue) * pane.bounds.height), to: window).y
-                    return fade.frame == pane.bounds && abs(fadeBottom - window.safeAreaInsets.top) < 1
-                }
-            }
-            try check("original_import_reader_and_editor", materials.count == 1 && notes.count == 1
-                && noteEditor.bounds.width > 100 && noteEditor.bounds.height > 100)
-            try await verifyToolbarAutoHide(in: noteEditor.window!, name: "native_toolbar_auto_hide_stable_reading")
+            try check("original_import_reader_and_editor", noteEditor.bounds.width > 100 && noteEditor.bounds.height > 100)
+            result["native_toolbar_auto_hide_stable_reading_reader_hover"] = try await verifyAutoHide(in: noteEditor.window!, name: "native_toolbar_auto_hide_stable_reading")
             result["contextual_picker_layout"] = try await verifyContextualPickerAlignment(store, in: noteEditor.window!, noteEditor: noteEditor)
             try check("material_and_note_pickers_align", true)
             if scenario == "picker" {
                 try write("diagnostic_passed")
-                if CommandLine.arguments.contains("--exit-after-check") { exit(0) }
-                return
+                return exitIfRequested(0)
             }
+
             store.noteEditorCommand = NoteEditorCommand(kind: .insertMarkdown, markdown: "\n\n" + noteMarker)
             try await until("editor command acknowledged") { store.noteEditorCommand == nil && store.noteText.contains(noteMarker) }
-            let captured = await store.freshActiveNoteEditorSnapshot()
-            await store.flushPendingNotePersistenceAsync(flushWorkspace: false)
-            try check("original_editor_snapshot_and_note_write_gate", captured && (try String(contentsOf: persistedNote, encoding: .utf8)).contains(noteMarker))
+            try check("original_editor_snapshot_and_note_write_gate", try await flushNote(persistedNote, marker: noteMarker, requireSnapshot: true))
+            let pdfURL = try await verifyNotePDFExport(store: store, note: note, inputs: inputs, check: check)
+            try await checkStep("pdf_image_and_native_drag_copy_keep_visible_page") { try await verifyPDFImageSelection(in: noteEditor.window!, directory: inputs) }
 
-            let fileCommand = store.ui("导出笔记为 PDF…", "Export Note as PDF…")
-                .lowercased().replacingOccurrences(of: " ", with: "_")
-            func waitForPDFPreview() async throws {
-                // Intel's first accessibility snapshot can outlast the default
-                // control wait. Let pagination reach readiness or report an error.
-                try await until("note PDF preview completed", seconds: 360) {
-                    let control = try await accessibilityElement("note-pdf-save", forInteraction: true)
-                    if let failure = control?["render_error"] { throw Failure("note PDF: " + failure) }
-                    return control?["enabled"] == "true" && control?["hittable"] == "true"
-                }
-            }
-            func openPDFExport() async throws {
-                try await activate("com.apple.menu.file")
-                try await activate(fileCommand)
-                try await waitForPDFPreview()
-            }
-            _ = try await onboardingUICommand("screenshot", id: "Note before PDF export")
-            try await openPDFExport()
-            _ = try await onboardingUICommand("screenshot", id: "Note PDF export")
-            let pageCount = try await accessibilityElement("note-pdf-page-count")?["label"]
-            try check("note_pdf_export_opens_in_app", store.notePDFExportRequest?.itemID == note.id
-                      && pageCount == store.ui("1 页", "1 page"))
-            do {
-                let language = store.interfaceLanguage
-                defer { store.setInterfaceLanguage(language) }
-                store.setInterfaceLanguage(.chinese)
-                try await until("Chinese labels appear in PDF export", seconds: 360) {
-                    try await accessibilityElement("note-pdf-page-count")?["label"] == "1 页"
-                }
-                let defaultLayout = try await accessibilityElement("note-pdf-layout-summary")?["label"]
-                let hiddenSizeControl = try await accessibilityElement("note-pdf-size") == nil
-                try check("note_pdf_export_defaults_to_preview_without_settings",
-                          hiddenSizeControl && defaultLayout == "A4 纵向 · 含页码")
-                _ = try await onboardingUICommand("screenshot", id: "Note PDF export Chinese")
-                try await activate("note-pdf-adjust-layout")
-                try await waitForOnboardingControl("note-pdf-size")
-                _ = try await onboardingUICommand("screenshot", id: "Note PDF export Style Chinese")
-                _ = try await onboardingUICommand("press", id: "note-pdf-settings", value: "页面")
-                try await waitForOnboardingControl("note-pdf-logo")
-                _ = try await onboardingUICommand("screenshot", id: "Note PDF export Page Chinese")
-                _ = try await onboardingUICommand("press", id: "note-pdf-settings", value: "样式")
-                try await waitForOnboardingControl("note-pdf-size")
-                let updatedPageCount = try await accessibilityElement("note-pdf-page-count")?["label"]
-                try check("note_pdf_export_switches_settings_in_place",
-                          store.notePDFExportRequest?.itemID == note.id && updatedPageCount == "1 页")
-                let initialSize = try await accessibilityElement("note-pdf-size")?["value"]
-                _ = try await onboardingUICommand("drag-slider", id: "note-pdf-size", value: "0.22,0.44")
-                try await until("PDF preview completed after dragging the size slider", seconds: 360) {
-                    let adjustedSize = try await accessibilityElement("note-pdf-size")?["value"]
-                    let saveButton = try await accessibilityElement("note-pdf-save", forInteraction: true)
-                    return initialSize != nil && adjustedSize != nil && adjustedSize != initialSize
-                        && saveButton?["enabled"] == "true" && saveButton?["hittable"] == "true"
-                }
-                try check("note_pdf_export_updates_preview_after_size_adjustment", true)
-                _ = try await onboardingUICommand("press", id: "note-pdf-settings", value: "页面")
-                _ = try await onboardingUICommand("press", id: "note-pdf-orientation", value: "横向")
-                try await activate("note-pdf-adjust-layout")
-                try await waitForPDFPreview()
-                let customLayout = try await accessibilityElement("note-pdf-layout-summary")?["label"]
-                try check("note_pdf_export_keeps_direct_choice_after_collapsing", customLayout == "A4 横向 · 含页码")
-                _ = try await onboardingUICommand("screenshot", id: "Note PDF export Landscape Chinese")
-            }
-            try await activate("note-pdf-cancel")
-            try await until("note PDF export sheet closed") { store.notePDFExportRequest == nil }
-            try check("note_pdf_export_keeps_note_selection", store.activeNoteItemID == note.id)
+            let attachmentDir = store.currentAttachmentDirectory!
+            try mkdir(attachmentDir)
+            let imageURL = attachmentDir.appendingPathComponent("candidate-image.png")
+            try unwrap(LabFixture.landscapePNG, "candidate attachment fixture is invalid").write(to: imageURL, options: .atomic)
 
-            try await openPDFExport()
-            let exports = FileManager.default.temporaryDirectory
-                .appendingPathComponent("weibei-pdf-" + UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: exports) }
-            try await activate("note-pdf-save")
-            _ = try await onboardingUICommand("save-pdf", id: "note-pdf", value: exports.path)
-            try await until("system PDF save finished in the selected folder") {
-                let files = try FileManager.default.contentsOfDirectory(at: exports, includingPropertiesForKeys: nil)
-                guard let url = files.first(where: { $0.pathExtension == "pdf" }),
-                      let savedDocument = PDFDocument(url: url) else { return false }
-                let text = savedDocument.string?.precomposedStringWithCompatibilityMapping ?? ""
-                return store.notePDFExportRequest == nil && savedDocument.pageCount == 1 && text.contains("编辑器输入")
-            }
-            try check("note_pdf_export_saves_preview_to_disk", store.activeNoteItemID == note.id)
-
-            let pdfURL = inputs.appendingPathComponent("bounded-worker.pdf")
-            try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 500)).writePDF(to: pdfURL) { context in
-                context.beginPage()
-                NSString(string: "WB452 PDF text worker").draw(at: CGPoint(x: 24, y: 24), withAttributes: [.font: UIFont.systemFont(ofSize: 18)])
-            }
-            let extracted = await Task.detached { BoundedPDFTextExtractor.page(from: pdfURL, pageIndex: 0, maximumCharacters: 1000)?.text }.value
-            try check("signed_bounded_pdf_worker", extracted?.contains("WB452 PDF text worker") == true)
-            try await verifyPDFImageSelection(in: noteEditor.window!, directory: inputs)
-            try check("pdf_image_and_native_drag_copy_keep_visible_page", true)
-
-            let attachmentDirectory = store.currentAttachmentDirectory!
-            try FileManager.default.createDirectory(at: attachmentDirectory, withIntermediateDirectories: true)
-            let imageURL = attachmentDirectory.appendingPathComponent("candidate-image.png")
-            guard let image = LabFixture.landscapePNG else { throw Failure("candidate attachment fixture is invalid") }
-            try image.write(to: imageURL, options: .atomic)
-            try await verifyConnectionOnboarding(store, endpoint: endpoint)
-            try check("chat_inline_connection_cancel_retry_models_and_draft", true)
-            let activeConnection = store.activeAgentProfileID
+            try await checkStep("chat_inline_connection_cancel_retry_models_and_draft") { try await verifyConnectionOnboarding(store, endpoint: endpoint) }
+            let activeConn = store.activeAgentProfileID
             try check("active_connection_profile_matches_configuration", store.agentCredentialProfiles.contains {
-                $0.id == activeConnection && $0.provider == .custom && $0.authMethod == .apiKey
-                    && $0.baseURL == endpoint && $0.modelName == "catalyst-local-check"
+                $0.id == activeConn && $0.provider == .custom && $0.authMethod == .apiKey && $0.baseURL == endpoint && $0.modelName == "catalyst-local-check"
             })
             _ = try store.createAgentConnection(provider: .openaiCodex, authMethod: .subscription, baseURL: "")
-            store.selectAgentCredentialProfile(activeConnection)
-            try check("connection_profile_switch_back", store.activeAgentProfileID == activeConnection
-                && store.agentProviderID == .custom && store.agentAuthMethod == .apiKey
-                && store.agentBaseURL == endpoint && store.modelName == "catalyst-local-check")
-            result["workspace_before_full_screen"] = CatalystDesktopWindow.shared.fullScreenWindowDiagnosticsForCheck()
-            guard let workspaceScene = conversation()?.view.window?.windowScene,
-                  CatalystDesktopWindow.shared.setWorkspaceFullScreenForCheck(true) else {
-                throw Failure("workspace full-screen check unavailable")
-            }
-            try await until("workspace finishes entering full screen") {
-                let state = CatalystDesktopWindow.shared.fullScreenWindowStateForCheck()
-                result["workspace_full_screen_transition"] = state
-                return workspaceScene.isFullScreen && state["workspace_entered_full_screen"] == true
-            }
-            let scenesBeforeSettings = Set(UIApplication.shared.connectedScenes.map { $0.session.persistentIdentifier })
-            guard let window = conversation()?.view.window else {
-                throw Failure("workspace window disappeared before opening settings")
-            }
-            let windowBoundsBeforeSettings = window.bounds
-            try await until("full-screen workspace controls are attached") {
-                workspaceScene.titlebar?.toolbar?.items.isEmpty == true && fullScreenToolbarHover(in: window) != nil
-            }
-            try await verifyToolbarAutoHide(in: window, name: "native_toolbar_full_screen_auto_hide_stable_reading")
-            guard let toolbar = workspaceScene.titlebar?.toolbar, let hover = fullScreenToolbarHover(in: window) else {
-                throw Failure("full-screen settings target unavailable")
-            }
-            let frame = hover.convert(hover.bounds, to: window)
-            let buttonInset = CGFloat(TopBarLeadingInset.value(isFullScreen: true))
-                + WeiBeiTopBarButton.width * store.interfaceTextScale.multiplier / 2
-            let settingsPoint = CGPoint(x: frame.maxX - buttonInset, y: frame.midY)
-            guard CatalystDesktopWindow.shared.postFullScreenToolbarPointerForCheck(
-                toolbar: toolbar, at: settingsPoint, click: false
-            ) else { throw Failure("full-screen settings hover unavailable") }
-            try await until("full-screen settings hover reaches the workspace") { hover.inside }
-            try await Task.sleep(for: .milliseconds(180))
-            guard CatalystDesktopWindow.shared.postFullScreenToolbarPointerForCheck(
-                toolbar: toolbar, at: settingsPoint, click: true
-            ) else { throw Failure("full-screen settings click unavailable") }
-            try await until("connection cards inside the original workspace") {
-                store.settingsPresented && descendants(window).contains { $0.accessibilityIdentifier == "settings-panel-viewport" }
-                    && !AgentAccountService.shared.isRefreshingModels
-                    && AgentAccountService.shared.hasLoadedModels(provider: .custom)
-                    && AgentAccountService.shared.liveModelIDs.contains("catalyst-local-check")
-            }
-            guard let panel = descendants(window).first(where: {
-                $0.accessibilityIdentifier == "settings-panel-viewport"
-            }) else { throw Failure("settings panel is not mounted in the workspace") }
-            try check("native_toolbar_full_screen_settings_pointer_open", true)
-            result["settings_full_screen_pointer_observed"] = store.settingsPresented
-            let panelFrame = panel.convert(panel.bounds, to: window)
-            let state = CatalystDesktopWindow.shared.fullScreenWindowStateForCheck()
-            result["settings_full_screen"] = state
-            result["settings_panel_frame"] = String(describing: panelFrame)
-            result["settings_native_windows"] = CatalystDesktopWindow.shared.fullScreenWindowDiagnosticsForCheck()
-            try check("settings_panel_stays_in_original_full_screen_window",
-                panel.window === window && panel.window?.windowScene === workspaceScene
-                    && Set(UIApplication.shared.connectedScenes.map { $0.session.persistentIdentifier }) == scenesBeforeSettings
-                    && window.bounds == windowBoundsBeforeSettings
-                    && panelFrame.width > 0 && panelFrame.height > 0 && window.bounds.contains(panelFrame)
-                    && state["workspace_full_screen"] == true && state["workspace_on_active_space"] == true)
-            let settingsSnapshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
-            try settingsSnapshot.pngData()?.write(to: LabMetrics.directory.appendingPathComponent("connection-cards.png"))
-            try check("connection_cards_settings_and_authenticated_models", true)
-            store.settingsPresented = false
-            try await until("settings panel closes without replacing the workspace") {
-                !descendants(window).contains { $0.accessibilityIdentifier == "settings-panel-viewport" }
-                    && window.windowScene === workspaceScene
-            }
-            _ = CatalystDesktopWindow.shared.setWorkspaceFullScreenForCheck(false)
-            try await until("workspace finishes returning to window mode") {
-                let state = CatalystDesktopWindow.shared.fullScreenWindowStateForCheck()
-                result["workspace_full_screen_transition"] = state
-                return !workspaceScene.isFullScreen && state["workspace_exited_full_screen"] == true
-            }
+            store.selectAgentCredentialProfile(activeConn)
+            try check("connection_profile_switch_back", store.activeAgentProfileID == activeConn
+                      && store.agentProviderID == .custom && store.agentAuthMethod == .apiKey && store.agentBaseURL == endpoint && store.modelName == "catalyst-local-check")
+
+            let fsResult = try await verifyFullScreenSettings(store: store, pdfURL: pdfURL, material: material, check: check, verifyAutoHide: verifyAutoHide)
+            result["settings_full_screen"] = fsResult.settingsFullScreen
+            result["native_toolbar_full_screen_auto_hide_stable_reading_reader_hover"] = fsResult.fullScreenReaderHover
+            result["single_reader_full_screen_hover"] = fsResult.singleReaderHover
+
             store.select(itemID: material.id)
             try await until("original composer mounted") {
-                AgentProviderReadiness.isConfigured(for: store)
-                    && conversation()?.view.window.map { window in
-                        descendants(window).contains { $0 is AgentComposerTextEditor.ComposerTextView && $0.bounds.height > 0 }
-                    } == true
+                AgentProviderReadiness.isConfigured(for: store) && conversation()?.view.window.map { first(Composer.self, in: $0) { $0.bounds.height > 0 } != nil } == true
             }
-            var composer = descendants(conversation()!.view.window!).compactMap { $0 as? AgentComposerTextEditor.ComposerTextView }.first!
-            composer.text = "读取这份候选资料，解释阅读位置。WB452_ITEM=\(material.id) WB452_IMAGE=\(imageURL.absoluteString)"
-            composer.delegate?.textViewDidChange?(composer)
-            try await until("local composer draft published") { store.pendingComposerDraft == composer.text }
-            let question = composer.text!
-            // A fast send can publish the draft and its clearing before SwiftUI draws another frame.
-            store.agentDraft = question; store.agentDraft = ""
+            let window = conversation()!.view.window!
+            var composer = first(Composer.self, in: window)!
+            let question = "读取这份候选资料，解释阅读位置。WB452_ITEM=\(material.id) WB452_IMAGE=\(imageURL.absoluteString)"
+            setComposer(composer, text: question)
+            try await until("local composer draft published") { store.pendingComposerDraft == question }
+            store.agentDraft = question
+            store.agentDraft = ""
             try await until("composer receives same-frame clearing") { composer.text.isEmpty }
-            composer.text = question
-            composer.delegate?.textViewDidChange?(composer)
+            setComposer(composer, text: question)
             try await until("next local draft published") { store.pendingComposerDraft == question }
-            var answerControl = URLRequest(url: URL(string: endpoint + "/hold-answer")!)
-            answerControl.setValue("Bearer catalyst-test-only", forHTTPHeaderField: "Authorization")
-            let (_, held) = try await URLSession.shared.data(for: answerControl)
-            guard (held as? HTTPURLResponse)?.statusCode == 204 else { throw Failure("test answer hold failed") }
+
+            func answerControl(_ path: String) async throws {
+                var req = URLRequest(url: URL(string: endpoint + path)!)
+                req.setValue("Bearer catalyst-test-only", forHTTPHeaderField: "Authorization")
+                try require((try await URLSession.shared.data(for: req).1 as? HTTPURLResponse)?.statusCode == 204, "test answer \(path) failed")
+            }
+            try await answerControl("/hold-answer")
             try check("composer_prediction_enabled_by_default", store.composerPredictionsEnabled)
-            _ = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
-            let originalMotion = store.motionPreference
-            do {
-                defer { store.motionPreference = originalMotion }
-                for preference in [originalMotion, .reduce, .full] {
-                    store.motionPreference = preference
-                    let reduced = preference.resolvesReduceMotion(systemReduceMotion: UIAccessibility.isReduceMotionEnabled)
-                    try await until("waiting status mounted in \(preference.rawValue) motion") {
-                        guard let view = conversation()?.view else { return false }
-                        return waitingStatus(in: view) != nil
-                            && descendants(view).contains { $0 is AgentThinkingOrbitNSView } == !reduced
-                    }
-                    try await until("waiting status fits its row", seconds: 1.5) {
-                        guard let view = conversation()?.view, let indicator = waitingStatus(in: view) else { return false }
-                        let frame = indicator.convert(indicator.bounds, to: indicator.window)
-                        guard frame.width > 0, frame.height > 0 else { return false }
-                        var clippingBounds: [String] = []
-                        defer { result["waiting_status_layout"] = ["status": String(describing: frame), "clipping_bounds": clippingBounds] }
-                        var parent = indicator.superview
-                        while let view = parent {
-                            if view.clipsToBounds {
-                                let bounds = view.convert(view.bounds, to: view.window)
-                                clippingBounds.append(String(describing: bounds))
-                                if frame.minY < bounds.minY - 1 || frame.maxY > bounds.maxY + 1 { return false }
-                            }
-                            parent = view.superview
+            submitComposer(composer)
+            try await checkStep("waiting_status_not_clipped") {
+                let origMotion = store.motionPreference
+                defer { store.motionPreference = origMotion }
+                for pref in [origMotion, .reduce, .full] {
+                    store.motionPreference = pref
+                    let reduced = pref.resolvesReduceMotion(systemReduceMotion: UIAccessibility.isReduceMotionEnabled)
+                    try await until("waiting status fits in \(pref.rawValue) motion") {
+                        guard let v = conversation()?.view, let ind = waitingStatus(in: v), let w = ind.window,
+                              descendants(v).contains(where: { $0 is AgentThinkingOrbitNSView }) == !reduced else { return false }
+                        let f = rect(ind, in: w)
+                        return f.width > 0 && f.height > 0 && sequence(first: ind, next: { $0.superview }).dropFirst().allSatisfy {
+                            !$0.clipsToBounds || (f.minY >= rect($0, in: w).minY - 1 && f.maxY <= rect($0, in: w).maxY + 1)
                         }
-                        return true
                     }
                 }
             }
-            try check("waiting_status_not_clipped", true)
-            answerControl.url = URL(string: endpoint + "/continue-answer")!
-            let (_, response) = try await URLSession.shared.data(for: answerControl)
-            guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw Failure("test answer release failed") }
+            try await answerControl("/continue-answer")
             try await until("real HTTP stream began") {
-                store.isAgentRunningInActiveChat && store.agentStreaming.displayingChatID == store.activeStudySessionID
-                    && store.agentStreaming.text.count > 80
+                store.isAgentRunningInActiveChat && store.agentStreaming.displayingChatID == store.activeStudySessionID && store.agentStreaming.text.count > 80
             }
             try await until("UIKit received real message") { conversation()?.messages.last?.original?.role == .assistant && conversation()?.messages.last?.blocks.isEmpty == false }
             let controller = conversation()!
@@ -1206,84 +745,58 @@ enum CatalystBusinessCheck {
             try await until("real HTTP stream completed", seconds: 60) { !store.isAgentRunningInActiveChat && store.messages.last?.text.contains(finalMarker) == true }
             try await until("UIKit final tail") { controller.messages.last?.markdown.contains(finalMarker) == true }
             let reply = store.messages.last!
-            try check("original_http_agent_tools_and_uikit_stream", reply.completionState == .completed && !reply.sources.isEmpty
-                && controller.messages.last!.blocks.first === originalFirstBlock)
+            try check("original_http_agent_tools_and_uikit_stream", reply.completionState == .completed && !reply.sources.isEmpty && controller.messages.last!.blocks.first === originalFirstBlock)
+
             let followUp = "能按刚才那份资料再举个例子吗？我想看一下如果读到一半换去另一份资料，再回来时页面会停在哪儿，还有之前选中的那段文字会不会保留。"
-            try await until("predicted follow-up arrives") {
-                store.composerSuggestion(in: store.activeStudySessionID)?.text == followUp
-            }
-            try await waitForOnboardingControl("agent-composer-suggestion")
+            try await until("predicted follow-up arrives") { store.composerSuggestion(in: store.activeStudySessionID)?.text == followUp }
+            try await waitForControl("agent-composer-suggestion")
             try await until("mounted composer registers the native Tab command") {
-                guard let mounted = descendants(window).compactMap({ $0 as? AgentComposerTextEditor.ComposerTextView })
-                    .first(where: {
-                        $0.window === window && !$0.isHidden && $0.text.isEmpty
-                            && $0.keyCommands?.contains { $0.input == "\t" } == true
-                    }) else {
-                    return false
-                }
+                guard let mounted = first(Composer.self, in: window, where: {
+                    $0.window === window && !$0.isHidden && $0.text.isEmpty && $0.keyCommands?.contains { $0.input == "\t" } == true
+                }) else { return false }
                 composer = mounted
                 return true
             }
-            let predictionSnapshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-            }
-            guard let predictionImage = predictionSnapshot.pngData() else {
-                throw Failure("prediction screenshot could not be rendered")
-            }
-            try predictionImage.write(to: LabMetrics.directory.appendingPathComponent("composer-prediction.png"))
-            let messageIDs = store.messages.map(\.id)
-            guard composer.isFirstResponder || composer.becomeFirstResponder() else {
-                throw Failure("could not focus the composer to accept the prediction")
-            }
-            _ = try await onboardingUICommand("type-tab", id: "agent-composer-compact")
+            try snap(window, "composer-prediction.png")
+            let msgIDs = store.messages.map(\.id)
+            try require(composer.isFirstResponder || composer.becomeFirstResponder(), "could not focus the composer to accept the prediction")
+            _ = try await ui("type-tab", "agent-composer-compact")
             try await until("Tab turns the suggestion into an editable draft") {
-                composer.text == followUp && composer.selectedRange.location == followUp.utf16.count
-                    && store.composerDraft(for: store.activeStudySessionID) == followUp
+                composer.text == followUp && composer.selectedRange.location == followUp.utf16.count && store.composerDraft(for: store.activeStudySessionID) == followUp
             }
-            try check("composer_prediction_fills_draft_without_sending", store.messages.map(\.id) == messageIDs
-                && !store.isAgentRunningInActiveChat && store.composerSuggestion(in: store.activeStudySessionID) == nil)
+            try check("composer_prediction_fills_draft_without_sending",
+                      store.messages.map(\.id) == msgIDs && !store.isAgentRunningInActiveChat && store.composerSuggestion(in: store.activeStudySessionID) == nil)
             store.composerPredictionsEnabled = false
             if let id = store.activeStudySessionID { store.replaceComposerDraft("", for: id) }
-            result["first_round_message_count"] = store.messages.count
-            result["parse_count"] = controller.store.parseCount
-            try await verifyCitationPresentation(appearance: store.appearanceMode)
-            try check("native_citation_typography_and_hover_title", true)
+
+            try await checkStep("native_citation_typography_and_hover_title") { try await verifyCitationPresentation(appearance: store.appearanceMode) }
             try check("original_source_navigation", store.openAgentReplySource(reply.sources[0]) && store.selectedItemID == material.id)
-            if let imageBlock = controller.messages.last?.blocks.firstIndex(where: { $0.imageSources.contains(imageURL.absoluteString) }) {
-                controller.collection.scrollToItem(at: IndexPath(item: imageBlock + 1, section: controller.messages.count - 1), at: .centeredVertically, animated: false)
+            if let imgIdx = controller.messages.last?.blocks.firstIndex(where: { $0.imageSources.contains(imageURL.absoluteString) }) {
+                controller.collection.scrollToItem(at: IndexPath(item: imgIdx + 1, section: controller.messages.count - 1), at: .centeredVertically, animated: false)
                 controller.collection.layoutIfNeeded()
             }
-            try await until("original local image decoded") { controller.store.images.image(for: imageURL.absoluteString) != nil }
-            try check("original_attachment_loader", controller.store.images.image(for: imageURL.absoluteString) != nil)
-            try await until("image visible in its actual cell") {
+            try await checkUntil("original_attachment_loader", "original local image decoded") { controller.store.images.image(for: imageURL.absoluteString) != nil }
+            try await checkUntil("image_mounted_in_visible_message", "image visible in its actual cell") {
                 guard let body = controller.collection.visibleCells.compactMap({ ($0 as? MessageCell)?.body })
                     .first(where: { $0.record?.imageSources.contains(imageURL.absoluteString) == true }) else { return false }
-                return descendants(body).compactMap { $0 as? UIImageView }.contains {
-                    $0.image != nil && $0.window != nil && !$0.isHidden && $0.bounds.width > 100 && $0.bounds.height > 50
-                }
+                return descendants(UIImageView.self, in: body).contains { $0.image != nil && $0.window != nil && !$0.isHidden && $0.bounds.width > 100 && $0.bounds.height > 50 }
             }
-            try check("image_mounted_in_visible_message", true)
+
             store.openCourseNote(note.id)
-            try await until("original note selection completed") {
-                store.activeNoteItemID == note.id && !store.activeNoteIsLoading && store.noteText.contains(noteMarker)
-            }
+            try await until("original note selection completed") { store.activeNoteItemID == note.id && !store.activeNoteIsLoading && store.noteText.contains(noteMarker) }
             store.applyLastAgentAnswerToNote()
             try await until("original answer saved into note") { store.noteEditorCommand == nil && store.noteText.contains(finalMarker) }
-            _ = await store.freshActiveNoteEditorSnapshot()
-            await store.flushPendingNotePersistenceAsync(flushWorkspace: false)
-            try check("original_answer_to_note", (try String(contentsOf: persistedNote, encoding: .utf8)).contains(finalMarker))
+            try check("original_answer_to_note", try await flushNote(persistedNote, marker: finalMarker))
 
             result["floating_rich_answer"] = try await verifySelectionChat(store, material: material, mainComposer: composer, mainConversation: controller)
             try check("selection_chat_composers_and_citation", true)
             try check("floating_11pt_math_diagram_and_layout", true)
 
-            store.agentDraft = "WB452_STOP：持续输出，检查停止时保留已收到正文。"
-            store.pendingComposerDraft = store.agentDraft
+            (store.agentDraft, store.pendingComposerDraft) = ("WB452_STOP：持续输出，检查停止时保留已收到正文。", "WB452_STOP：持续输出，检查停止时保留已收到正文。")
             store.submitAgentDraft()
             try await until("stoppable stream") {
                 store.isAgentRunningInActiveChat && store.agentStreaming.displayingMessageID != nil
-                    && store.agentStreaming.displayingMessageID != reply.id
-                    && store.agentStreaming.displayingChatID == store.activeStudySessionID
+                    && store.agentStreaming.displayingMessageID != reply.id && store.agentStreaming.displayingChatID == store.activeStudySessionID
                     && store.agentStreaming.text.count > 180
             }
             let received = store.agentStreaming.text
@@ -1291,163 +804,385 @@ enum CatalystBusinessCheck {
             await store.waitForAgentRequestsToStop()
             try await until("stopped message displayed") { !store.isAgentRunningInActiveChat && controller.messages.last?.state == .stopped }
             try check("stop_preserves_received_text", store.messages.last?.completionState == .interrupted
-                && store.messages.last?.text.hasPrefix(received) == true && controller.messages.last?.markdown.hasPrefix(received) == true)
-            try await verifyDividerLanguage(controller, workspace: store)
-            try check("divider_interface_language_updates", true)
-            try await verifyDividerResize(controller)
-            try check("divider_batches_widths_and_reflows_during_drag", true)
-            try await verifyConversationAppearance(controller, workspace: store)
-            try check("conversation_appearance_and_scale_after_resize", true)
+                      && store.messages.last?.text.hasPrefix(received) == true && controller.messages.last?.markdown.hasPrefix(received) == true)
+
+            for (name, work) in [
+                ("divider_interface_language_updates", { try await verifyDividerLanguage(controller, workspace: store) }),
+                ("divider_batches_widths_and_reflows_during_drag", { try await verifyDividerResize(controller) }),
+                ("conversation_appearance_and_scale_after_resize", { try await verifyConversationAppearance(controller, workspace: store) })
+            ] { try await checkStep(name, work) }
             result["workspace_history"] = try await measureWorkspaceHistory(store)
             try check("history_and_long_answer_through_original_messages", true)
-            guard await store.flushPendingWorkspaceSaveAsync() else { throw Failure("workspace save failed") }
-            result["note_path"] = persistedNote.path
-            result["resident_memory_bytes"] = LabMetrics.residentMemory()
+            try require(await store.flushPendingWorkspaceSaveAsync(), "workspace save failed")
+            (result["note_path"], result["resident_memory_bytes"]) = (persistedNote.path, LabMetrics.residentMemory())
             try write("awaiting_reopen")
-            if CommandLine.arguments.contains("--exit-after-check") { exit(0) }
+            exitIfRequested(0)
         } catch {
-            result["failure"] = error.localizedDescription
-            result["onboarding_ui_state"] = lastOnboardingUIElement
-            result["library_state"] = [
-                "root": store.courseLibraryRootURL?.absoluteString ?? "nil",
-                "needs_initial_setup": String(store.needsInitialLibrarySetup),
-                "busy": String(store.libraryLocationBusy),
-                "notice": String(describing: store.importantOperationNotice),
-                "error": store.importantOperationError ?? "nil",
-                "placement_confirmed": String(UserDefaults.standard.bool(forKey: "weibei.libraryPlacementConfirmed"))
-            ]
-            result["connection_state"] = [
-                "provider": store.agentProviderID.rawValue,
-                "auth_method": store.agentAuthMethod.rawValue,
-                "configured": String(AgentProviderReadiness.isConfigured(for: store)),
-                "ready_to_chat": String(AgentProviderReadiness.isReadyToChat(for: store)),
-                "model_list_failure": String(describing: AgentAccountService.shared.modelListFailure),
-                "live_models": AgentAccountService.shared.liveModelIDs.joined(separator: ","),
-                "is_refreshing": String(AgentAccountService.shared.isRefreshingModels)
-            ]
-            result["connection_setup_finish"] = AgentConnectionSetupView.checkLastFinishState ?? ["phase": "action_not_received"]
-            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-            let sheetProbes = CatalystIndependentSheetSizingProbe.Probe.checkInstances.allObjects
-            let sheetProbeStates: [[String: String]] = sheetProbes.map { probe in
-                let window = probe.window
-                let scene = window?.windowScene
-                let root = window?.rootViewController
-                let rootView = root?.viewIfLoaded
-                let presentation = root?.presentationController
-                var state: [String: String] = [:]
-                state["frame"] = String(describing: probe.frame)
-                state["hidden"] = String(probe.isHidden)
-                state["content_size"] = String(describing: probe.contentSize)
-                state["window_bounds"] = String(describing: window?.bounds)
-                state["window_hidden"] = String(describing: window?.isHidden)
-                state["root_controller"] = root.map { String(reflecting: type(of: $0)) } ?? "nil"
-                state["root_preferred_size"] = String(describing: root?.preferredContentSize)
-                state["root_contains_probe"] = String(rootView.map { probe.isDescendant(of: $0) } ?? false)
-                state["root_view_window_matches"] = String(window != nil && rootView?.window === window)
-                state["presented_root_matches"] = String(root != nil && presentation?.presentedViewController === root)
-                state["root_has_presented_child"] = String(root?.presentedViewController != nil)
-                state["presentation_controller"] = presentation.map { String(reflecting: type(of: $0)) } ?? "nil"
-                state["rooted_window_count"] = String(scene?.windows.filter { $0.rootViewController != nil }.count ?? 0)
-                state["scene_minimum_size"] = String(describing: scene?.sizeRestrictions?.minimumSize)
-                state["scene_maximum_size"] = String(describing: scene?.sizeRestrictions?.maximumSize)
-                state["geometry_request"] = probe.checkGeometryRequest ?? ""
-                state["geometry_error"] = probe.checkGeometryError ?? ""
-                state["scene_frame"] = String(describing: scene?.effectiveGeometry.systemFrame)
-                state["scene_connected"] = String(scene.map { UIApplication.shared.connectedScenes.contains($0) } ?? false)
-                return state
-            }
-            result["file_drop_state"] = fileDropDiagnostics
-            result["contextual_picker_layout"] = contextualPickerDiagnostics
-            result["confirmed_import_state"] = [
-                "stage": store.confirmedFileImport.map { String(describing: $0.stage) } ?? "dismissed",
-                "destination_error": store.confirmedFileImport?.destinationError ?? "",
-                "candidate_count": store.confirmedFileImport?.candidates.count ?? 0,
-                "sheet_probes": sheetProbeStates
-            ]
-            result["failure_state"] = [
-                "exit_after_check_requested": CommandLine.arguments.contains("--exit-after-check"),
-                "application_state": UIApplication.shared.applicationState.rawValue,
-                "settings_presented": store.settingsPresented,
-                "scene_states": UIApplication.shared.connectedScenes.map { $0.activationState.rawValue },
-                "window_scenes": UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.map { scene in
-                    ["id": scene.session.persistentIdentifier,
-                     "activation_state": String(scene.activationState.rawValue),
-                     "full_screen": String(scene.isFullScreen),
-                     "allows_full_screen": String(describing: scene.sizeRestrictions?.allowsFullScreen),
-                     "toolbar": scene.titlebar?.toolbar.map { String(describing: $0.identifier) } ?? "",
-                     "toolbar_identity": scene.titlebar?.toolbar.map { String(describing: ObjectIdentifier($0)) } ?? ""]
-                },
-                "motion_preference": store.motionPreference.rawValue,
-                "system_reduce_motion": UIAccessibility.isReduceMotionEnabled,
-                "agent_running": store.isAgentRunningInActiveChat,
-                "stream_text_count": store.agentStreaming.text.count,
-                "messages": store.messages.map { ["role": $0.role.rawValue, "state": $0.completionState.rawValue, "text_count": String($0.text.count)] },
-                "views": windows.flatMap(descendants).map { view in
-                    var state = ["type": String(reflecting: type(of: view)), "frame": String(describing: view.frame), "hidden": String(view.isHidden),
-                                 "frame_in_window": String(describing: view.convert(view.bounds, to: view.window)),
-                                 "clips": String(view.clipsToBounds), "interactive": String(view.isUserInteractionEnabled)]
-                    if #available(iOS 26.0, *), let scroll = view as? UIScrollView {
-                        state["top_edge_hidden"] = String(scroll.topEdgeEffect.isHidden)
-                    }
-                    return state
-                }
-            ]
-            result["failure_native_windows"] = CatalystDesktopWindow.shared.fullScreenWindowDiagnosticsForCheck()
-            if let controller = conversation() {
-                let collection = controller.collection
-                result["conversation_state"] = [
-                    "messages": controller.messages.map { message in
-                        ["id": message.id, "state": message.original?.completionState.rawValue ?? "",
-                         "blocks": String(message.blocks.count), "auxiliary_height": String(describing: message.auxiliaryHeight)]
-                    },
-                    "section_items": (0..<collection.numberOfSections).map { collection.numberOfItems(inSection: $0) },
-                    "visible_items": collection.indexPathsForVisibleItems.map { [$0.section, $0.item] },
-                    "bounds": String(describing: collection.bounds),
-                    "content_size": String(describing: collection.contentSize),
-                    "follows_latest": controller.followsLatest
-                ]
-            }
-            if let window = sheetProbes.first(where: { $0.window?.isHidden == false })?.window
-                ?? conversation()?.view.window ?? windows.first {
-                let snapshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-                }
-                try? snapshot.pngData()?.write(to: root.appendingPathComponent("business-failure.png"))
-            }
+            recordFailureDiagnostics(error: error, store: store, root: root, result: &result)
             try? write("failed")
             store.showImportantOperationError("候选业务检查失败：\(error.localizedDescription)")
-            if CommandLine.arguments.contains("--exit-after-check") { exit(1) }
+            exitIfRequested(1)
         }
     }
+
+    // MARK: - Extracted Round-Trip Phases
+
+    private static func verifyImports(store: WorkspaceStore, root: URL, check: (String, Bool) throws -> Void) async throws -> (StudyItem, StudyItem, URL, URL) {
+        let inputs = root.appendingPathComponent("Inputs", isDirectory: true)
+        try mkdir(inputs)
+        let materialURL = inputs.appendingPathComponent("候选验证材料.txt"), noteURL = inputs.appendingPathComponent("清晨散步.md")
+        try "# 阅读位置\n\n候选独立合成资料：内容增长时保留同一处文字。材料标记 WB452_SOURCE。\n".write(to: materialURL, atomically: true, encoding: .utf8)
+        try "# 清晨散步\n\n出门时天还阴着，沿河走到第三座桥，水面亮了起来。\n\n| 地点 | 记录 |\n| --- | --- |\n| 桥头 | 灰鹭停在浅滩。 |\n\n> 下周再带旧书。\n\n- 查查旧桥。\n"
+            .write(to: noteURL, atomically: true, encoding: .utf8)
+        var confirmed: [StudyItem] = []
+        for (url, asNotes) in [(materialURL, false), (noteURL, true)] {
+            let prevIDs = Set(store.importedItems.map(\.id))
+            var transferredDirs: [URL] = []
+            if !asNotes {
+                func dropReceiver() -> WorkspaceFileDropBridge.Probe? {
+                    allWindows().filter { !$0.isHidden }.flatMap { descendants(WorkspaceFileDropBridge.Probe.self, in: $0) }.first { $0.window != nil }
+                }
+                try await until("workspace UIKit file-drop registration") { dropReceiver()?.registeredInteraction != nil }
+                guard let rec = dropReceiver(), let interaction = rec.registeredInteraction,
+                      let target = interaction.view, let window = target.window else { throw Failure("file-drop receiver missing") }
+                let metaFolder = inputs.appendingPathComponent("ProtectedMetadata", isDirectory: true), metaURL = metaFolder.appendingPathComponent(url.lastPathComponent)
+                try mkdir(metaFolder)
+                try Data(contentsOf: url).write(to: metaURL)
+                try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: metaURL.path)
+                defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: metaURL.path) }
+                let cp = NSItemProvider()
+                cp.registerFileRepresentation(forTypeIdentifier: "public.plain-text", fileOptions: [], visibility: .all) { c in
+                    c(url, false, nil)
+                    return nil
+                }
+                cp.registerDataRepresentation(forTypeIdentifier: "com.apple.finder.node", visibility: .all) { c in
+                    c(Data(), nil)
+                    return nil
+                }
+                let session = FileDropCheckSession(provider: cp, target: target)
+                defer { bridge.finishFileDropCheck() }
+                _ = bridge.prepareFileDropCheck(id: rec.registrationID, urls: [])
+                let rejectsText = !rec.dropInteraction(interaction, canHandle: session)
+                let nativeChecks = bridge.prepareFileDropCheck(id: rec.registrationID, urls: [metaURL])
+                let acceptsFile = rec.dropInteraction(interaction, canHandle: session)
+                rec.dropInteraction(interaction, sessionDidEnter: session)
+                let shown = rec.isTargeted?.wrappedValue == true, proposesCopy = rec.dropInteraction(interaction, sessionDidUpdate: session).operation == .copy
+                rec.dropInteraction(interaction, performDrop: session)
+                rec.dropInteraction(interaction, sessionDidEnd: session)
+                try check("workspace_file_drop_receiver",
+                          nativeChecks["registered_window"] == true && nativeChecks["promised_file_recognized"] == true && nativeChecks.values.allSatisfy { $0 }
+                          && !cp.hasItemConformingToTypeIdentifier("public.file-url") && rejectsText && acceptsFile && shown && proposesCopy
+                          && rec.isTargeted?.wrappedValue == false && target === window.rootViewController?.view
+                          && target.bounds.width >= window.bounds.width * 0.9 && target.bounds.height >= window.bounds.height * 0.9)
+            } else {
+                let provider = NSItemProvider(item: url.absoluteString as NSString, typeIdentifier: "public.file-url")
+                try require(store.receiveDroppedFiles([provider], asNotes: true), "note file-drop provider was rejected")
+            }
+            try await until("confirmed import review") { store.confirmedFileImport?.stage == .reviewing }
+            if !asNotes {
+                transferredDirs = store.confirmedFileImportTemporaryDirectories
+                let received = try unwrap(store.confirmedFileImport?.sourceURLs.first, "external drop did not preserve representation")
+                try require(transferredDirs.count == 1 && received.deletingLastPathComponent() == transferredDirs.first
+                    && (try Data(contentsOf: received) == Data(contentsOf: url)) && Set(store.importedItems.map(\.id)) == prevIDs,
+                    "external drop did not preserve the exported representation before confirmation")
+            }
+            try await until("confirmed import fitted native sheet") {
+                guard let sheet = activeImportSheet(), let sz = sheet.contentSize, let win = sheet.window, !win.isHidden,
+                      let sceneSize = win.windowScene?.effectiveGeometry.systemFrame.size else { return false }
+                return near(win.bounds.width, sz.width) && near(win.bounds.height, sz.height)
+                    && near(sceneSize.width, sz.width) && near(sceneSize.height, sz.height) && sz.width > 100 && sz.height > 100
+            }
+            if !asNotes, let win = activeImportSheet()?.window { try snap(win, "confirmed-import.png") }
+            store.confirmFileImport()
+            try await until("confirmed import completes and dismisses") { store.confirmedFileImport == nil && activeImportSheet() == nil }
+            if !asNotes {
+                try check("workspace_external_transfer_preserves_bytes_and_cleans_staging",
+                          store.confirmedFileImportTemporaryDirectories.isEmpty
+                          && transferredDirs.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }
+                          && FileManager.default.fileExists(atPath: url.path))
+            }
+            let added = store.importedItems.filter { !prevIDs.contains($0.id) }
+            guard added.count == 1, let imported = added.first, let copied = store.resolvedLibraryURL(for: imported) else {
+                throw Failure("confirmed import missing item or copy")
+            }
+            try require(try Data(contentsOf: copied) == Data(contentsOf: url), "confirmed import bytes mismatch")
+            confirmed.append(imported)
+        }
+        try check("confirmed_import_review_copy_and_dismiss", confirmed.count == 2)
+        return (confirmed[0], confirmed[1], try unwrap(store.resolvedLibraryURL(for: confirmed[1]), "original import returned no note"), inputs)
+    }
+
+    private static func verifyNotePDFExport(store: WorkspaceStore, note: StudyItem, inputs: URL, check: (String, Bool) throws -> Void) async throws -> URL {
+        let fileCommand = store.ui("导出笔记为 PDF…", "Export Note as PDF…").lowercased().replacingOccurrences(of: " ", with: "_")
+        func label(_ id: String) async throws -> String? { try await el(id)?["label"] }
+        func waitPreview() async throws {
+            try await until("note PDF preview completed", seconds: 360) {
+                let c = try await el("note-pdf-save", ready: true)
+                if let failure = c?["render_error"] { throw Failure("note PDF: " + failure) }
+                return isReady(c)
+            }
+        }
+        func openExport() async throws {
+            try await run([.press("com.apple.menu.file"), .press(fileCommand)])
+            try await waitPreview()
+        }
+        try await run([.shot("Note before PDF export")])
+        try await openExport()
+        try await run([.shot("Note PDF export")])
+        let openPageCount = try await label("note-pdf-page-count")
+        try check("note_pdf_export_opens_in_app", store.notePDFExportRequest?.itemID == note.id && openPageCount == store.ui("1 页", "1 page"))
+        do {
+            let lang = store.interfaceLanguage
+            defer { store.setInterfaceLanguage(lang) }
+            store.setInterfaceLanguage(.chinese)
+            try await until("Chinese labels appear in PDF export", seconds: 360) { try await label("note-pdf-page-count") == "1 页" }
+            let hiddenSize = try await el("note-pdf-size") == nil
+            let layoutSummary = try await label("note-pdf-layout-summary")
+            try check("note_pdf_export_defaults_to_preview_without_settings", hiddenSize && layoutSummary == "A4 纵向 · 含页码")
+            try await run([.shot("Note PDF export Chinese"), .press("note-pdf-adjust-layout"), .wait("note-pdf-size"),
+                           .shot("Note PDF export Style Chinese"), .press("note-pdf-settings", "页面"), .wait("note-pdf-logo"),
+                           .shot("Note PDF export Page Chinese"), .press("note-pdf-settings", "样式"), .wait("note-pdf-size")])
+            let switchedPageCount = try await label("note-pdf-page-count")
+            try check("note_pdf_export_switches_settings_in_place", store.notePDFExportRequest?.itemID == note.id && switchedPageCount == "1 页")
+            let initialSize = try await el("note-pdf-size")?["value"]
+            _ = try await ui("drag-slider", "note-pdf-size", value: "0.22,0.44")
+            try await until("PDF preview completed after dragging the size slider", seconds: 360) {
+                let adj = try await el("note-pdf-size")?["value"], save = try await el("note-pdf-save", ready: true)
+                return initialSize != nil && adj != nil && adj != initialSize && isReady(save)
+            }
+            try check("note_pdf_export_updates_preview_after_size_adjustment", true)
+            try await run([.press("note-pdf-settings", "页面"), .press("note-pdf-orientation", "横向"), .press("note-pdf-adjust-layout")])
+            try await waitPreview()
+            try check("note_pdf_export_keeps_direct_choice_after_collapsing", try await label("note-pdf-layout-summary") == "A4 横向 · 含页码")
+            try await run([.shot("Note PDF export Landscape Chinese")])
+        }
+        try await run([.press("note-pdf-cancel")])
+        try await until("note PDF export sheet closed") { store.notePDFExportRequest == nil }
+        try check("note_pdf_export_keeps_note_selection", store.activeNoteItemID == note.id)
+        try await openExport()
+        let exports = FileManager.default.temporaryDirectory.appendingPathComponent("weibei-pdf-\(UUID().uuidString)", isDirectory: true)
+        try mkdir(exports)
+        defer { try? FileManager.default.removeItem(at: exports) }
+        try await run([.press("note-pdf-save")])
+        _ = try await ui("save-pdf", "note-pdf", value: exports.path)
+        try await until("system PDF save finished in the selected folder") {
+            let files = try FileManager.default.contentsOfDirectory(at: exports, includingPropertiesForKeys: nil)
+            guard let url = files.first(where: { $0.pathExtension == "pdf" }), let doc = PDFDocument(url: url) else { return false }
+            return store.notePDFExportRequest == nil && doc.pageCount == 1 && (doc.string?.precomposedStringWithCompatibilityMapping ?? "").contains("编辑器输入")
+        }
+        try check("note_pdf_export_saves_preview_to_disk", store.activeNoteItemID == note.id)
+        let pdfURL = inputs.appendingPathComponent("bounded-worker.pdf")
+        try writeReadingCheckPDF(at: pdfURL)
+        let extracted = await Task.detached { BoundedPDFTextExtractor.page(from: pdfURL, pageIndex: 0, maximumCharacters: 1000)?.text }.value
+        try check("signed_bounded_pdf_worker", extracted?.contains("WB452 PDF text worker") == true)
+        return pdfURL
+    }
+
+    private static func enterWorkspaceFullScreen(_ scene: UIWindowScene) async throws -> [String: Bool] {
+        try require(bridge.setWorkspaceFullScreenForCheck(true), "workspace full-screen check unavailable")
+        var state: [String: Bool] = [:]
+        try await until("workspace finishes entering full screen") {
+            state = bridge.fullScreenWindowStateForCheck()
+            return scene.isFullScreen && state["workspace_entered_full_screen"] == true && state["workspace_on_active_space"] == true
+        }
+        return state
+    }
+
+    private static func verifyFullScreenSettings(
+        store: WorkspaceStore, pdfURL: URL, material: StudyItem, check: (String, Bool) throws -> Void,
+        verifyAutoHide: (UIWindow, String) async throws -> [String: Any]
+    ) async throws -> (settingsFullScreen: [String: Bool], fullScreenReaderHover: [String: Any], singleReaderHover: [String: Any]) {
+        let scene = try unwrap(conversation()?.view.window?.windowScene, "workspace full-screen check unavailable")
+        _ = try await enterWorkspaceFullScreen(scene)
+        let scenesBefore = Set(UIApplication.shared.connectedScenes.map(\.session.persistentIdentifier))
+        let window = try unwrap(conversation()?.view.window, "workspace window disappeared before opening settings"), boundsBefore = window.bounds
+        try await until("full-screen workspace controls are attached") { scene.titlebar?.toolbar?.items.isEmpty == true && fullScreenHover(in: window) != nil }
+        let fullScreenReaderHover = try await verifyAutoHide(window, "native_toolbar_full_screen_auto_hide_stable_reading")
+        let hover = try unwrap(fullScreenHover(in: window), "full-screen settings target unavailable")
+        let frame = rect(hover, in: window)
+        let pdf = try await importHoverMaterial(pdfURL, into: store)
+        let singleReaderHover = try await verifySingleReaderHover(store, in: window, pdf: pdf, originalMaterial: material)
+        let pt = CGPoint(x: frame.maxX - CGFloat(TopBarLeadingInset.value(isFullScreen: true)) - WeiBeiTopBarButton.width * store.interfaceTextScale.multiplier / 2, y: frame.midY)
+        try await sendWorkspacePointer(to: pt)
+        try await until("full-screen settings hover reveals the controls") { hover.toolbarVisible == true }
+        try await sendWorkspacePointer(to: pt, click: true)
+        try await until("connection cards inside the original workspace") {
+            store.settingsPresented && settingsMounted(in: [window]) && !AgentAccountService.shared.isRefreshingModels
+                && AgentAccountService.shared.hasLoadedModels(provider: .custom) && AgentAccountService.shared.liveModelIDs.contains("catalyst-local-check")
+        }
+        let panel = try unwrap(byID("settings-panel-viewport", in: window), "settings panel is not mounted in the workspace")
+        try check("native_toolbar_full_screen_settings_pointer_open", true)
+        let panelFrame = rect(panel, in: window), state = bridge.fullScreenWindowStateForCheck()
+        try check("settings_panel_stays_in_original_full_screen_window",
+                  panel.window === window && panel.window?.windowScene === scene
+                  && Set(UIApplication.shared.connectedScenes.map(\.session.persistentIdentifier)) == scenesBefore
+                  && window.bounds == boundsBefore && panelFrame.width > 0 && panelFrame.height > 0 && window.bounds.contains(panelFrame)
+                  && state["workspace_full_screen"] == true && state["workspace_on_active_space"] == true)
+        try snap(window, "connection-cards.png")
+        try check("connection_cards_settings_and_authenticated_models", true)
+        store.settingsPresented = false
+        try await until("settings panel closes without replacing the workspace") { !settingsMounted(in: [window]) && window.windowScene === scene }
+        _ = bridge.setWorkspaceFullScreenForCheck(false)
+        try await until("workspace finishes returning to window mode") {
+            !scene.isFullScreen && bridge.fullScreenWindowStateForCheck()["workspace_exited_full_screen"] == true
+        }
+        return (state, fullScreenReaderHover, singleReaderHover)
+    }
+
+    private static func writeReadingCheckPDF(at url: URL) throws {
+        try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 500)).writePDF(to: url) { ctx in
+            ctx.beginPage()
+            NSString(string: "WB452 PDF text worker").draw(at: CGPoint(x: 24, y: 24), withAttributes: [.font: UIFont.systemFont(ofSize: 18)])
+        }
+    }
+
+    private static func importHoverMaterial(_ url: URL, into store: WorkspaceStore) async throws -> StudyItem {
+        let imported: [StudyItem] = await withCheckedContinuation { cont in
+            store.importFiles([url], selectsFirstImportedItem: false) { cont.resume(returning: $0) }
+        }
+        return try unwrap(imported.first, "reading material import failed: " + url.lastPathComponent)
+    }
+
+    private static func verifySingleReaderHover(_ store: WorkspaceStore, in window: UIWindow, pdf: StudyItem, originalMaterial: StudyItem) async throws -> [String: Any] {
+        let origPanes = (store.showReader, store.showAgent, store.showNotes), origFocus = store.focusedPane, origPicker = store.materialPickerPresented
+        defer {
+            store.closeReaderTab(pdf.id)
+            store.selectReaderTab(originalMaterial.id)
+            store.paneState.setDocumentPanes(reader: origPanes.0, agent: origPanes.1, notes: origPanes.2)
+            store.focus(origFocus)
+            store.materialPickerPresented = origPicker
+        }
+        store.openContextualItem(originalMaterial.id, kind: .material)
+        store.openContextualItem(pdf.id, kind: .material)
+        store.paneState.setDocumentPanes(reader: true, agent: false, notes: false)
+        try await until("full-width PDF with its paper tabs") {
+            guard let split = first(StableDocumentSplitView.self, in: window), let reader = split.roleHosts[.reader] else { return false }
+            return reader.bounds.width >= split.bounds.width - 1 && store.readerTabMaterials.count >= 2
+                && descendants(PDFView.self, in: reader).contains { $0.currentPage != nil }
+        }
+        let toolbar = fullScreenHover(in: window)
+        try require(window.windowScene?.isFullScreen != true || toolbar != nil, "full-screen toolbar is missing above the PDF")
+        return try await verifyReaderToolbarHover(store, in: window, toolbarBottom: toolbar.map { rect($0, in: window).maxY } ?? window.safeAreaInsets.top,
+                                                  workspaceBar: toolbar, hasPaperTabs: true)
+    }
+
+    private static func verifyReaderToolbarHover(
+        _ store: WorkspaceStore, in window: UIWindow, toolbarBottom: CGFloat,
+        workspaceBar: HoverPassThroughRegion.Probe? = nil, hasPaperTabs: Bool = false
+    ) async throws -> [String: Any] {
+        let probe = try unwrap(first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "READ-title-hover" && !$0.bounds.isEmpty }, "READ hover target is missing")
+        let frame = rect(probe, in: window), gap = frame.minY - toolbarBottom, pixel = 1 / window.traitCollection.displayScale
+        let expectedGap = CatalystReaderToolbarPlacement.minimumGap + (hasPaperTabs ? 0 : ReaderMaterialTabs.titleOnlyTopInset)
+        try require(abs(gap - expectedGap) <= pixel, "READ gap is \(gap), expected \(expectedGap): \(frame), bottom \(toolbarBottom)")
+
+        let action = "contextual-material-list-button", readPoint = CGPoint(x: frame.midX, y: frame.midY)
+        var evidence: [String: Any] = ["read_frame": String(describing: frame), "workspace_bottom_pt": Double(toolbarBottom), "gap_pt": Double(gap)]
+        try await sendWorkspacePointer(to: readPoint)
+        try await until("the system pointer reveals READ at \(frame)") { probe.toolbarVisible == true }
+        try await until("the visible READ exposes its material button") { try await el(action)?["enabled"] == "true" }
+        try require(probe.toolbarVisible == true, "READ closed under a stationary pointer")
+        if let workspaceBar {
+            try require(workspaceBar.toolbarVisible == false, "the workspace toolbar intercepted the PDF toolbar")
+            _ = try await ui("screenshot", "Full-screen PDF reading toolbar")
+            let bar = rect(workspaceBar, in: window)
+            try await sendWorkspacePointer(to: CGPoint(x: bar.midX, y: bar.midY))
+            do {
+                try await until("moving to the workspace buttons releases READ") {
+                    guard fullScreenHover(in: window)?.toolbarVisible == true, probe.toolbarVisible == false else { return false }
+                    return try await el(action, ready: true)?["hittable"] != "true"
+                }
+            } catch {
+                _ = try? await ui("screenshot", "Full-screen toolbar handoff failure")
+                let cur = fullScreenHover(in: window)
+                throw Failure("\(error.localizedDescription); workspace inside=\(cur?.inside == true) visible=\(cur?.toolbarVisible == true), READ inside=\(probe.inside) visible=\(probe.toolbarVisible == true)")
+            }
+            _ = try await ui("screenshot", "Full-screen workspace toolbar")
+        } else {
+            _ = try await ui("screenshot", window.windowScene?.isFullScreen == true ? "Full-screen split reading toolbar" : "Windowed reading toolbar")
+            try await sendWorkspacePointer(to: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
+            try await until("READ closes in the gap between toolbars") {
+                guard !probe.inside, probe.toolbarVisible == false else { return false }
+                return try await el(action, ready: true)?["hittable"] != "true"
+            }
+        }
+        guard hasPaperTabs else { return evidence }
+        try await sendWorkspacePointer(to: readPoint)
+        try await until("returning to READ restores its buttons") { probe.toolbarVisible == true && workspaceBar?.toolbarVisible != true }
+        let click = try await ui("click-control-center", action)
+        guard let x = click["window_x"] as? Double, let y = click["window_y"] as? Double else { throw Failure("READ click location unavailable") }
+        let point = CGPoint(x: x, y: y)
+        do {
+            try await until("the first READ click opens the material picker") { store.materialPickerPresented }
+        } catch {
+            _ = try? await ui("screenshot", "READ click failure")
+            let hierarchy = window.hitTest(point, with: nil).map { sequence(first: $0, next: \.superview).map { String(describing: type(of: $0)) } } ?? []
+            throw Failure("\(error.localizedDescription); click=\(click) window=\(bridge.toolbarClickReceiptForCheck()) hit=\(hierarchy) READ visible=\(probe.toolbarVisible == true)")
+        }
+        evidence["first_click_opened_material_picker"] = true
+        evidence["click_point"] = String(describing: point)
+        evidence["accessibility_hittable_at_click"] = click["accessibility_hittable"]
+        evidence["window_received_click"] = bridge.toolbarClickReceiptForCheck()
+        _ = try await ui("screenshot", workspaceBar == nil ? "Windowed material picker after first READ click" : "Material picker after first READ click")
+        store.materialPickerPresented = false
+        try await sendWorkspacePointer(to: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
+        try await sendWorkspacePointer(to: readPoint)
+        let colors = "reader-document-colors-button"
+        try await until("returning to the PDF exposes the color button") { try await el(colors)?["enabled"] == "true" }
+        let originalColors = store.adaptImportedDocumentColors
+        defer { if store.adaptImportedDocumentColors != originalColors { store.toggleImportedDocumentColorAdaptation() } }
+        _ = try await ui("click-control-center", colors)
+        try await until("the first color button click changes document colors") { store.adaptImportedDocumentColors != originalColors }
+        evidence["first_click_changed_document_colors"] = true
+        return evidence
+    }
+
+    private static func sendWorkspacePointer(to point: CGPoint, click: Bool = false) async throws {
+        _ = try await ui(click ? "click-window-point" : "hover-window-point", "SceneWindow", value: "\(Double(point.x)),\(Double(point.y))")
+    }
+
+    private static func recordFailureDiagnostics(error: Error, store: WorkspaceStore, root: URL, result: inout [String: Any]) {
+        result["failure"] = error.localizedDescription
+        result["onboarding_ui_state"] = lastOnboardingUIElement
+        result["connection_setup_finish"] = AgentConnectionSetupView.checkLastFinishState ?? ["phase": "action_not_received"]
+        result["failure_state"] = [
+            "settings_presented": store.settingsPresented, "agent_running": store.isAgentRunningInActiveChat,
+            "library_root": store.courseLibraryRootURL?.absoluteString ?? "nil", "needs_initial_setup": store.needsInitialLibrarySetup,
+            "configured": AgentProviderReadiness.isConfigured(for: store), "ready_to_chat": AgentProviderReadiness.isReadyToChat(for: store),
+            "import_stage": store.confirmedFileImport.map { String(describing: $0.stage) } ?? "dismissed", "message_count": store.messages.count
+        ]
+        result["failure_native_windows"] = bridge.fullScreenWindowDiagnosticsForCheck()
+        if let w = activeImportSheet(requireContent: false)?.window ?? conversation()?.view.window ?? allWindows().first {
+            try? saveSnapshot(w, to: root.appendingPathComponent("business-failure.png"))
+        }
+    }
+
+    // MARK: - Picker, Selection Chat, Floating Answer, Citation, Divider, History & Onboarding Checks
 
     private static func verifyPDFImageSelection(in window: UIWindow, directory: URL) async throws {
         let url = directory.appendingPathComponent("mixed-selection.pdf")
         let font: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 24), .foregroundColor: UIColor.black]
         let chineseTitle = "城市的记忆"
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 250, height: 100)).image { context in
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 250, height: 100)).image { ctx in
             UIColor.white.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 250, height: 100))
+            ctx.fill(CGRect(x: 0, y: 0, width: 250, height: 100))
             ("RASTER RATE" as NSString).draw(at: .zero, withAttributes: font)
             (chineseTitle as NSString).draw(at: CGPoint(x: 0, y: 55), withAttributes: font)
         }
         let paper = CGRect(x: 0, y: 0, width: 550, height: 680)
-        try UIGraphicsPDFRenderer(bounds: paper).writePDF(to: url) { context in
-            for index in 0..<3 {
-                context.beginPage()
+        try UIGraphicsPDFRenderer(bounds: paper).writePDF(to: url) { ctx in
+            for idx in 0..<3 {
+                ctx.beginPage()
                 ("NATIVE BODY" as NSString).draw(at: CGPoint(x: 50, y: 110), withAttributes: font)
-                if index == 1 { image.draw(at: CGPoint(x: 50, y: 195)) }
+                if idx == 1 { image.draw(at: CGPoint(x: 50, y: 195)) }
             }
         }
         var selected = "", selectedPage = -1
-        let reader = PDFReaderRepresentable(url: url, browseMode: .scroll, onRestorationFinished: { _, _, _ in },
-            searchQuery: "", searchNavigationRequest: 0, searchRequestedIndex: 0, searchSessionID: 0,
-            searchReturnRequest: 0, onSearchResults: { _, _, _ in }, appearanceMode: .paper,
-            adaptsDocumentColors: true, pageIndex: .constant(0), pageCount: .constant(3),
-            railTargetPageIndex: .constant(nil), onSelectionChange: { text, _, index, _ in
-                selected = text
-                selectedPage = index
-            })
-        guard let parent = window.rootViewController else { throw Failure("missing PDF test window") }
+        let reader = PDFReaderRepresentable(
+            url: url, browseMode: .scroll, onRestorationFinished: { _, _, _ in }, search: ReaderSearchBridge(),
+            appearanceMode: .paper, adaptsDocumentColors: true, pageIndex: .constant(0), pageCount: .constant(3),
+            railTargetPageIndex: .constant(nil)
+        ) { text, _, index, _ in (selected, selectedPage) = (text, index) }
+        let parent = try unwrap(window.rootViewController, "missing PDF test window")
         let host = UIHostingController(rootView: reader)
         parent.addChild(host)
         host.view.frame = parent.view.bounds.insetBy(dx: 30, dy: 45)
@@ -1458,254 +1193,133 @@ enum CatalystBusinessCheck {
             host.view.removeFromSuperview()
             host.removeFromParent()
         }
-        func pdfView() -> ReaderPDFView? { descendants(host.view).compactMap { $0 as? ReaderPDFView }.first }
+        func pdfView() -> ReaderPDFView? { first(ReaderPDFView.self, in: host.view) }
         try await until("mixed PDF loaded") { pdfView()?.document?.pageCount == 3 }
-        guard let view = pdfView(), let page = view.document?.page(at: 1) else { throw Failure("missing middle PDF page") }
+        let view = try unwrap(pdfView(), "missing middle PDF page"), page = try unwrap(view.document?.page(at: 1), "missing middle PDF page")
         view.go(to: page)
         func imageLine(at printedY: CGFloat) -> UITextView? {
-            let point = CGPoint(x: 115, y: paper.height - printedY)
-            return view.hitTest(view.convert(point, from: page), with: nil) as? UITextView
+            view.hitTest(view.convert(CGPoint(x: 115, y: paper.height - printedY), from: page), with: nil) as? UITextView
         }
         try await until("raster text under its printed position", seconds: 180) { imageLine(at: 210)?.text == "RASTER RATE" }
-        guard let title = imageLine(at: 265), title.text == chineseTitle else { throw Failure("incomplete Chinese image title") }
-        guard let line = imageLine(at: 210), let native = page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine()
-            .first(where: { $0.string?.contains("NATIVE BODY") == true }) else { throw Failure("missing PDF text") }
+        let title = try unwrap(imageLine(at: 265).flatMap { $0.text == chineseTitle ? $0 : nil }, "incomplete Chinese image title")
+        let line = try unwrap(imageLine(at: 210), "missing PDF text")
+        let native = try unwrap(page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine().first { $0.string?.contains("NATIVE BODY") == true }, "missing PDF text")
 
-        func dragAndCopy(_ rect: CGRect, containing expected: String) async throws {
-            let coordinates = [rect.minX + 1, rect.midY, rect.width - 2, 0].map { String(Double($0)) }.joined(separator: ",")
-            _ = try await onboardingUICommand("drag-window-point", id: "SceneWindow", value: coordinates)
+        func dragAndCopy(_ r: CGRect, containing expected: String) async throws {
+            let coords = [r.minX + 1, r.midY, r.width - 2, 0].map { String(Double($0)) }.joined(separator: ",")
+            _ = try await ui("drag-window-point", "SceneWindow", value: coords)
             do {
                 try await until("PDF drag selected \(expected)") { selected.contains(expected) && selectedPage == 1 }
             } catch {
-                _ = try? await onboardingUICommand("screenshot", id: "PDF selection after drag")
-                let fields = descendants(host.view).compactMap { $0 as? UITextView }.filter { $0 === line || $0 === title }
-                let ranges = fields.map { "\($0.text ?? "") \($0.selectedRange), focus \($0.isFirstResponder), offset \($0.contentOffset)" }
-                throw Failure("PDF drag expected \(expected), reported \(selected.debugDescription) on page \(selectedPage); \(ranges); window drag \(coordinates)")
+                _ = try? await ui("screenshot", "PDF selection after drag")
+                let fields = [line, title].map { "\($0.text ?? "") \($0.selectedRange), focus \($0.isFirstResponder), offset \($0.contentOffset)" }
+                throw Failure("PDF drag expected \(expected), reported \(selected.debugDescription) on page \(selectedPage); \(fields); pdf=\(view.currentSelection?.string.debugDescription ?? "nil"); window drag \(coords)")
             }
             let draggedText = selected
-            _ = try await onboardingUICommand("copy-selection", id: "SceneWindow")
-            guard let visible = view.currentPage, view.document?.index(for: visible) == 1 else {
-                throw Failure("PDF drag on \(expected) left the middle page")
-            }
+            _ = try await ui("copy-selection", "SceneWindow")
+            guard let visible = view.currentPage, view.document?.index(for: visible) == 1 else { throw Failure("PDF drag on \(expected) left the middle page") }
             let copied = UIPasteboard.general.string
             guard copied == draggedText else {
                 let responder = descendants(window).first(where: \.isFirstResponder)
                 throw Failure("PDF copy expected \(draggedText.debugDescription), got \(String(describing: copied)); responder \(String(describing: responder.map { type(of: $0) }))")
             }
         }
-        try await dragAndCopy(line.convert(line.bounds, to: window), containing: "ASTER RAT")
-        let nativeRect = view.convert(native.bounds(for: page), from: page)
-        try await dragAndCopy(view.convert(nativeRect, to: window), containing: "ATIVE BOD")
-        try await dragAndCopy(line.convert(line.bounds, to: window), containing: "ASTER RAT")
-        try await dragAndCopy(title.convert(title.bounds, to: window), containing: chineseTitle)
-        _ = try await onboardingUICommand("screenshot", id: "Selected Chinese image title")
+        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
+        try await dragAndCopy(view.convert(view.convert(native.bounds(for: page), from: page), to: window), containing: "ATIVE BOD")
+        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
+        try await dragAndCopy(rect(title, in: window), containing: chineseTitle)
+        _ = try await ui("screenshot", "Selected Chinese image title")
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {
-        let materialID = store.selectedMaterialItem?.id
-        let noteID = store.activeNoteItemID
+        let materialID = store.selectedMaterialItem?.id, noteID = store.activeNoteItemID
         store.showContextualBrowser(.material)
         store.showContextualBrowser(.note)
-        defer { store.materialPickerPresented = false; store.notePickerPresented = false }
-        var frames: [CGRect] = []
+        defer { (store.materialPickerPresented, store.notePickerPresented) = (false, false) }
+        let searchLabel = store.ui("搜索名称、文件名或标签", "Search titles, filenames or tags")
         func searchFields() -> [UITextField] {
-            descendants(window).compactMap { $0 as? UITextField }.filter {
-                $0.accessibilityLabel == store.ui("搜索名称、文件名或标签", "Search titles, filenames or tags")
-                    && isVisible($0, in: window)
-            }.sorted { $0.convert($0.bounds, to: window).minX < $1.convert($1.bounds, to: window).minX }
+            descendants(UITextField.self, in: window).filter { $0.accessibilityLabel == searchLabel && isVisible($0, in: window) }
+                .sorted { rect($0, in: window).minX < rect($1, in: window).minX }
         }
-        func layoutState() -> [String: Any] {
-            let fields: [[String: String]] = searchFields().map { field in
-                ["window_frame": String(describing: field.convert(field.bounds, to: window)),
-                 "bounds": String(describing: field.bounds),
-                 "intrinsic_size": String(describing: field.intrinsicContentSize),
-                 "font": String(describing: field.font),
-                 "first_responder": String(field.isFirstResponder),
-                 "parent_frame": String(describing: field.superview.map { $0.convert($0.bounds, to: window) }),
-                 "parent_identifier": field.superview?.accessibilityIdentifier ?? ""]
-            }
-            let hosts: [[String: String]] = descendants(window)
-                .compactMap { $0 as? PersistentPaneHost.Container }.filter { isVisible($0, in: window) }
-                .flatMap { descendants($0).compactMap { $0 as? CatalystHostingView } }.map { host in
-                    let frame = host.convert(host.bounds, to: window)
-                    return ["controller": String(describing: ObjectIdentifier(host.controller)),
-                            "window_frame": String(describing: frame),
-                            "safe_area": String(describing: host.controller.view.safeAreaInsets),
-                            "expected_top": String(describing: max(0, window.safeAreaInsets.top - frame.minY))]
-                }
-            return ["fields": fields, "hosts": hosts,
-                    "window_bounds": String(describing: window.bounds),
-                    "window_safe_area": String(describing: window.safeAreaInsets)]
+        func visibleHosts() -> [CatalystHostingView] {
+            visiblePanes(in: window).filter { isVisible($0, in: window) }.flatMap { descendants(CatalystHostingView.self, in: $0) }
         }
+        var frames: [CGRect] = []
         try await until("both picker search fields align below the toolbar") {
             window.layoutIfNeeded()
-            let fields = descendants(window).compactMap { $0 as? UITextField }.filter {
-                $0.accessibilityLabel == store.ui("搜索名称、文件名或标签", "Search titles, filenames or tags")
-                    && isVisible($0, in: window)
-            }
-            frames = fields.map { $0.convert($0.bounds, to: window) }.sorted { $0.minX < $1.minX }
-            return frames.count == 2 && abs(frames[0].minY - frames[1].minY) < 1
+            frames = searchFields().map { rect($0, in: window) }
+            return frames.count == 2 && near(frames[0].minY, frames[1].minY)
                 && frames.allSatisfy { $0.width <= 320 && $0.height <= 30 && $0.minY >= window.safeAreaInsets.top }
         }
-        let framesBeforeSettings = frames
-        contextualPickerDiagnostics["before_settings"] = layoutState()
-        let paneHosts = descendants(window).compactMap { $0 as? PersistentPaneHost.Container }
-            .filter { isVisible($0, in: window) }
-        let hostingControllers = paneHosts.flatMap { descendants($0).compactMap { $0 as? CatalystHostingView } }
-        let hostIDs = hostingControllers.map { ObjectIdentifier($0.controller) }
-        func paneSafeAreasMatchWindow() -> Bool {
-            !hostingControllers.isEmpty && hostingControllers.allSatisfy { host in
-                let frame = host.convert(host.bounds, to: window)
-                let expectedTop = max(0, window.safeAreaInsets.top - frame.minY)
-                return abs(host.controller.view.safeAreaInsets.top - expectedTop) < 1
+        let framesBefore = frames, hostingControllers = visibleHosts(), hostIDs = hostingControllers.map { ObjectIdentifier($0.controller) }
+        func safeAreasMatch() -> Bool {
+            !hostingControllers.isEmpty && hostingControllers.allSatisfy {
+                near($0.controller.view.safeAreaInsets.top, max(0, window.safeAreaInsets.top - rect($0, in: window).minY))
             }
         }
-        guard paneSafeAreasMatchWindow() else {
-            throw Failure("picker pane lost the native title-bar safe area before opening settings")
+        func framesMatch(_ current: [CGRect]) -> Bool {
+            current.count == framesBefore.count && zip(current, framesBefore).allSatisfy { near($0.minY, $1.minY) && near($0.height, $1.height) }
         }
-        // Exercise the real asynchronous focus transition before settings can
-        // dismiss it. The original geometry baseline must survive both states.
+        try require(safeAreasMatch(), "picker pane lost the native title-bar safe area before opening settings")
         try await until("note picker search focus preserves field geometry") {
             window.layoutIfNeeded()
-            let focusedFields = searchFields()
-            let focusedFrames = focusedFields.map { $0.convert($0.bounds, to: window) }
-            contextualPickerDiagnostics["focused_before_settings"] = layoutState()
-            return focusedFields.last?.isFirstResponder == true
-                && focusedFrames.count == framesBeforeSettings.count
-                && zip(focusedFrames, framesBeforeSettings).allSatisfy {
-                    abs($0.minY - $1.minY) < 1 && abs($0.height - $1.height) < 1
-                }
+            let ff = searchFields()
+            return ff.last?.isFirstResponder == true && framesMatch(ff.map { rect($0, in: window) })
         }
-        // The real Focus Notes command must keep typing in the visible picker.
         store.focus(.notes)
-        let pickerFocusRequest = store.focusRequest
+        let focusReq = store.focusRequest
         try await until("notes pane focus request reaches the editor host") {
-            guard let coordinator = noteEditor.navigationDelegate as? RichMarkdownEditorView.Coordinator else { return false }
-            return coordinator.isReady && coordinator.focusRequest == pickerFocusRequest
+            (noteEditor.navigationDelegate as? RichMarkdownEditorView.Coordinator).map { $0.isReady && $0.focusRequest == focusReq } == true
         }
         try await until("notes pane focus keeps the visible picker search active") {
-            // Observe after the same web view has processed prior JS commands.
-            guard let documentFocused = try await noteEditor.evaluateJavaScript("document.hasFocus()") as? Bool else { return false }
-            contextualPickerDiagnostics["after_pane_focus_request"] = layoutState()
-            contextualPickerDiagnostics["hidden_editor_has_focus"] = documentFocused
-            return !documentFocused && searchFields().last?.isFirstResponder == true
+            (try? await noteEditor.evaluateJavaScript("document.hasFocus()") as? Bool) == false && searchFields().last?.isFirstResponder == true
         }
         store.settingsPresented = true
         defer { store.settingsPresented = false }
-        try await until("settings mounted over the pickers") {
-            descendants(window).contains { $0.accessibilityIdentifier == "settings-panel-viewport" }
-        }
-        contextualPickerDiagnostics["settings_mounted"] = layoutState()
+        try await until("settings mounted over the pickers") { settingsMounted(in: [window]) }
         store.settingsPresented = false
         try await until("settings closes without moving the picker content") {
-            let settingsClosed = !descendants(window).contains(where: { $0.accessibilityIdentifier == "settings-panel-viewport" })
-            contextualPickerDiagnostics["after_settings"] = layoutState()
-            contextualPickerDiagnostics["settings_closed"] = settingsClosed
-            guard settingsClosed else { return false }
-            if contextualPickerDiagnostics["first_after_settings"] == nil {
-                contextualPickerDiagnostics["first_after_settings"] = contextualPickerDiagnostics["after_settings"]
-            }
-            let currentFields = descendants(window).compactMap { $0 as? UITextField }.filter {
-                $0.accessibilityLabel == store.ui("搜索名称、文件名或标签", "Search titles, filenames or tags")
-                    && isVisible($0, in: window)
-            }
-            frames = currentFields.map { $0.convert($0.bounds, to: window) }.sorted { $0.minX < $1.minX }
-            let currentHostIDs = descendants(window).compactMap { $0 as? PersistentPaneHost.Container }
-                .filter { isVisible($0, in: window) }
-                .flatMap { descendants($0).compactMap { $0 as? CatalystHostingView } }
-                .map { ObjectIdentifier($0.controller) }
-            let fieldCountMatches = frames.count == framesBeforeSettings.count
-            let positionsMatch = zip(frames, framesBeforeSettings).allSatisfy {
-                abs($0.minY - $1.minY) < 1 && abs($0.height - $1.height) < 1
-            }
-            let hostsMatch = currentHostIDs == hostIDs
-            let safeAreasMatch = paneSafeAreasMatchWindow()
-            contextualPickerDiagnostics["checks"] = ["field_count": fieldCountMatches,
-                "positions": positionsMatch, "controllers": hostsMatch, "safe_areas": safeAreasMatch]
-            return fieldCountMatches && positionsMatch && hostsMatch && safeAreasMatch
+            guard !settingsMounted(in: [window]) else { return false }
+            frames = searchFields().map { rect($0, in: window) }
+            return framesMatch(frames) && visibleHosts().map { ObjectIdentifier($0.controller) } == hostIDs && safeAreasMatch()
         }
-        guard store.selectedMaterialItem?.id == materialID, store.activeNoteItemID == noteID else {
-            throw Failure("picker changed the current material or note")
-        }
-        let snapshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        try snapshot.pngData()?.write(to: LabMetrics.directory.appendingPathComponent("contextual-pickers.png"))
-        // Showing the editor again must apply the request deferred while hidden,
-        // without issuing a new one just to make this check pass.
-        let requestBeforeClosing = store.focusRequest
-        store.materialPickerPresented = false
-        store.notePickerPresented = false
+        try require(store.selectedMaterialItem?.id == materialID && store.activeNoteItemID == noteID, "picker changed the current material or note")
+        try snap(window, "contextual-pickers.png")
+        let reqBefore = store.focusRequest
+        (store.materialPickerPresented, store.notePickerPresented) = (false, false)
         try await until("closing the picker restores editor input without a new focus request") {
-            let documentFocused = (try? await noteEditor.evaluateJavaScript(
-                "document.hasFocus() && document.activeElement?.isContentEditable === true"
-            ) as? Bool) == true
-            let nativeFocused = descendants(noteEditor).contains(where: \.isFirstResponder)
-            let unchanged = store.focusRequest == requestBeforeClosing
-            contextualPickerDiagnostics["editor_focus_restored"] = ["request_unchanged": unchanged,
-                "native_editor_focused": nativeFocused, "document_focused": documentFocused]
-            return unchanged && !noteEditor.isHidden && nativeFocused && documentFocused
+            let docFocused = (try? await noteEditor.evaluateJavaScript("document.hasFocus() && document.activeElement?.isContentEditable === true") as? Bool) == true
+            return store.focusRequest == reqBefore && !noteEditor.isHidden && descendants(noteEditor).contains(where: \.isFirstResponder) && docFocused
         }
-        return ["search_frames": frames.map { String(describing: $0) },
-                "search_frames_before_settings": framesBeforeSettings.map { String(describing: $0) },
-                "layout_diagnostics": contextualPickerDiagnostics,
-                "settings_preserved_pane_geometry": true,
-                "top_difference": abs(frames[0].minY - frames[1].minY)]
+        return ["top_difference": abs(frames[0].minY - frames[1].minY), "settings_preserved_pane_geometry": true]
     }
 
     private static func verifySelectionChat(_ store: WorkspaceStore, material: StudyItem,
-                                            mainComposer: AgentComposerTextEditor.ComposerTextView,
-                                            mainConversation: ConversationController) async throws -> [String: Any] {
+                                            mainComposer: Composer, mainConversation: ConversationController) async throws -> [String: Any] {
         guard let mainID = store.activeStudySessionID, let window = mainComposer.window else { throw Failure("main composer unavailable") }
-        let mainHistory = store.messages
-        let mainDraft = "主会话草稿：稍后比较这段解释。"
-        mainComposer.text = mainDraft
-        mainComposer.delegate?.textViewDidChange?(mainComposer)
+        let mainHistory = store.messages, mainDraft = "主会话草稿：稍后比较这段解释。", draft = "浮窗草稿：这一句再展开说明。"
+        setComposer(mainComposer, text: mainDraft)
         store.select(itemID: material.id)
-        func reader() -> UITextView? {
-            descendants(window).compactMap { $0 as? UITextView }.first { $0.delegate is SelectablePlainTextReader.Coordinator }
-        }
-        func floatingComposer() -> AgentComposerTextEditor.ComposerTextView? {
-            descendants(window).compactMap { $0 as? AgentComposerTextEditor.ComposerTextView }.first { $0 !== mainComposer }
-        }
-        func workspaceIsFullyVisible() -> Bool {
+        func reader() -> UITextView? { first(UITextView.self, in: window) { $0.delegate is SelectablePlainTextReader.Coordinator } }
+        func floatingComposer() -> Composer? { first(Composer.self, in: window) { $0 !== mainComposer } }
+        func draftsIntact() -> Bool { mainComposer.text == mainDraft && floatingComposer()?.text == draft }
+        func hasQuote(_ sid: UUID, where pred: (ConversationQuoteAttachment) -> Bool) -> Bool { store.conversationQuotes(in: sid).contains(where: pred) }
+        func workspaceVisible() -> Bool {
             window.layoutIfNeeded()
-            guard let content = window.rootViewController?.view,
-                  let split = descendants(content).compactMap({ $0 as? StableDocumentSplitView }).first else { return false }
-            return content.bounds.contains(split.convert(split.bounds, to: content))
-                && content.bounds.contains(mainComposer.convert(mainComposer.bounds, to: content))
+            guard let c = window.rootViewController?.view, let split = first(StableDocumentSplitView.self, in: c) else { return false }
+            return c.bounds.contains(rect(split, in: c)) && c.bounds.contains(rect(mainComposer, in: c))
         }
         func capture(_ name: String, label: String? = nil) throws {
-            guard let content = window.rootViewController?.view,
-                  let split = descendants(content).compactMap({ $0 as? StableDocumentSplitView }).first,
-                  content.bounds.contains(split.convert(split.bounds, to: content)),
-                  content.bounds.contains(mainComposer.convert(mainComposer.bounds, to: content)) else {
-                throw Failure("workspace or main composer outside visible content")
-            }
-            // Capture workspace content; the native toolbar is outside this view.
-            let labelHeight: CGFloat = label == nil ? 0 : 32
-            let snapshot = UIGraphicsImageRenderer(size: CGSize(width: content.bounds.width, height: content.bounds.height + labelHeight)).image { context in
-                if let label {
-                    UIColor.white.setFill()
-                    context.fill(CGRect(x: 0, y: 0, width: content.bounds.width, height: labelHeight))
-                    NSString(string: label).draw(at: CGPoint(x: 10, y: 8), withAttributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.black])
-                    context.cgContext.translateBy(x: -content.bounds.minX, y: labelHeight - content.bounds.minY)
-                }
-                content.drawHierarchy(in: content.bounds, afterScreenUpdates: true)
-            }
-            try snapshot.pngData()?.write(to: LabMetrics.directory.appendingPathComponent(name))
+            guard workspaceVisible(), let content = window.rootViewController?.view else { throw Failure("workspace or main composer outside visible content") }
+            try snap(content, name, header: label)
         }
         try await until("selection reader and main draft ready") { reader() != nil && store.composerDraft(for: mainID) == mainDraft }
-        let textView = reader()!
-        let passage = "候选独立合成资料：内容增长时保留同一处文字。"
-        let range = (textView.text as NSString).range(of: passage)
-        guard range.location != NSNotFound else { throw Failure("selection passage unavailable") }
+        let textView = reader()!, passage = "候选独立合成资料：内容增长时保留同一处文字。", range = (textView.text as NSString).range(of: passage)
+        try require(range.location != NSNotFound, "selection passage unavailable")
         textView.selectedRange = range
         textView.delegate?.textViewDidChangeSelection?(textView)
-        try await until("selection attached before asking") {
-            store.selectionAttachments.first?.text == passage && store.selectionAnchor != nil
-        }
-        guard store.activeSelectionAskThreadID == nil else { throw Failure("selection sent a question without asking") }
+        try await until("selection attached before asking") { store.selectionAttachments.first?.text == passage && store.selectionAnchor != nil }
+        try require(store.activeSelectionAskThreadID == nil, "selection sent a question without asking")
         let attachments = store.selectionAttachments
         store.askSelection()
         try await until("floating composer receives focus") { floatingComposer()?.isFirstResponder == true }
@@ -1714,499 +1328,318 @@ enum CatalystBusinessCheck {
             throw Failure("Ask changed the main composer or selection")
         }
         try capture("selection-composers.png")
-        let originalTextScale = store.interfaceTextScale
+        let origScale = store.interfaceTextScale
         store.setInterfaceTextScale(.standard)
-        defer { store.setInterfaceTextScale(originalTextScale) }
-        composer.text = "解释刚才选中的原文。WB452_ITEM=\(material.id) WB514_FLOATING_RICH"
-        composer.delegate?.textViewDidChange?(composer)
+        defer { store.setInterfaceTextScale(origScale) }
+        setComposer(composer, text: "解释刚才选中的原文。WB452_ITEM=\(material.id) WB514_FLOATING_RICH")
         try await until("floating draft saved") { store.composerDraft(for: threadID) == composer.text }
-        _ = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
+        submitComposer(composer)
         try await until("floating answer displayed", seconds: 60) {
-            !store.isAgentRunning(in: threadID)
-                && store.conversationMessages(in: threadID).last?.text.contains(finalMarker) == true
-                && composer.text.isEmpty
+            !store.isAgentRunning(in: threadID) && store.conversationMessages(in: threadID).last?.text.contains(finalMarker) == true && composer.text.isEmpty
         }
-        guard store.messages == mainHistory, mainConversation.messages.last?.id == mainHistory.last?.id.uuidString,
-              mainComposer.text == mainDraft, store.selectionAttachments == attachments else {
-            throw Failure("floating send changed the main conversation")
-        }
-        guard let richReply = store.conversationMessages(in: threadID).last, richReply.role == .assistant else {
-            throw Failure("floating rich answer unavailable")
-        }
-        var richEvidence = try await verifyFloatingRichAnswer(messageID: richReply.id, in: window)
+        try require(store.messages == mainHistory && mainConversation.messages.last?.id == mainHistory.last?.id.uuidString
+            && mainComposer.text == mainDraft && store.selectionAttachments == attachments, "floating send changed the main conversation")
+        let richReply = try unwrap(store.conversationMessages(in: threadID).last.flatMap { $0.role == .assistant ? $0 : nil }, "floating rich answer unavailable")
+        let richEvidence = try await verifyFloatingRichAnswer(messageID: richReply.id, in: window)
         try capture("selection-rich-answer-11pt.png", label: "Floating selection answer · 11 pt · native inline/display math + rendered diagram")
-        let draft = "浮窗草稿：这一句再展开说明。"
-        composer.text = draft
-        composer.delegate?.textViewDidChange?(composer)
+
+        setComposer(composer, text: draft)
         try await until("floating follow-up saved") { store.composerDraft(for: threadID) == draft }
         let target = WorkspaceStore.AgentConversationTarget(sessionID: mainID, workingDirectory: store.workspaceDirectory, courseID: nil)
         let discussion = try store.executeDiscussionTool(.discussionRead(chatID: threadID), target: target, focusItemIDs: [material.id])
-        guard let source = discussion.discussions?.first?.messages?.first?.source, let messageID = source.messageID else {
-            throw Failure("discussion citation unavailable")
+        guard let source = discussion.discussions?.first?.messages?.first?.source, let messageID = source.messageID else { throw Failure("discussion citation unavailable") }
+        func dismissFloating(_ desc: String, _ extra: () -> Bool = { true }) async throws {
+            store.dismissFloatingSelectionAgent()
+            try await until(desc) { floatingComposer() == nil && extra() }
         }
-        store.dismissFloatingSelectionAgent()
-        try await until("floating composer closed") { floatingComposer() == nil }
-        guard store.openAgentReplySource(source) else { throw Failure("discussion citation did not open") }
-        try await until("citation revealed and floating draft restored") {
-            guard store.selectionChatRevealMessageID == nil, floatingComposer()?.text == draft,
-                  let message = floatingMessage(messageID, in: window) else { return false }
-            return isVisible(message, in: window)
+        func reopenFloating(_ err: String, _ desc: String, _ extra: () -> Bool) async throws {
+            try require(store.openAgentReplySource(source), err)
+            try await until(desc, extra)
         }
-        guard store.activeStudySessionID == mainID, mainComposer.text == mainDraft else { throw Failure("citation replaced the main conversation") }
+        try await dismissFloating("floating composer closed")
+        try await reopenFloating("discussion citation did not open", "citation revealed and floating draft restored") {
+            store.selectionChatRevealMessageID == nil && floatingComposer()?.text == draft
+                && floatingMessage(messageID, in: window).map { isVisible($0, in: window) } == true
+        }
+        try require(store.activeStudySessionID == mainID && mainComposer.text == mainDraft, "citation replaced the main conversation")
         try capture("selection-discussion.png")
-        let originalAppearanceStyle = store.appearanceStyle
+        let origStyle = store.appearanceStyle
         store.appearanceStyle = .mistGlass
         try await until("floating conversation uses the frosted workspace theme") {
-            CatalystDesktopWindow.shared.materialWindowCount() > 0
-                && [.glassMist, .glassSlate].contains(store.appearanceMode)
-                && floatingComposer()?.window === window
+            bridge.materialWindowCount() > 0 && [.glassMist, .glassSlate].contains(store.appearanceMode) && floatingComposer()?.window === window
         }
         try capture("selection-discussion-mist.png")
-        store.appearanceStyle = originalAppearanceStyle
+        store.appearanceStyle = origStyle
+
         mainConversation.quoteText?("主会话引用片段", nil)
-        let mainQuoted = mainDraft
         try await until("main quote appears above its composer without changing either draft") {
-            store.conversationQuotes(in: mainID).map(\.text) == ["主会话引用片段"]
-                && mainComposer.isFirstResponder && mainComposer.text == mainQuoted && floatingComposer()?.text == draft
-                && workspaceIsFullyVisible()
+            store.conversationQuotes(in: mainID).map(\.text) == ["主会话引用片段"] && mainComposer.isFirstResponder && draftsIntact() && workspaceVisible()
         }
         func selectVisibleParagraph(in controller: ConversationController) throws -> String {
             controller.collection.layoutIfNeeded()
-            let bodies = controller.collection.indexPathsForVisibleItems.sorted().compactMap {
-                (controller.collection.cellForItem(at: $0) as? MessageCell)?.body
-            }
             let visible = controller.collection.bounds.insetBy(dx: 0, dy: 8)
-            guard let body = bodies.first(where: {
-                $0.record?.preparedText != nil && $0.label.attributedText.length > 0
-                    && visible.contains($0.label.convert($0.label.bounds, to: controller.collection))
-            }),
+            let bodies = controller.collection.indexPathsForVisibleItems.sorted().compactMap { (controller.collection.cellForItem(at: $0) as? MessageCell)?.body }
+            guard let body = bodies.first(where: { $0.record?.preparedText != nil && $0.label.attributedText.length > 0 && visible.contains(rect($0.label, in: controller.collection)) }),
                   let block = body.record else { throw Failure("capsule quote has no visible paragraph") }
-            let range = NSRange(location: 0, length: body.label.attributedText.length)
-            let excerpt = body.copyText(range: range)
-            controller.selection.select(from: .init(blockID: block.id, character: 0),
-                                        to: .init(blockID: block.id, character: NSMaxRange(range)))
+            let range = NSRange(location: 0, length: body.label.attributedText.length), excerpt = body.copyText(range: range)
+            controller.selection.select(from: .init(blockID: block.id, character: 0), to: .init(blockID: block.id, character: NSMaxRange(range)))
             controller.updateSelectionActions()
-            guard !excerpt.isEmpty, !controller.selectionActions.isHidden else {
-                throw Failure("capsule quote is not visible: floating=\(controller.isFloatingConversation), paragraph=\(body.label.convert(body.label.bounds, to: controller.collection)), viewport=\(visible), hit=\(controller.selectionActions.lastHitTestFailure)")
-            }
+            try require(!excerpt.isEmpty && !controller.selectionActions.isHidden, "capsule quote is not visible")
             return excerpt
         }
-        func reachableCapsuleButton(_ button: UIButton) throws -> UIButton {
+        func isReachable(_ button: UIButton) -> Bool {
             button.superview?.layoutIfNeeded()
-            let bounds = button.bounds.insetBy(dx: 1, dy: 1)
-            let points = [CGPoint(x: bounds.midX, y: bounds.midY),
-                          CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY),
-                          CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.maxY)]
-            guard !bounds.isEmpty, points.allSatisfy({ point in
-                guard let hit = window.hitTest(button.convert(point, to: window), with: nil) else { return false }
-                return hit === button || hit.isDescendant(of: button)
-            }) else { throw Failure("selection capsule button is covered or outside its hit surface") }
-            return button
+            let b = button.bounds.insetBy(dx: 1, dy: 1)
+            let pts = [CGPoint(x: b.midX, y: b.midY), CGPoint(x: b.minX, y: b.minY), CGPoint(x: b.maxX, y: b.minY), CGPoint(x: b.minX, y: b.maxY), CGPoint(x: b.maxX, y: b.maxY)]
+            return !b.isEmpty && pts.allSatisfy { p in window.hitTest(button.convert(p, to: window), with: nil).map { $0 === button || $0.isDescendant(of: button) } ?? false }
         }
-        let mainExcerpt = try selectVisibleParagraph(in: mainConversation)
-        let mainCopy = try reachableCapsuleButton(mainConversation.selectionActions.copyButton)
-        _ = try reachableCapsuleButton(mainConversation.selectionActions.quoteButton)
+        func capsuleReachable(_ conv: ConversationController) -> Bool { isReachable(conv.selectionActions.copyButton) && isReachable(conv.selectionActions.quoteButton) }
+        func verifyHover(_ id: String, button: UIButton, shot: String, _ desc: String, checkNotHighlighted: Bool = false) async throws {
+            try await run([.hover(id)])
+            try await until(desc) { (!checkNotHighlighted || !button.isHighlighted) && (button.backgroundColor?.cgColor.alpha ?? 0) > 0 }
+            try capture(shot)
+        }
+
+        let mainExcerpt = try selectVisibleParagraph(in: mainConversation), mainActions = mainConversation.selectionActions, mainCopy = mainActions.copyButton
+        try require(capsuleReachable(mainConversation), "selection capsule button is covered or outside its hit surface")
         try capture("selection-capsule-main.png")
-        try await waitForOnboardingControl("conversation-selection-copy")
-        _ = try await onboardingUICommand("hover", id: "conversation-selection-copy")
-        try await until("selection copy shows pointer hover feedback") {
-            !mainCopy.isHighlighted && (mainCopy.backgroundColor?.cgColor.alpha ?? 0) > 0
-        }
-        try capture("selection-capsule-hover.png")
-        try await waitForOnboardingControl("conversation-selection-copy")
-        // Capture the short-lived confirmation while XCTest handles the click.
-        let feedbackGeneration = store.transientNoteStatusGeneration
-        let mainActions = mainConversation.selectionActions
-        let actionFrame = mainActions.frame
-        let copyFeedback = Task { @MainActor in
-            try await until("copy success feedback is mounted") {
+        try await verifyHover("conversation-selection-copy", button: mainCopy, shot: "selection-capsule-hover.png",
+                              "selection copy shows pointer hover feedback", checkNotHighlighted: true)
+        try await waitForControl("conversation-selection-copy")
+        let fbGen = store.transientNoteStatusGeneration, actionFrame = mainActions.frame
+        let copyFB = Task { @MainActor in
+            try await until("copy success feedback is mounted", seconds: 90) {
                 try Task.checkCancellation()
                 guard mainActions.copyFeedback == .confirmation, isVisible(mainCopy, in: window) else { return false }
-                guard actionFrame.contains(mainActions.frame), !mainActions.isUserInteractionEnabled,
-                      store.transientNoteStatusGeneration == feedbackGeneration else {
-                    throw Failure("copy confirmation left the selection controls or showed a workspace status")
-                }
+                try require(actionFrame.contains(mainActions.frame) && !mainActions.isUserInteractionEnabled && store.transientNoteStatusGeneration == fbGen,
+                            "copy confirmation left the selection controls or showed a workspace status")
                 try Task.checkCancellation()
                 try capture("selection-copy-feedback.png")
                 return true
             }
         }
-        defer { copyFeedback.cancel() }
-        _ = try await onboardingUICommand("press", id: "conversation-selection-copy")
-        try await copyFeedback.value
-        guard UIPasteboard.general.string == mainExcerpt, !mainConversation.selection.hasSelection,
-              mainActions.isHidden || mainActions.copyFeedback == .confirmation,
-              mainComposer.text == mainQuoted, floatingComposer()?.text == draft else {
-            throw Failure("main capsule copy changed the selected text or either draft")
-        }
+        defer { copyFB.cancel() }
+        _ = try await ui("press", "conversation-selection-copy")
+        try await copyFB.value
+        try require(UIPasteboard.general.string == mainExcerpt && !mainConversation.selection.hasSelection
+            && (mainActions.isHidden || mainActions.copyFeedback == .confirmation) && draftsIntact(), "main capsule copy changed selection or drafts")
+
         _ = try selectVisibleParagraph(in: mainConversation)
-        store.dismissFloatingSelectionAgent()
-        try await until("closing floating panel restores the main selection capsule") {
-            floatingComposer() == nil
-                && ConversationSelectionPanelProbe.PanelView.rectangles(in: mainConversation.view).isEmpty
-                && mainConversation.selection.text() == mainExcerpt
-                && mainComposer.text == mainQuoted && store.composerDraft(for: threadID) == draft
-                && !mainConversation.selectionActions.isHidden
-                && (try? reachableCapsuleButton(mainConversation.selectionActions.copyButton)) != nil
-                && (try? reachableCapsuleButton(mainConversation.selectionActions.quoteButton)) != nil
+        try await dismissFloating("closing floating panel restores the main selection capsule") {
+            ConversationSelectionPanelProbe.PanelView.rectangles(in: mainConversation.view).isEmpty
+                && mainConversation.selection.text() == mainExcerpt && mainComposer.text == mainDraft && store.composerDraft(for: threadID) == draft
+                && !mainActions.isHidden && capsuleReachable(mainConversation)
         }
-        guard store.openAgentReplySource(source) else { throw Failure("discussion citation did not reopen after capsule copy") }
-        try await until("reopening floating panel keeps the main capsule reachable and both drafts") {
-            floatingComposer()?.text == draft && mainComposer.text == mainQuoted
-                && !ConversationSelectionPanelProbe.PanelView.rectangles(in: mainConversation.view).isEmpty
-                && (try? reachableCapsuleButton(mainConversation.selectionActions.copyButton)) != nil
-                && (try? reachableCapsuleButton(mainConversation.selectionActions.quoteButton)) != nil
+        try await reopenFloating("discussion citation did not reopen after capsule copy",
+                                 "reopening floating panel keeps the main capsule reachable and both drafts") {
+            draftsIntact() && !ConversationSelectionPanelProbe.PanelView.rectangles(in: mainConversation.view).isEmpty && capsuleReachable(mainConversation)
         }
-        _ = try reachableCapsuleButton(mainConversation.selectionActions.quoteButton)
-        try await activate("conversation-selection-quote")
-        try await until("main capsule attaches a quote without touching either draft") {
-            store.conversationQuotes(in: mainID).contains(where: { $0.text == mainExcerpt && $0.messageID != nil })
-                && mainComposer.isFirstResponder && mainComposer.text == mainQuoted && floatingComposer()?.text == draft
-                && !mainConversation.selection.hasSelection && mainConversation.selectionActions.isHidden
-                && workspaceIsFullyVisible()
+        func verifyPreview(trigger: String, sourceID: String, shot: String, afterClose: () async throws -> Bool) async throws {
+            try await run([.press(trigger), .awaitEl(sourceID, "preview offers its source"), .shot(shot), .press(sourceID)])
+            try await until("closing preview") {
+                let closed = try await el(sourceID) == nil
+                return closed ? try await afterClose() : false
+            }
         }
-        try await until("main quote pill is visible") {
-            guard let quote = store.conversationQuotes(in: mainID).last else { return false }
-            return try await accessibilityElement("conversation-quote-\(quote.id.uuidString)") != nil
+        func attachCapsuleQuote(in conv: ConversationController, session: UUID, excerpt: String, shot: String, composerFocused: () -> Bool) async throws -> ConversationQuoteAttachment {
+            try require(isReachable(conv.selectionActions.quoteButton), "selection capsule button is covered or outside its hit surface")
+            try await run([.press("conversation-selection-quote")])
+            try await until("capsule attaches quote without changing drafts") {
+                hasQuote(session) { $0.text == excerpt && $0.messageID != nil }
+                    && composerFocused() && draftsIntact() && !conv.selection.hasSelection && conv.selectionActions.isHidden && workspaceVisible()
+            }
+            try await until("quote pill is visible") {
+                guard let q = store.conversationQuotes(in: session).last else { return false }
+                return try await el("conversation-quote-\(q.id.uuidString)") != nil
+            }
+            try capture(shot)
+            return try unwrap(store.conversationQuotes(in: session).last.flatMap { $0.messageID != nil ? $0 : nil }, "quote lost its message anchor")
         }
-        try capture("selection-quote-main.png")
-        guard let mainQuote = store.conversationQuotes(in: mainID).last, mainQuote.messageID != nil else {
-            throw Failure("main quote lost its message anchor")
-        }
-        store.dismissFloatingSelectionAgent()
-        try await until("main quote preview target is uncovered and floating draft is saved") {
-            floatingComposer() == nil && store.composerDraft(for: threadID) == draft
-                && mainComposer.text == mainQuoted
+        let mainQuote = try await attachCapsuleQuote(in: mainConversation, session: mainID, excerpt: mainExcerpt, shot: "selection-quote-main.png") { mainComposer.isFirstResponder }
+        try await dismissFloating("main quote preview target is uncovered and floating draft is saved") {
+            store.composerDraft(for: threadID) == draft && mainComposer.text == mainDraft
         }
         try capture("selection-quote-main-visible.png")
-        // Crossing an existing selection attachment must not open a hover preview popover.
-        guard let fragment = store.selectionAttachments.first else { throw Failure("missing selection fragment") }
-        try await waitForOnboardingControl("agent-selection-fragment-\(fragment.id.uuidString)")
-        try await waitForOnboardingControl("agent-selection-fragment-remove-\(fragment.id.uuidString)")
-        _ = try await onboardingUICommand("hover", id: "agent-selection-fragment-\(fragment.id.uuidString)")
-        guard try await accessibilityElement("agent-selection-fragment-source-\(fragment.id.uuidString)") == nil else {
-            throw Failure("hover opened the selection fragment preview")
+        let fragment = try unwrap(store.selectionAttachments.first, "missing selection fragment")
+        try await run([.wait("agent-selection-fragment-\(fragment.id.uuidString)"), .wait("agent-selection-fragment-remove-\(fragment.id.uuidString)"),
+                       .hover("agent-selection-fragment-\(fragment.id.uuidString)")])
+        try require(try await el("agent-selection-fragment-source-\(fragment.id.uuidString)") == nil, "hover opened the selection fragment preview")
+        try await verifyPreview(trigger: "conversation-quote-\(mainQuote.id.uuidString)",
+                                sourceID: "conversation-quote-source-\(mainQuote.id.uuidString)", shot: "Conversation quote preview") {
+            guard let sid = mainQuote.messageID, let sec = mainConversation.messages.firstIndex(where: { $0.id == sid.uuidString }),
+                  let firstBody = mainConversation.collection.cellForItem(at: IndexPath(item: 1, section: sec)) else { return false }
+            var vp = mainConversation.collection.bounds
+            (vp.origin.y, vp.size.height) = (vp.origin.y + mainConversation.flow.topInset, vp.size.height - mainConversation.flow.topInset)
+            let fr = rect(firstBody, in: mainConversation.collection)
+            return near(fr.minY, vp.minY, 2) && vp.intersection(fr).height > 1 && isVisible(firstBody, in: window)
         }
-        try await activate("conversation-quote-\(mainQuote.id.uuidString)")
-        try await until("quote preview offers its source") {
-            try await accessibilityElement("conversation-quote-source-\(mainQuote.id.uuidString)") != nil
+        try await verifyPreview(trigger: "agent-selection-fragment-\(fragment.id.uuidString)",
+                                sourceID: "agent-selection-fragment-source-\(fragment.id.uuidString)", shot: "Selection fragment preview") {
+            store.selectionAttachments.contains { $0.id == fragment.id }
         }
-        _ = try await onboardingUICommand("screenshot", id: "Conversation quote preview")
-        try await activate("conversation-quote-source-\(mainQuote.id.uuidString)")
-        try await until("returning to the quoted message closes the preview") {
-            try await accessibilityElement("conversation-quote-source-\(mainQuote.id.uuidString)") == nil
-        }
-        try await until("returning to the quoted message reveals the start of its source") {
-            guard let sourceID = mainQuote.messageID,
-                  let section = mainConversation.messages.firstIndex(where: { $0.id == sourceID.uuidString }),
-                  let firstBody = mainConversation.collection.cellForItem(at: IndexPath(item: 1, section: section)) else { return false }
-            var viewport = mainConversation.collection.bounds
-            viewport.origin.y += mainConversation.flow.topInset
-            viewport.size.height -= mainConversation.flow.topInset
-            let frame = firstBody.convert(firstBody.bounds, to: mainConversation.collection)
-            return abs(frame.minY - viewport.minY) < 2 && viewport.intersection(frame).height > 1
-                && isVisible(firstBody, in: window)
-        }
-        try await activate("agent-selection-fragment-\(fragment.id.uuidString)")
-        try await waitForOnboardingControl("agent-selection-fragment-source-\(fragment.id.uuidString)")
-        _ = try await onboardingUICommand("screenshot", id: "Selection fragment preview")
-        try await activate("agent-selection-fragment-source-\(fragment.id.uuidString)")
-        try await until("closing the fragment preview keeps its selections") {
-            try await accessibilityElement("agent-selection-fragment-source-\(fragment.id.uuidString)") == nil
-                && store.selectionAttachments.contains(where: { $0.id == fragment.id })
-        }
-        guard store.openAgentReplySource(source) else { throw Failure("floating discussion did not reopen after main quote preview") }
-        try await until("floating quote target and draft are restored after main preview") {
+
+        try await reopenFloating("floating discussion did not reopen after main quote preview",
+                                 "floating quote target and draft are restored after main preview") {
             floatingComposer()?.text == draft && floatingMessage(messageID, in: window) != nil
         }
-        guard let floatingConversation = conversation(containing: messageID), floatingConversation.isFloatingConversation,
-              let quotedMessage = store.conversationMessages(in: threadID).first(where: { $0.id == messageID }) else {
+        guard let floatingConv = conversation(containing: messageID).flatMap({ $0.isFloatingConversation ? $0 : nil }),
+              let quotedMsg = store.conversationMessages(in: threadID).first(where: { $0.id == messageID }) else {
             throw Failure("floating message quote action unavailable")
         }
-        let floatingQuoted = draft
-        floatingConversation.quote(quotedMessage.text, messageID: quotedMessage.id)
+        floatingConv.quote(quotedMsg.text, messageID: quotedMsg.id)
         try await until("floating quote attaches to its own composer") {
-            store.conversationQuotes(in: threadID).contains(where: { $0.text == quotedMessage.text && $0.messageID == quotedMessage.id })
-                && floatingComposer()?.isFirstResponder == true && floatingComposer()?.text == floatingQuoted
-                && mainComposer.text == mainQuoted && workspaceIsFullyVisible()
+            hasQuote(threadID) { $0.text == quotedMsg.text && $0.messageID == quotedMsg.id }
+                && floatingComposer()?.isFirstResponder == true && draftsIntact() && workspaceVisible()
         }
-        guard let wholeQuote = store.conversationQuotes(in: threadID).last else {
-            throw Failure("floating footer quote is missing")
-        }
-        // Its new row changes panel placement. Wait for the real mounted pill
-        // before selecting text, just as a person would see the settled layout.
-        try await waitForOnboardingControl("conversation-quote-\(wholeQuote.id.uuidString)")
-        let floatingExcerpt = try selectVisibleParagraph(in: floatingConversation)
-        _ = try reachableCapsuleButton(floatingConversation.selectionActions.copyButton)
-        _ = try reachableCapsuleButton(floatingConversation.selectionActions.quoteButton)
-        try await waitForOnboardingControl("conversation-selection-quote")
-        _ = try await onboardingUICommand("hover", id: "conversation-selection-quote")
-        try await until("floating quote shows pointer hover feedback") {
-            (floatingConversation.selectionActions.quoteButton.backgroundColor?.cgColor.alpha ?? 0) > 0
-        }
-        try capture("selection-capsule-floating.png")
-        let floatingCapsuleQuoted = floatingQuoted
-        try await activate("conversation-selection-quote")
-        try await until("floating capsule attaches a quote without touching main draft") {
-            store.conversationQuotes(in: threadID).contains(where: { $0.text == floatingExcerpt && $0.messageID != nil })
-                && floatingComposer()?.isFirstResponder == true && floatingComposer()?.text == floatingCapsuleQuoted
-                && mainComposer.text == mainQuoted && !floatingConversation.selection.hasSelection
-                && floatingConversation.selectionActions.isHidden && workspaceIsFullyVisible()
-        }
-        try await until("floating quote pill is visible") {
-            guard let quote = store.conversationQuotes(in: threadID).last else { return false }
-            return try await accessibilityElement("conversation-quote-\(quote.id.uuidString)") != nil
-        }
-        try capture("selection-quote-floating.png")
-        guard let floatingPill = store.conversationQuotes(in: threadID).last else { throw Failure("floating quote unavailable") }
-        try await activate("conversation-quote-remove-\(floatingPill.id.uuidString)")
+        let wholeQuote = try unwrap(store.conversationQuotes(in: threadID).last, "floating footer quote is missing")
+        try await waitForControl("conversation-quote-\(wholeQuote.id.uuidString)")
+        let floatingExcerpt = try selectVisibleParagraph(in: floatingConv)
+        try require(capsuleReachable(floatingConv), "selection capsule button is covered or outside its hit surface")
+        try await verifyHover("conversation-selection-quote", button: floatingConv.selectionActions.quoteButton,
+                              shot: "selection-capsule-floating.png", "floating quote shows pointer hover feedback")
+        let floatingPill = try await attachCapsuleQuote(in: floatingConv, session: threadID, excerpt: floatingExcerpt, shot: "selection-quote-floating.png") { floatingComposer()?.isFirstResponder == true }
+        try await run([.press("conversation-quote-remove-\(floatingPill.id.uuidString)")])
         try await until("removing a floating quote preserves both drafts and main quotes") {
-            !store.conversationQuotes(in: threadID).contains(where: { $0.id == floatingPill.id })
-                && store.conversationQuotes(in: mainID).contains(where: { $0.id == mainQuote.id })
-                && mainComposer.text == mainQuoted && floatingComposer()?.text == floatingQuoted
+            !hasQuote(threadID) { $0.id == floatingPill.id } && hasQuote(mainID) { $0.id == mainQuote.id } && draftsIntact()
         }
+
         func panelFrame() throws -> CGRect {
-            guard let frame = ConversationSelectionPanelProbe.PanelView.rectangles(in: mainConversation.view).first else {
-                throw Failure("floating panel geometry is unavailable")
-            }
-            return mainConversation.view.convert(frame, to: window)
+            mainConversation.view.convert(try unwrap(ConversationSelectionPanelProbe.PanelView.rectangles(in: mainConversation.view).first, "floating panel geometry is unavailable"), to: window)
         }
-        func dragPanel(from point: CGPoint, by delta: CGSize) async throws {
-            let coordinates = [point.x, point.y, delta.width, delta.height]
-                .map { String(Double($0)) }.joined(separator: ",")
-            _ = try await onboardingUICommand("drag-window-point", id: "SceneWindow", value: coordinates)
+        let underlyingWebs = descendants(WKWebView.self, in: window).filter { isVisible($0, in: window) && !$0.isDescendant(of: floatingConv.view) }
+        try require(!underlyingWebs.isEmpty, "underlying web content is unavailable for pointer checks")
+        let webStateJS = "JSON.stringify({focus:document.hasFocus(),scroll:Array.from(document.querySelectorAll('*')).flatMap((e,i)=>e.scrollLeft||e.scrollTop?[[i,e.scrollLeft,e.scrollTop]]:[]),window:[scrollX,scrollY],selection:(()=>{const s=getSelection();return s?[s.anchorNode?.nodeName,s.anchorOffset,s.focusNode?.nodeName,s.focusOffset,s.toString()]:null;})()})"
+        var webStates: [(WKWebView, String)] = []
+        for wv in underlyingWebs { webStates.append((wv, try unwrap(try await wv.evaluateJavaScript(webStateJS) as? String, "underlying web state unavailable"))) }
+        let drags: [(String, (CGRect) -> CGPoint, CGSize, (CGRect, CGRect) -> Bool)] = [
+            ("side resize", { CGPoint(x: $0.maxX - 3, y: $0.midY) }, CGSize(width: 24, height: 0), { near($0.width - $1.width, 24, 2) }),
+            ("corner resize", { CGPoint(x: $0.maxX - 5, y: $0.minY + 5) }, CGSize(width: 16, height: -12),
+             { near($0.width - $1.width, 16, 2) && near($0.height - $1.height, 12, 2) && near($0.minY - $1.minY, -12, 2) }),
+            ("header move", { CGPoint(x: $0.midX, y: $0.minY + 22) }, CGSize(width: -24, height: -16),
+             { near($0.minX - $1.minX, -24, 2) && near($0.minY - $1.minY, -16, 2) })
+        ]
+        for (label, origin, delta, verify) in drags {
+            let before = try panelFrame(), pt = origin(before)
+            _ = try await ui("drag-window-point", "SceneWindow", value: [pt.x, pt.y, delta.width, delta.height].map { String(Double($0)) }.joined(separator: ","))
+            try await until("floating \(label) with real pointer") { verify(try panelFrame(), before) }
         }
-        // A resize must not also scroll or select the web content that Catalyst
-        // can report as the original touch target underneath the floating panel.
-        let underlyingWebViews = descendants(window).compactMap { $0 as? WKWebView }.filter {
-            isVisible($0, in: window) && !$0.isDescendant(of: floatingConversation.view)
+        for (wv, before) in webStates {
+            try require(try await wv.evaluateJavaScript(webStateJS) as? String == before, "floating resize or move changed underlying web content")
         }
-        guard !underlyingWebViews.isEmpty else { throw Failure("underlying web content is unavailable for pointer checks") }
-        let webPointerStateScript = #"""
-        JSON.stringify({
-          focus: document.hasFocus(),
-          scroll: Array.from(document.querySelectorAll('*')).flatMap((e, i) =>
-            e.scrollLeft || e.scrollTop ? [[i, e.scrollLeft, e.scrollTop]] : []),
-          window: [scrollX, scrollY],
-          selection: (() => { const s = getSelection(); return s
-            ? [s.anchorNode?.nodeName, s.anchorOffset, s.focusNode?.nodeName, s.focusOffset, s.toString()]
-            : null; })()
-        })
-        """#
-        var webPointerStates: [(WKWebView, String)] = []
-        for webView in underlyingWebViews {
-            guard let snapshot = try await webView.evaluateJavaScript(webPointerStateScript) as? String else {
-                throw Failure("underlying web pointer state is unavailable before resize")
-            }
-            webPointerStates.append((webView, snapshot))
-        }
-        let beforeSide = try panelFrame()
-        try await dragPanel(from: CGPoint(x: beforeSide.maxX - 3, y: beforeSide.midY),
-                            by: CGSize(width: 24, height: 0))
-        try await until("floating side still resizes with the real pointer") {
-            abs(try panelFrame().width - beforeSide.width - 24) < 2
-        }
-        let beforeCorner = try panelFrame()
-        try await dragPanel(from: CGPoint(x: beforeCorner.maxX - 5, y: beforeCorner.minY + 5),
-                            by: CGSize(width: 16, height: -12))
-        try await until("floating corner still resizes with the real pointer") {
-            let frame = try panelFrame()
-            return abs(frame.width - beforeCorner.width - 16) < 2
-                && abs(frame.height - beforeCorner.height - 12) < 2
-                && abs(frame.minY - beforeCorner.minY + 12) < 2
-        }
-        let beforeMove = try panelFrame()
-        try await dragPanel(from: CGPoint(x: beforeMove.midX, y: beforeMove.minY + 22),
-                            by: CGSize(width: -24, height: -16))
-        try await until("floating header still moves with the real pointer") {
-            let frame = try panelFrame()
-            return abs(frame.minX - beforeMove.minX + 24) < 2
-                && abs(frame.minY - beforeMove.minY + 16) < 2
-        }
-        for (webView, before) in webPointerStates {
-            guard try await webView.evaluateJavaScript(webPointerStateScript) as? String == before else {
-                throw Failure("floating resize or move changed underlying web focus, scrolling or selection")
-            }
-        }
-        guard mainComposer.text == mainQuoted, floatingComposer()?.text == floatingQuoted,
-              store.conversationQuotes(in: mainID).contains(where: { $0.id == mainQuote.id }) else {
-            throw Failure("floating pointer resize or move changed drafts or the main quote")
-        }
-        richEvidence["quote_capsule_and_remove_pointer"] = "passed"
-        richEvidence["quote_preview_and_source_pointer"] = "passed"
-        richEvidence["floating_side_corner_and_header_pointer"] = "passed"
-        richEvidence["floating_pointer_preserves_underlying_web_content"] = "passed"
+        try require(draftsIntact() && hasQuote(mainID) { $0.id == mainQuote.id }, "floating pointer resize or move changed drafts or the main quote")
         try capture("selection-quote-floating-resize.png")
-        store.dismissFloatingSelectionAgent()
-        try await until("closing the floating panel leaves main quote pills visible") {
-            floatingComposer() == nil
-                && store.conversationQuotes(in: mainID).contains(where: { $0.id == mainQuote.id })
-                && mainComposer.text == mainQuoted
+        try await dismissFloating("closing the floating panel leaves main quote pills visible") {
+            hasQuote(mainID) { $0.id == mainQuote.id } && mainComposer.text == mainDraft
         }
         try await until("closing the floating panel releases native resize capture") {
-            let state = CatalystDesktopWindow.shared.floatingResizeStateForCheck()
-            return state["registered"] == false && state["tracking"] == false && state["monitor"] == false
+            let st = bridge.floatingResizeStateForCheck()
+            return st["registered"] == false && st["tracking"] == false && st["monitor"] == false
         }
-        richEvidence["floating_resize_capture_released"] = "passed"
         store.clearSelectionAttachments()
-        store.removeConversationQuotes(Set(store.conversationQuotes(in: mainID).map(\.id)), in: mainID)
-        store.removeConversationQuotes(Set(store.conversationQuotes(in: threadID).map(\.id)), in: threadID)
+        for sid in [mainID, threadID] { store.removeConversationQuotes(Set(store.conversationQuotes(in: sid).map(\.id)), in: sid) }
+
         do {
-            let message = store.ui("已更新", "Updated")
-            store.showTransientNoteStatus(message)
+            let msg = store.ui("已更新", "Updated")
+            store.showTransientNoteStatus(msg)
             defer { store.dismissTransientNoteStatus() }
             try await until("short workspace status hugs its content") {
-                let views = descendants(window)
-                guard let surface = views.first(where: { $0.accessibilityIdentifier == "workspace-status-surface-layout" }),
-                      let icon = views.first(where: { $0.accessibilityIdentifier == "workspace-status-icon-layout" }),
-                      let text = views.first(where: { $0.accessibilityIdentifier == "workspace-status-layout-" + message }),
-                      [surface, icon, text].allSatisfy({ isVisible($0, in: window) }) else { return false }
-                let frame = surface.convert(surface.bounds, to: window)
-                let leading = icon.convert(icon.bounds, to: window).minX - frame.minX
-                let trailing = frame.maxX - text.convert(text.bounds, to: window).maxX
-                guard leading > 0, abs(trailing - leading) <= 1 else { return false }
+                guard let surf = byID("workspace-status-surface-layout", in: window),
+                      let icon = byID("workspace-status-icon-layout", in: window),
+                      let txt = byID("workspace-status-layout-" + msg, in: window),
+                      [surf, icon, txt].allSatisfy({ isVisible($0, in: window) }) else { return false }
+                let fr = rect(surf, in: window), lead = rect(icon, in: window).minX - fr.minX, trail = fr.maxX - rect(txt, in: window).maxX
+                guard lead > 0, abs(trail - lead) <= 1 else { return false }
                 try capture("workspace-status-compact.png")
                 return true
             }
         }
-        richEvidence["workspace_status_hugs_content"] = "passed"
-        // Exercise the real composer with a documented model, using only the isolated fixture endpoint.
-        let provider = store.agentProviderID
-        let model = store.modelName
-        defer { store.setAgentProviderID(provider); store.updateModelName(model) }
+        let (prov, mod) = (store.agentProviderID, store.modelName)
+        defer {
+            store.setAgentProviderID(prov)
+            store.updateModelName(mod)
+        }
         store.setAgentProviderID(.azureOpenAI)
         store.updateModelName("gpt-5.4")
         AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .azureOpenAI, baseURL: store.agentBaseURL)
-        try await until("reasoning composer configured") {
-            AgentProviderReadiness.isConfigured(for: store) && store.agentReasoningEffort == "low"
+        try await until("reasoning composer configured") { AgentProviderReadiness.isConfigured(for: store) && store.agentReasoningEffort == "low" }
+        for (mode, mapping, expected, err) in [
+            (AgentReasoningMode.think, nil as String?, "high", "Think default is not high"),
+            (.think, "medium", "medium", "Think mapping did not apply"),
+            (.flash, nil, "low", "Flash default is not low")
+        ] {
+            store.agentReasoningMode = mode
+            let key = store.agentReasoningMappingKey(.think)
+            if let mapping { store.agentReasoningMappings[key] = mapping } else { store.agentReasoningMappings.removeValue(forKey: key) }
+            try require(store.agentReasoningEffort == expected, err)
         }
-        store.agentReasoningMode = .think
-        guard store.agentReasoningEffort == "high" else { throw Failure("Think default is not high") }
-        store.agentReasoningMappings[store.agentReasoningMappingKey(.think)] = "medium"
-        guard store.agentReasoningEffort == "medium" else { throw Failure("Think mapping did not apply") }
-        store.agentReasoningMappings.removeValue(forKey: store.agentReasoningMappingKey(.think))
-        store.agentReasoningMode = .flash
-        guard store.agentReasoningEffort == "low" else { throw Failure("Flash default is not low") }
-        mainComposer.text = "第一行\n第二行\n第三行"
-        mainComposer.delegate?.textViewDidChange?(mainComposer)
-        try await until("reasoning composer grows for multiple lines") {
-            mainComposer.bounds.height >= (mainComposer.font?.lineHeight ?? 20) * 3 - 2
-        }
-        mainComposer.text = "解释这段内容。"
-        mainComposer.delegate?.textViewDidChange?(mainComposer)
+        setComposer(mainComposer, text: "第一行\n第二行\n第三行")
+        try await until("reasoning composer grows for multiple lines") { mainComposer.bounds.height >= (mainComposer.font?.lineHeight ?? 20) * 3 - 2 }
+        setComposer(mainComposer, text: "解释这段内容。")
         try await until("reasoning composer shrinks to one line") {
             window.layoutIfNeeded()
-            guard let content = window.rootViewController?.view else { return false }
-            return mainComposer.bounds.height <= (mainComposer.font?.lineHeight ?? 20) + 2
-                && content.bounds.maxY - mainComposer.convert(mainComposer.bounds, to: content).maxY <= 40
+            guard let c = window.rootViewController?.view else { return false }
+            return mainComposer.bounds.height <= (mainComposer.font?.lineHeight ?? 20) + 2 && c.bounds.maxY - rect(mainComposer, in: c).maxY <= 40
         }
         try capture("reasoning-composer.png")
         return richEvidence
     }
 
     private static func verifyFloatingRichAnswer(messageID: UUID, in window: UIWindow) async throws -> [String: Any] {
-        var evidence: [String: Any] = [:]
-        var diagnostic: [String: Any] = [:]
+        var evidence: [String: Any] = [:], diagnostic: [String: Any] = [:]
         do {
             try await until("floating 11pt text, formula attachments and diagram fit their real views", seconds: 30) {
                 window.layoutIfNeeded()
-                diagnostic = ["stage": "floating_row_missing"]
-                guard let row = floatingMessage(messageID, in: window) else { return false }
-                diagnostic["row_frame"] = String(describing: row.convert(row.bounds, to: window))
-                diagnostic["stage"] = "floating_row_visibility"
-                guard isVisible(row, in: window) else { return false }
-                diagnostic["stage"] = "floating_body_missing"
-                guard let controller = conversation(containing: messageID), controller.isFloatingConversation,
-                      let message = controller.messages.first(where: { $0.id == messageID.uuidString }) else { return false }
-                let bodies = descendants(controller.view).compactMap { $0 as? BlockView }
-                    .filter { $0.record?.messageID == messageID.uuidString && $0.window === window }
-                guard let body = bodies.first(where: {
-                    $0.label.attributedText.string.contains(floatingBodyMarker)
-                }) else { return false }
+                func stage(_ name: String) -> Bool {
+                    diagnostic["stage"] = name
+                    return false
+                }
+                guard let row = floatingMessage(messageID, in: window), isVisible(row, in: window) else { return stage("floating_row_missing") }
+                let rowFrame = rect(row, in: window).insetBy(dx: -1, dy: -1)
+                guard let ctrl = conversation(containing: messageID), ctrl.isFloatingConversation,
+                      let msg = ctrl.messages.first(where: { $0.id == messageID.uuidString }) else { return stage("floating_body_missing") }
+                let bodies = descendants(BlockView.self, in: ctrl.view).filter { $0.record?.messageID == messageID.uuidString && $0.window === window }
+                guard let body = bodies.first(where: { $0.label.attributedText.string.contains(floatingBodyMarker) }) else { return stage("floating_body_missing") }
                 body.layoutIfNeeded()
-                let text = body.label.attributedText
-                let mathImages = message.blocks.first?.content.rendered.values.compactMap(\.image) ?? []
-                let markerRange = (text.string as NSString).range(of: floatingBodyMarker)
-                let font = markerRange.location == NSNotFound ? nil
-                    : text.attribute(.font, at: markerRange.location, effectiveRange: nil) as? UIFont
-                diagnostic["body_frame"] = String(describing: body.convert(body.bounds, to: window))
-                diagnostic["font_size_pt"] = font?.pointSize ?? 0
-                diagnostic["line_height_pt"] = font?.lineHeight ?? 0
-                diagnostic["math_images"] = mathImages.count
-                diagnostic["math_images_valid"] = mathImages.allSatisfy { $0.cgImage != nil && $0.size.width > 0 && $0.size.height > 0 }
-                diagnostic["stage"] = "floating_body_font"
-                guard markerRange.location != NSNotFound,
-                      let font, abs(font.pointSize - 11) < 0.01 else { return false }
-                diagnostic["stage"] = "floating_math_images"
-                guard mathImages.count == 2,
-                      mathImages.allSatisfy({ $0.cgImage != nil && $0.size.width > 0 && $0.size.height > 0 }) else { return false }
-                diagnostic["stage"] = "floating_raw_math"
-                guard !text.string.contains("\\frac"), !text.string.contains("$") else { return false }
-                diagnostic["stage"] = "floating_body_visibility"
-                guard fullyVisible(body, in: window) else { return false }
+                let text = body.label.attributedText, mathImages = msg.blocks.first?.content.rendered.values.compactMap(\.image) ?? []
+                let mRange = (text.string as NSString).range(of: floatingBodyMarker)
+                let font = mRange.location == NSNotFound ? nil : text.attribute(.font, at: mRange.location, effectiveRange: nil) as? UIFont
+                guard mRange.location != NSNotFound, let font, abs(font.pointSize - 11) < 0.01 else { return stage("floating_body_font") }
+                guard mathImages.count == 2, mathImages.allSatisfy({ $0.cgImage != nil && $0.size.width > 0 && $0.size.height > 0 }) else { return stage("floating_math_images") }
+                guard !text.string.contains("\\frac"), !text.string.contains("$") else { return stage("floating_raw_math") }
+                guard fullyVisible(body, in: window) else { return stage("floating_body_visibility") }
                 var mathAttachments = 0
-                for paragraph in bodies {
-                    let paragraphText = paragraph.label.attributedText
-                    paragraphText.enumerateAttributes(in: NSRange(location: 0, length: paragraphText.length)) { attributes, _, _ in
-                        if attributes[.litextAttachment] is TextLabel.Attachment,
-                           attributes[.litextLineDrawingAction] != nil { mathAttachments += 1 }
+                for p in bodies {
+                    p.label.attributedText.enumerateAttributes(in: NSRange(location: 0, length: p.label.attributedText.length)) { a, _, _ in
+                        if a[.litextAttachment] is TextLabel.Attachment, a[.litextLineDrawingAction] != nil { mathAttachments += 1 }
                     }
                 }
                 let measured = body.label.intrinsicContentSize
-                let rowFrame = row.convert(row.bounds, to: window)
-                let bodyFrame = body.convert(body.bounds, to: window)
-                diagnostic["native_math_attachments"] = mathAttachments
-                diagnostic["measured_body_size"] = String(describing: measured)
-                diagnostic["stage"] = "floating_math_attachments"
-                guard mathAttachments >= 2 else { return false }
-                diagnostic["stage"] = "floating_native_layout"
-                guard body.bounds.width > 1,
-                      measured.height > 1, body.bounds.height + 1 >= measured.height,
-                      rowFrame.insetBy(dx: -1, dy: -1).contains(bodyFrame) else { return false }
+                guard mathAttachments >= 2 else { return stage("floating_math_attachments") }
+                guard body.bounds.width > 1, measured.height > 1, body.bounds.height + 1 >= measured.height,
+                      rowFrame.contains(rect(body, in: window)) else { return stage("floating_native_layout") }
                 diagnostic["stage"] = "floating_diagram_view_missing"
-                for webView in descendants(window).compactMap({ $0 as? WKWebView }) {
-                    let webFrame = webView.convert(webView.bounds, to: window)
-                    guard rowFrame.insetBy(dx: -1, dy: -1).contains(webFrame) else { continue }
-                    diagnostic["web_frame"] = String(describing: webFrame)
-                    guard fullyVisible(webView, in: window) else {
+                for wv in descendants(WKWebView.self, in: window) where rowFrame.contains(rect(wv, in: window)) {
+                    guard fullyVisible(wv, in: window) else {
                         diagnostic["stage"] = "floating_diagram_view_visibility"
                         continue
                     }
-                    let diagram: [String: Any]
-                    do {
-                        guard let value = try await webView.evaluateJavaScript(floatingDiagramCheckScript) as? [String: Any] else {
-                            diagnostic["stage"] = "floating_diagram_bridge_result"
-                            continue
-                        }
-                        if value["stage"] as? String == "diagram_root_missing" { continue }
-                        diagram = value
-                    } catch {
-                        diagnostic["stage"] = "floating_diagram_javascript"
-                        diagnostic["javascript_error"] = String(error.localizedDescription.prefix(200))
+                    guard let diagram = try? await wv.evaluateJavaScript(floatingDiagramCheckScript) as? [String: Any] else {
+                        diagnostic["stage"] = "floating_diagram_bridge_result"
                         continue
                     }
-                    diagnostic["diagram"] = diagram
-                    diagnostic["stage"] = diagram["stage"] as? String ?? "floating_diagram_result"
+                    if diagram["stage"] as? String == "diagram_root_missing" { continue }
+                    (diagnostic["diagram"], diagnostic["stage"]) = (diagram, diagram["stage"] as? String ?? "floating_diagram_result")
                     guard diagram["ok"] as? Bool == true else { continue }
-                    evidence = ["body_font_size_pt": font.pointSize, "body_frame": String(describing: bodyFrame),
-                                "measured_body_size": String(describing: measured), "math_images": mathImages.count,
-                                "native_math_attachments": mathAttachments, "diagram": diagram,
-                                "screenshot": "selection-rich-answer-11pt.png"]
+                    evidence = ["body_font_size_pt": font.pointSize, "math_images": mathImages.count,
+                                "native_math_attachments": mathAttachments, "diagram": diagram, "screenshot": "selection-rich-answer-11pt.png"]
                     return true
                 }
                 return false
             }
         } catch {
-            diagnostic["source"] = Bundle.main.object(forInfoDictionaryKey: "WeiBeiGitCommit") as? String ?? ""
-            diagnostic["source_dirty"] = Bundle.main.object(forInfoDictionaryKey: "WeiBeiSourceDirty") as? Bool ?? true
+            diagnostic.merge(buildMeta()) { _, n in n }
             diagnostic["status"] = "failed"
-            let path = LabMetrics.directory.appendingPathComponent("floating-rich-diagnostic.json")
-            do {
-                try FileManager.default.createDirectory(at: LabMetrics.directory, withIntermediateDirectories: true)
-                try JSONSerialization.data(withJSONObject: diagnostic, options: [.sortedKeys]).write(to: path, options: .atomic)
-            } catch {
-                print("floating rich diagnostic could not be saved: \(error.localizedDescription)")
-            }
+            try? writeJSON(diagnostic, to: LabMetrics.directory.appendingPathComponent("floating-rich-diagnostic.json"), pretty: false)
             throw Failure(error.localizedDescription + " (stage: " + (diagnostic["stage"] as? String ?? "unrecorded") + ")")
         }
         return evidence
@@ -2214,591 +1647,347 @@ enum CatalystBusinessCheck {
 
     private static func fullyVisible(_ view: UIView, in window: UIWindow) -> Bool {
         guard isVisible(view, in: window) else { return false }
-        let frame = view.convert(view.bounds, to: window)
+        let frame = rect(view, in: window)
         guard window.bounds.insetBy(dx: -1, dy: -1).contains(frame) else { return false }
-        var ancestor = view.superview
-        while let current = ancestor {
-            if current.clipsToBounds && !current.convert(current.bounds, to: window).insetBy(dx: -1, dy: -1).contains(frame) { return false }
-            ancestor = current.superview
-        }
-        return true
+        return sequence(first: view, next: { $0.superview }).dropFirst().allSatisfy { !$0.clipsToBounds || rect($0, in: window).insetBy(dx: -1, dy: -1).contains(frame) }
     }
 
     private static func verifyCitationPresentation(appearance: WeiBeiAppearanceMode) async throws {
         let source = AgentReplySource(itemID: nil, kind: .material, title: "引用教材", label: "[材料：A]", excerpt: "合成摘录", pageIndex: 6)
-        let presentation = AgentReplySourceInlinePresentation(text: "依据 " + source.label + "，继续推导。", sources: [source], language: .chinese)
-        let bodySize: CGFloat = 16
+        let presentation = AgentReplySourceInlinePresentation(text: "依据 " + source.label + "，继续推导。", sources: [source], language: .chinese), bodySize: CGFloat = 16
         func citationLabel(in view: UIView) -> TextLabelView? {
             guard !view.isHidden else { return nil }
-            if let label = view as? TextLabelView,
-               label.layoutRuns(matching: .link).contains(where: { SourceCitationPresentation.url(from: $0.attributes[.link]) != nil }) {
-                return label
-            }
-            for child in view.subviews {
-                if let label = citationLabel(in: child) { return label }
-            }
-            return nil
+            if let l = view as? TextLabelView, l.layoutRuns(matching: .link).contains(where: { SourceCitationPresentation.url(from: $0.attributes[.link]) != nil }) { return l }
+            return view.subviews.lazy.compactMap(citationLabel).first
         }
-        func verify(owner: UIView, label: TextLabelView, interaction: UIToolTipInteraction) throws {
-            guard let run = label.layoutRuns(matching: .link).first(where: { SourceCitationPresentation.url(from: $0.attributes[.link]) != nil }),
-                  let font = run.attributes[.font] as? UIFont,
-                  abs(font.pointSize - bodySize * 0.85) < 0.01,
-                  abs((run.attributes[.baselineOffset] as? CGFloat ?? 0) - bodySize * 0.16) < 0.01 else {
-                throw Failure("native citation did not receive its small raised typography")
-            }
-            let rect = label.convert(CGRect(x: run.rect.minX, y: label.bounds.height - run.rect.maxY,
-                                            width: run.rect.width, height: run.rect.height), to: owner)
-            let point = CGPoint(x: rect.midX, y: rect.midY)
-            guard let configuration = interaction.delegate?.toolTipInteraction?(interaction, configurationAt: point),
-                  configuration.toolTip == "引用教材 · 第 7 页", configuration.sourceRect?.contains(point) == true,
-                  interaction.delegate?.toolTipInteraction?(interaction, configurationAt: CGPoint(x: -1, y: -1)) == nil else {
-                throw Failure("native citation hover title did not match its glyph and source")
-            }
+        func verify(owner: UIView, label: TextLabelView? = nil) throws {
+            owner.layoutIfNeeded()
+            guard let inter = owner.interactions.compactMap({ $0 as? UIToolTipInteraction }).first,
+                  let lbl = label ?? citationLabel(in: owner) else { throw Failure("citation tooltip or label was not attached") }
+            lbl.layoutIfNeeded()
+            guard let run = lbl.layoutRuns(matching: .link).first(where: { SourceCitationPresentation.url(from: $0.attributes[.link]) != nil }),
+                  let font = run.attributes[.font] as? UIFont else { throw Failure("native citation missing") }
+            try require(abs(font.pointSize - bodySize * 0.85) < 0.01 && abs((run.attributes[.baselineOffset] as? CGFloat ?? 0) - bodySize * 0.16) < 0.01,
+                        "native citation did not receive its small raised typography")
+            let r = lbl.convert(CGRect(x: run.rect.minX, y: lbl.bounds.height - run.rect.maxY, width: run.rect.width, height: run.rect.height), to: owner)
+            let pt = CGPoint(x: r.midX, y: r.midY), cfg = try unwrap(inter.delegate?.toolTipInteraction?(inter, configurationAt: pt), "native citation hover title missing")
+            try require(cfg.toolTip == "引用教材 · 第 7 页" && cfg.sourceRect?.contains(pt) == true
+                && inter.delegate?.toolTipInteraction?(inter, configurationAt: CGPoint(x: -1, y: -1)) == nil, "native citation hover title mismatch")
         }
         let contentStore = ContentStore()
         _ = contentStore.setTheme(.weiBei(fontSize: bodySize, appearance: appearance))
-        for markdown in [presentation.markdown, "| 推导 |\n| --- |\n| " + presentation.markdown + " |"] {
-            let message = LabMessage(author: "魏碑", markdown: markdown)
-            guard await contentStore.prepare(message, width: 320), let block = message.blocks.first else {
-                throw Failure("citation fixture did not prepare")
-            }
-            let view = contentStore.view(for: block, width: 320)
-            view.layoutIfNeeded()
-            view.label.layoutIfNeeded()
-            guard let interaction = view.interactions.compactMap({ $0 as? UIToolTipInteraction }).first,
-                  let label = citationLabel(in: view) else {
-                throw Failure("conversation or table citation tooltip was not attached")
-            }
-            try verify(owner: view, label: label, interaction: interaction)
+        for md in [presentation.markdown, "| 推导 |\n| --- |\n| " + presentation.markdown + " |"] {
+            let msg = LabMessage(author: "魏碑", markdown: md)
+            try require(await contentStore.prepare(msg, width: 320), "citation fixture did not prepare")
+            try verify(owner: contentStore.view(for: try unwrap(msg.blocks.first, "citation fixture empty"), width: 320))
         }
-        let coordinator = CatalystMessageMarkdown.Coordinator()
-        let standalone = coordinator.makeView()
-        coordinator.update(standalone, markdown: presentation.markdown, fontSize: bodySize, appearance: appearance)
+        let coord = CatalystMessageMarkdown.Coordinator(), standalone = coord.makeView()
+        coord.update(standalone, markdown: presentation.markdown, fontSize: bodySize, appearance: appearance)
         standalone.frame = CGRect(x: 0, y: 0, width: 320, height: standalone.boundingSize(for: 320).height)
-        standalone.layoutIfNeeded()
-        standalone.textLabelView.layoutIfNeeded()
-        guard let standaloneInteraction = standalone.interactions.compactMap({ $0 as? UIToolTipInteraction }).first else {
-            throw Failure("standalone citation tooltip was not attached")
-        }
-        try verify(owner: standalone, label: standalone.textLabelView, interaction: standaloneInteraction)
+        try verify(owner: standalone, label: standalone.textLabelView)
 
         let controller = ConversationController(fixtureMode: false)
         controller.loadViewIfNeeded()
         controller.view.frame = CGRect(x: 0, y: 0, width: 320, height: 720)
-        let images = LabImages()
+        let images = LabImages(), imgSrc = LabFixture.landscapeSource
         controller.setImages(images)
         _ = controller.store.setTheme(.weiBei(fontSize: bodySize, appearance: appearance))
-        let imageSource = LabFixture.landscapeSource
-        let imageMessage = AgentMessage(role: .assistant, text: "依据 " + source.label + "，继续推导。 ![合成图](\(imageSource))", source: nil, sources: [source])
         var session = StudySession(title: "引用与图片重绘")
-        session.messages = [imageMessage]
+        session.messages = [AgentMessage(role: .assistant, text: "依据 " + source.label + "，继续推导。 ![合成图](\(imgSrc))", source: nil, sources: [source])]
         await controller.showSession(session)
-        guard let imageBlock = controller.messages.first?.blocks.first else {
-            throw Failure("image citation fixture did not prepare")
-        }
-        let imageView = controller.store.view(for: imageBlock, width: 320)
-        let measurements = controller.store.measureCount
-        NotificationCenter.default.post(name: LabImages.didLoad, object: images, userInfo: ["source": imageSource])
-        try await until("citation redraw after image readiness") { controller.store.measureCount > measurements }
-        imageView.layoutIfNeeded()
-        imageView.label.layoutIfNeeded()
-        guard let imageInteraction = imageView.interactions.compactMap({ $0 as? UIToolTipInteraction }).first,
-              let imageLabel = citationLabel(in: imageView) else {
-            throw Failure("image redraw lost its citation")
-        }
-        try verify(owner: imageView, label: imageLabel, interaction: imageInteraction)
+        let imgView = controller.store.view(for: try unwrap(controller.messages.first?.blocks.first, "image citation fixture missing"), width: 320)
+        let mBefore = controller.store.measureCount
+        NotificationCenter.default.post(name: LabImages.didLoad, object: images, userInfo: ["source": imgSrc])
+        try await until("citation redraw after image readiness") { controller.store.measureCount > mBefore }
+        try verify(owner: imgView)
     }
 
     private static func verifyDividerLanguage(_ controller: ConversationController, workspace: WorkspaceStore) async throws {
-        guard let window = controller.view.window,
-              let split = descendants(window).compactMap({ $0 as? StableDocumentSplitView }).first,
-              split.dividerViews.count == 2, split.dividerViews.allSatisfy({ !$0.isHidden }) else {
-            throw Failure("three-pane dividers unavailable")
-        }
-        let originalLanguage = workspace.interfaceLanguage
-        defer { workspace.setInterfaceLanguage(originalLanguage) }
-        for language in [WeiBeiInterfaceLanguage.english, .chinese] {
-            workspace.setInterfaceLanguage(language)
+        let split = try threePaneSplit(in: controller), orig = workspace.interfaceLanguage
+        defer { workspace.setInterfaceLanguage(orig) }
+        for lang in [WeiBeiInterfaceLanguage.english, .chinese] {
+            workspace.setInterfaceLanguage(lang)
             try await until("divider applies changed interface language") {
-                let expected = (
-                    language.text("调整分栏宽度", "Resize panes"),
-                    language.text("双击均分相邻两栏；按住 Option 松手可跳过吸附。", "Double-click to split the adjacent panes evenly. Hold Option while releasing to skip snapping."),
-                    language.text("均分相邻两栏", "Split adjacent panes evenly")
-                )
-                return split.dividerViews.allSatisfy {
-                    $0.interfaceLanguage == language
-                        && $0.accessibilityLabel == expected.0
-                        && $0.accessibilityHint == expected.1
-                        && $0.accessibilityCustomActions?.first?.name == expected.2
-                }
-                    && controller.collection.accessibilityLabel
-                        == language.text("会话消息列表", "Conversation messages")
+                let exp = (lang.text("调整分栏宽度", "Resize panes"),
+                           lang.text("双击均分相邻两栏；按住 Option 松手可跳过吸附。", "Double-click to split the adjacent panes evenly. Hold Option while releasing to skip snapping."),
+                           lang.text("均分相邻两栏", "Split adjacent panes evenly"))
+                return split.dividerViews.allSatisfy { $0.interfaceLanguage == lang && $0.accessibilityLabel == exp.0 && $0.accessibilityHint == exp.1 && $0.accessibilityCustomActions?.first?.name == exp.2 }
+                    && controller.collection.accessibilityLabel == lang.text("会话消息列表", "Conversation messages")
             }
         }
     }
 
     private static func verifyDividerResize(_ controller: ConversationController) async throws {
-        guard let window = controller.view.window,
-              let split = descendants(window).compactMap({ $0 as? StableDocumentSplitView }).first,
-              split.dividerViews.count == 2, split.dividerViews.allSatisfy({ !$0.isHidden }) else {
-            throw Failure("three-pane dividers unavailable")
-        }
-        for (index, divider) in split.dividerViews.enumerated() {
-            let originalWidth = controller.bodyWidth
-            let measurements = controller.store.measureCount
+        for (index, divider) in try threePaneSplit(in: controller).dividerViews.enumerated() {
+            let origW = controller.bodyWidth, mBefore = controller.store.measureCount
             divider.onDragStart?()
             do {
-                defer { divider.onDragChange?(0); divider.onDragEnd?(0) }
-                for delta in [CGFloat(6), 12, 18] {
-                    divider.onDragChange?(index == 0 ? delta : -delta)
+                defer {
+                    divider.onDragChange?(0)
+                    divider.onDragEnd?(0)
                 }
-                guard controller.store.measureCount == measurements else {
-                    throw Failure("intermediate divider widths synchronously remeasured the conversation")
-                }
-                // Await a display pass while the pointer remains held: text must
-                // reflow now, not wait for onDragEnd to catch up.
-                try await until("conversation reflows during divider drag") {
-                    abs(controller.bodyWidth - originalWidth) > 1
-                        && controller.bodyWidth == controller.workspaceBodyWidth
-                }
+                for d in [CGFloat(6), 12, 18] { divider.onDragChange?(index == 0 ? d : -d) }
+                try require(controller.store.measureCount == mBefore, "intermediate divider widths synchronously remeasured the conversation")
+                try await until("conversation reflows during divider drag") { abs(controller.bodyWidth - origW) > 1 && controller.bodyWidth == controller.workspaceBodyWidth }
             }
-            try await until("divider restores original width") { abs(controller.bodyWidth - originalWidth) < 1 }
+            try await until("divider restores original width") { near(controller.bodyWidth, origW) }
         }
     }
 
     private static func verifyConversationAppearance(_ controller: ConversationController, workspace: WorkspaceStore) async throws {
-        let original = (workspace.interfaceTextScale, workspace.appearancePreference, workspace.appearanceStyle)
-        let scale: WeiBeiTypography.TextScale = original.0 == .large ? .standard : .large
-        let preference: WeiBeiAppearancePreference = original.1 == .dark ? .light : .dark
-        let style: WeiBeiAppearanceStyle = original.2 == .clearGlass ? .paperInk : .clearGlass
+        let orig = (workspace.interfaceTextScale, workspace.appearancePreference, workspace.appearanceStyle)
+        let s: WeiBeiTypography.TextScale = orig.0 == .large ? .standard : .large
+        let p: WeiBeiAppearancePreference = orig.1 == .dark ? .light : .dark
+        let st: WeiBeiAppearanceStyle = orig.2 == .clearGlass ? .paperInk : .clearGlass
         defer {
-            workspace.setInterfaceTextScale(original.0)
-            workspace.appearancePreference = original.1; workspace.appearanceStyle = original.2
+            workspace.setInterfaceTextScale(orig.0)
+            (workspace.appearancePreference, workspace.appearanceStyle) = (orig.1, orig.2)
         }
-        for (scale, preference, style) in [
-            (scale, original.1, original.2), (scale, preference, original.2), (scale, preference, style), original
-        ] {
-            workspace.setInterfaceTextScale(scale)
-            workspace.appearancePreference = preference; workspace.appearanceStyle = style
+        for (sc, pr, sy) in [(s, orig.1, orig.2), (s, p, orig.2), (s, p, st), orig] {
+            workspace.setInterfaceTextScale(sc)
+            (workspace.appearancePreference, workspace.appearanceStyle) = (pr, sy)
             try await until("conversation applies changed typography and appearance") {
-                controller.store.theme == .weiBei(fontSize: 14 * scale.multiplier, appearance: workspace.appearanceMode)
+                controller.store.theme == .weiBei(fontSize: 14 * sc.multiplier, appearance: workspace.appearanceMode)
                     && controller.messages.allSatisfy { $0.preparedTheme == controller.store.themeRevision }
             }
         }
     }
 
     private static func measureWorkspaceHistory(_ store: WorkspaceStore) async throws -> [String: Any] {
-        guard let originalSession = store.activeStudySessionID else { throw Failure("missing original session") }
-        let originalPanes = (reader: store.showReader, agent: store.showAgent, notes: store.showNotes)
+        let origSession = try unwrap(store.activeStudySessionID, "missing original session"), origPanes = (store.showReader, store.showAgent, store.showNotes)
         store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
         store.focus(.agent)
-        guard store.createStudySession(courseID: nil) != nil else { throw Failure("history session creation") }
-        let beforeController = conversation()
-        let beforePreparation = beforeController?.store.preparationMS ?? [:]
-        let history = (0..<720).map { AgentMessage(role: .assistant, text: LabFixture.history($0), source: nil) }
-        let started = CACurrentMediaTime()
+        try require(store.createStudySession(courseID: nil) != nil, "history session creation")
+        let history = (0..<720).map { AgentMessage(role: .assistant, text: LabFixture.history($0), source: nil) }, started = CACurrentMediaTime()
         store.messages = history
-        try await until("original history first page", seconds: 60) {
-            conversation()?.messages.count == 240 && conversation()?.messages.last?.id == history.last?.id.uuidString
-        }
-        let controller = conversation()!
+        try await until("original history first page", seconds: 60) { conversation()?.messages.count == 240 && conversation()?.messages.last?.id == history.last?.id.uuidString }
+        let ctrl = conversation()!
         try await until("single conversation pane fades within the original toolbar") {
-            guard let window = controller.collection.window,
-                  let pane = descendants(window).compactMap({ $0 as? PersistentPaneHost.Container })
-                      .first(where: { !$0.isHidden && $0.bounds.width > 0 }),
-                  let fade = pane.layer.mask as? CAGradientLayer,
-                  let end = fade.locations?.dropLast().last else { return false }
-            let fadeBottom = pane.convert(CGPoint(x: 0, y: CGFloat(end.doubleValue) * pane.bounds.height), to: window).y
-            return abs(pane.convert(pane.bounds, to: window).minY) < 1
-                && abs(fadeBottom - window.safeAreaInsets.top) < 1
-                && abs(controller.collection.convert(controller.collection.bounds, to: window).minY) < 1
-                && abs(controller.collection.adjustedContentInset.top - controller.collection.contentInset.top) < 1
-                && conversationReachesToolbar(controller)
+            guard let w = ctrl.collection.window, let pane = visiblePanes(in: w).first else { return false }
+            return near(rect(pane, in: w).minY, 0) && paneFadeValid(pane, in: w, expectedBottom: w.safeAreaInsets.top) && chatExtendsUnderToolbar(ctrl, in: w)
         }
-        var measured: [String: Any] = [
-            "first_history_page_ms": (CACurrentMediaTime() - started) * 1000,
-            "first_page_messages": 240,
-            "body_width_pt": controller.bodyWidth,
-            "font_size_pt": controller.store.theme.fonts.body.pointSize,
-            "cache_state": "first entry to these fixtures in an App that has completed the business round trip; not cold App launch"
-        ]
-        measured["first_page_preparation_ms"] = controller.store.preparationMS.reduce(into: [String: Double]()) {
-            $0[$1.key] = $1.value - (controller === beforeController ? (beforePreparation[$1.key] ?? 0) : 0)
-        }
-        await controller.revealMessage(history.first!.id)
-        guard controller.messages.count == 720 else { throw Failure("original saved history incomplete") }
-        let parses = controller.store.parseCount, measurements = controller.store.measureCount
-        controller.scrollToLatest()
-        controller.collection.contentOffset.y -= 240
-        let originalLanguage = controller.interfaceLanguage
-        controller.interfaceLanguage = .english
-        defer { controller.interfaceLanguage = originalLanguage }
-        guard let jump = descendants(controller.view).compactMap({ $0 as? UIButton }).first(where: { $0.accessibilityIdentifier == "chat-scroll-to-latest" }),
-              !jump.isHidden, jump.currentTitle == nil, jump.currentImage != nil,
-              jump.bounds.size == CGSize(width: 34, height: 34) else { throw Failure("circular jump-to-latest control") }
+        var measured: [String: Any] = ["first_history_page_ms": (CACurrentMediaTime() - started) * 1000, "first_page_messages": 240]
+        await ctrl.revealMessage(history.first!.id)
+        try require(ctrl.messages.count == 720, "original saved history incomplete")
+        let parses = ctrl.store.parseCount, measurements = ctrl.store.measureCount
+        ctrl.scrollToLatest()
+        ctrl.collection.contentOffset.y -= 240
+        let origLang = ctrl.interfaceLanguage
+        ctrl.interfaceLanguage = .english
+        defer { ctrl.interfaceLanguage = origLang }
+        let jump = try unwrap(byID("chat-scroll-to-latest", in: ctrl.view) as? UIButton, "circular jump-to-latest control")
+        try require(!jump.isHidden && jump.currentTitle == nil && jump.currentImage != nil && jump.bounds.size == CGSize(width: 34, height: 34), "circular jump-to-latest control")
         jump.sendActions(for: .touchUpInside)
-        guard controller.followsLatest, jump.isHidden else { throw Failure("jump-to-latest action") }
-        guard controller.collection.panGestureRecognizer.allowedScrollTypesMask == .all else { throw Failure("trackpad or mouse scrolling disabled") }
-        if let window = controller.view.window {
-            for x in [CGFloat(24), controller.collection.bounds.midX, controller.collection.bounds.maxX - 24] {
-                for y in stride(from: CGFloat(40), to: controller.collection.bounds.height - 80, by: 40) {
-                    let point = CGPoint(x: x, y: controller.collection.bounds.minY + y)
-                    let hit = window.hitTest(controller.collection.convert(point, to: window), with: nil)
-                    guard hit?.isDescendant(of: controller.collection) == true else { throw Failure("conversation margin outside scroll view: \(point)") }
+        try require(ctrl.followsLatest && jump.isHidden && ctrl.collection.panGestureRecognizer.allowedScrollTypesMask == .all, "jump-to-latest or scroll mask failed")
+        if let w = ctrl.view.window {
+            for x in [CGFloat(24), ctrl.collection.bounds.midX, ctrl.collection.bounds.maxX - 24] {
+                for y in stride(from: CGFloat(40), to: ctrl.collection.bounds.height - 80, by: 40) {
+                    let pt = CGPoint(x: x, y: ctrl.collection.bounds.minY + y)
+                    try require(w.hitTest(ctrl.collection.convert(pt, to: w), with: nil)?.isDescendant(of: ctrl.collection) == true, "conversation margin outside scroll view: \(pt)")
                 }
             }
         }
-        measured["jump_control_and_scroll_hit_region"] = "passed; hit testing and native masks, not physical trackpad acceptance"
-        await withCheckedContinuation { continuation in
-            controller.sampleScroll(name: "workspace_history") { continuation.resume() }
-        }
-        guard controller.store.parseCount == parses, controller.store.measureCount == measurements else {
-            throw Failure("unchanged history processed during scrolling")
-        }
-        measured["scroll_new_parses"] = controller.store.parseCount - parses
-        measured["scroll_new_measurements"] = controller.store.measureCount - measurements
-        measured["scroll_messages"] = controller.messages.count
-        let long = AgentMessage(role: .assistant, text: LabFixture.longAnswer, source: nil)
-        let beforeLongPreparation = controller.store.preparationMS
-        let longStarted = CACurrentMediaTime()
+        await withCheckedContinuation { c in ctrl.sampleScroll(name: "workspace_history") { c.resume() } }
+        try require(ctrl.store.parseCount == parses && ctrl.store.measureCount == measurements, "unchanged history processed during scrolling")
+        let long = AgentMessage(role: .assistant, text: LabFixture.longAnswer, source: nil), longStarted = CACurrentMediaTime()
         store.messages = [long]
         try await until("original long answer complete", seconds: 60) {
-            guard let value = conversation()?.messages.last else { return false }
-            return value.id == long.id.uuidString && value.displayedRevision == value.revision
-                && value.markdown.contains("【长回答结束：全部 140 节】") && value.blocks.count > 140
+            guard let v = conversation()?.messages.last else { return false }
+            return v.id == long.id.uuidString && v.displayedRevision == v.revision && v.markdown.contains("【长回答结束：全部 140 节】") && v.blocks.count > 140
         }
-        measured["first_long_answer_ms"] = (CACurrentMediaTime() - longStarted) * 1000
-        measured["long_answer_preparation_ms"] = controller.store.preparationMS.reduce(into: [String: Double]()) {
-            $0[$1.key] = $1.value - (beforeLongPreparation[$1.key] ?? 0)
-        }
-        measured["long_answer_utf16_count"] = long.text.utf16.count
-        measured["long_answer_blocks"] = controller.messages.last!.blocks.count
-        measured["resident_memory_bytes"] = LabMetrics.residentMemory()
-        _ = store.activateStudySession(originalSession, expectedCourseID: nil, expectedScopeNeedsReview: false)
-        store.paneState.setDocumentPanes(reader: originalPanes.reader, agent: originalPanes.agent, notes: originalPanes.notes)
+        (measured["first_long_answer_ms"], measured["long_answer_blocks"]) = ((CACurrentMediaTime() - longStarted) * 1000, ctrl.messages.last!.blocks.count)
+        _ = store.activateStudySession(origSession, expectedCourseID: nil, expectedScopeNeedsReview: false)
+        store.paneState.setDocumentPanes(reader: origPanes.0, agent: origPanes.1, notes: origPanes.2)
         return measured
     }
 
-    /// Drive the mounted production controls through the Xcode UI test runner
-    /// and the real document-picker delegate. The only fixtures are the selected
-    /// folder and HTTP service; this does not claim physical mouse or live OAuth acceptance.
     private static func verifyLibraryOnboarding(_ store: WorkspaceStore) async throws {
-        guard let window = WorkspaceFileDialog.presenter?.view.window else { throw Failure("onboarding window missing") }
-        let originalOverride = ProcessInfo.processInfo.environment["WEIBEI_WORKSPACE_DIR"]
+        let window = try unwrap(WorkspaceFileDialog.presenter?.view.window, "onboarding window missing")
+        let origOverride = ProcessInfo.processInfo.environment["WEIBEI_WORKSPACE_DIR"]
         let fixture = store.workspaceDirectory.deletingLastPathComponent().appendingPathComponent("Onboarding", isDirectory: true)
-        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        try mkdir(fixture)
         setenv("WEIBEI_WORKSPACE_DIR", fixture.appendingPathComponent("State").path, 1)
-        defer {
-            if let originalOverride { setenv("WEIBEI_WORKSPACE_DIR", originalOverride, 1) }
-            else { unsetenv("WEIBEI_WORKSPACE_DIR") }
-        }
-        let blocked = CourseLibraryLayout.defaultRootURL()
-        let original = Data("Existing file must survive failed library creation.".utf8)
+        defer { if let origOverride { setenv("WEIBEI_WORKSPACE_DIR", origOverride, 1) } else { unsetenv("WEIBEI_WORKSPACE_DIR") } }
+        let blocked = CourseLibraryLayout.defaultRootURL(), original = Data("Existing file must survive failed library creation.".utf8)
         try original.write(to: blocked)
-        // The acceptance App owns an empty, isolated library. Reproduce a fresh
-        // install whose default folder is occupied, without deleting that library.
-        store.courseLibraryRootURL = nil
-        store.courseLibraryRootPath = nil
-        store.courseLibraryRootIdentity = nil
-        store.courseLibraryRootBookmarkData = nil
+        (store.courseLibraryRootURL, store.courseLibraryRootPath, store.courseLibraryRootIdentity, store.courseLibraryRootBookmarkData) = (nil, nil, nil, nil)
         UserDefaults.standard.set(false, forKey: "weibei.libraryPlacementConfirmed")
         store.bootstrapDefaultLibraryIfNeeded()
+        func needsRecovery() -> Bool { store.needsInitialLibrarySetup && store.importantOperationNotice == .defaultLibraryBootstrapFailed }
         try await until("failed library creation shown on the launch screen") {
-            let retry = try await accessibilityElement("library-placement-retry")
-            let choose = try await accessibilityElement("library-placement-choose")
-            return retry != nil && choose != nil
+            let r = try await el("library-placement-retry"), c = try await el("library-placement-choose")
+            return r != nil && c != nil
         }
-        guard store.needsInitialLibrarySetup, store.importantOperationNotice == .defaultLibraryBootstrapFailed,
-              try await accessibilityElement("library-placement-confirm") == nil else {
-            throw Failure("failed library was presented as ready")
+        let confirmMissing = try await el("library-placement-confirm") == nil
+        try require(needsRecovery() && confirmMissing, "failed library was presented as ready")
+        try await run([.snap("onboarding-library-failure"), .press("library-placement-retry")], in: window)
+        try require(needsRecovery() && (try Data(contentsOf: blocked) == original), "failed retry discarded the library error or file")
+        func openPicker(_ label: String) async throws -> WorkspaceFileDialog.Picker {
+            try await run([.press("library-placement-choose")])
+            try await until(label) { (WorkspaceFileDialog.presenter as? WorkspaceFileDialog.Picker).map { $0.view.window != nil && !$0.isBeingPresented } == true }
+            return try unwrap(WorkspaceFileDialog.presenter as? WorkspaceFileDialog.Picker, "picker disappeared")
         }
-        try onboardingSnapshot("onboarding-library-failure", window: window)
-        try await activate("library-placement-retry")
-        guard store.needsInitialLibrarySetup, store.importantOperationNotice == .defaultLibraryBootstrapFailed,
-              try Data(contentsOf: blocked) == original else { throw Failure("failed retry discarded the library error or file") }
-        try await activate("library-placement-choose")
-        try await until("library location picker") { (WorkspaceFileDialog.presenter as? WorkspaceFileDialog.Picker).map { $0.view.window != nil && !$0.isBeingPresented } == true }
-        guard let cancelled = WorkspaceFileDialog.presenter as? WorkspaceFileDialog.Picker else { throw Failure("picker disappeared") }
+        let cancelled = try await openPicker("library location picker")
         cancelled.documentPickerWasCancelled(cancelled)
         try await until("cancelled library picker releases busy state") { !store.libraryLocationBusy }
-        guard store.needsInitialLibrarySetup, store.importantOperationNotice == .defaultLibraryBootstrapFailed else {
-            throw Failure("cancelling the library picker lost recovery state")
-        }
-        let selected = fixture.appendingPathComponent("Selected", isDirectory: true)
-        try FileManager.default.createDirectory(at: selected, withIntermediateDirectories: true)
-        let retained = selected.appendingPathComponent("keep.txt")
+        try require(needsRecovery(), "cancelling the library picker lost recovery state")
+        let selected = fixture.appendingPathComponent("Selected", isDirectory: true), retained = selected.appendingPathComponent("keep.txt")
+        try mkdir(selected)
         try original.write(to: retained)
-        try await activate("library-placement-choose")
-        try await until("library location picker reopens") { (WorkspaceFileDialog.presenter as? WorkspaceFileDialog.Picker).map { $0.view.window != nil && !$0.isBeingPresented } == true }
-        guard let picker = WorkspaceFileDialog.presenter as? WorkspaceFileDialog.Picker else { throw Failure("picker disappeared") }
+        let picker = try await openPicker("library location picker reopens")
         picker.documentPicker(picker, didPickDocumentsAt: [selected])
         let expected = selected.appendingPathComponent(CourseLibraryLayout.defaultFolderName, isDirectory: true)
         try await until("chosen library saved and recovery notice dismissed") {
-            let notice = try await accessibilityElement("library-placement-notice")
+            let notice = try await el("library-placement-notice")
             return store.courseLibraryRootURL.map { CourseProjectPathPolicy.isSame($0, expected) } == true
-                && !store.libraryLocationBusy
-                && store.importantOperationNotice == nil && store.importantOperationError == nil
-                && notice == nil
+                && !store.libraryLocationBusy && store.importantOperationNotice == nil && store.importantOperationError == nil && notice == nil
         }
-        guard try Data(contentsOf: blocked) == original, try Data(contentsOf: retained) == original,
-              FileManager.default.fileExists(atPath: expected.appendingPathComponent(CourseLibraryLayout.commonNotesDirectoryName).path),
-              !store.settingsPresented else { throw Failure("library recovery changed existing files or opened settings") }
-        try onboardingSnapshot("onboarding-library-recovered", window: window)
+        try require((try Data(contentsOf: blocked) == original) && (try Data(contentsOf: retained) == original)
+            && FileManager.default.fileExists(atPath: expected.appendingPathComponent(CourseLibraryLayout.commonNotesDirectoryName).path)
+            && !store.settingsPresented, "library recovery changed existing files or opened settings")
+        try await run([.snap("onboarding-library-recovered")], in: window)
     }
 
     private static func verifyConnectionOnboarding(_ store: WorkspaceStore, endpoint: String) async throws {
-        guard let window = conversation()?.view.window else { throw Failure("chat onboarding window missing") }
+        let window = try unwrap(conversation()?.view.window, "chat onboarding window missing")
         store.setAgentProviderID(.custom)
         store.updateAgentBaseURL(endpoint)
         store.updateModelName("")
-        let profileID = store.activeAgentProfileID
-        let profileCount = store.agentCredentialProfiles.count
+        let profileID = store.activeAgentProfileID, profileCount = store.agentCredentialProfiles.count
         let credentialID = try AgentProviderEndpoint(provider: .custom, baseURL: endpoint).credentialProviderID
         let credentials = try NativeAgentCredentialStore.defaultStore()
-        guard try credentials.load()[credentialID] == nil else { throw Failure("first-chat fixture already has credentials") }
-        try await until("unconnected chat and original composer") {
-            try await accessibilityElement("agent-connect-inline") != nil
-                && descendants(window).contains { $0 is AgentComposerTextEditor.ComposerTextView }
+        func noCredsCommitted() throws -> Bool { try credentials.load()[credentialID] == nil && store.agentCredentialProfiles.count == profileCount }
+        func submitCreds(_ key: String, await id: String, _ desc: String, open: Bool = true) async throws {
+            let prefix: [Step] = open ? [.press("agent-connect-inline"), .awaitEl("connection-setup-key", "credentials form opens")] : []
+            try await run(prefix + [.fill("connection-setup-key", key), .press("connection-setup-connect"), .awaitEl(id, desc)], in: window)
         }
-        let composer = descendants(window).compactMap { $0 as? AgentComposerTextEditor.ComposerTextView }.first!
-        let draft = "连接完成后继续回答这个问题：中文 café。"
-        composer.text = draft
-        composer.delegate?.textViewDidChange?(composer)
+        try require(try credentials.load()[credentialID] == nil, "first-chat fixture already has credentials")
+        try await until("unconnected chat and original composer") { try await el("agent-connect-inline") != nil && first(Composer.self, in: window) != nil }
+        let composer = first(Composer.self, in: window)!, draft = "连接完成后继续回答这个问题：中文 café。"
+        setComposer(composer, text: draft)
         try await until("onboarding question draft published") { store.pendingComposerDraft == draft }
-        try onboardingSnapshot("onboarding-chat-entry", window: window)
-        try await activate("agent-connect-inline")
-        try await until("inline credentials form opens") { try await accessibilityElement("connection-setup-connect") != nil }
-        guard !store.settingsPresented else { throw Failure("first chat redirected to settings") }
-        try onboardingSnapshot("onboarding-chat-credentials", window: window)
-        try await activate("connection-setup-close")
-        try await until("inline connection closes") { try await accessibilityElement("agent-connect-inline") != nil }
-        guard descendants(window).compactMap({ $0 as? AgentComposerTextEditor.ComposerTextView }).first?.text == draft,
-              store.pendingComposerDraft == draft,
-              try credentials.load()[credentialID] == nil, store.activeAgentProfileID == profileID else {
-            throw Failure("closing setup changed the question or connection")
+        try await run([.snap("onboarding-chat-entry"), .press("agent-connect-inline"), .awaitEl("connection-setup-connect", "inline credentials form opens")], in: window)
+        try require(!store.settingsPresented, "first chat redirected to settings")
+        try await run([.snap("onboarding-chat-credentials"), .press("connection-setup-close"), .awaitEl("agent-connect-inline", "inline connection closes")], in: window)
+        try require(first(Composer.self, in: window)?.text == draft && store.pendingComposerDraft == draft && (try noCredsCommitted()) && store.activeAgentProfileID == profileID,
+                    "closing setup changed the question or connection")
+        try await submitCreds("rejected-test-key", await: "connection-setup-model-message", "authentication failure remains in chat")
+        try require(try await el("connection-setup-model-message")?["label"]?.contains(store.ui("未接受这组凭据", "did not accept these credentials")) == true
+            && (try noCredsCommitted()), "rejected credentials were committed")
+        try await run([.snap("onboarding-chat-rejected"), .press("connection-setup-change"), .awaitEl("connection-setup-key", "failed credentials remain editable")], in: window)
+        let fields = descendants(UITextField.self, in: window)
+        try require(fields.contains { $0.isSecureTextEntry && $0.text == "rejected-test-key" }
+            && fields.contains { !$0.isSecureTextEntry && $0.text == endpoint }, "retry discarded entered credentials or endpoint")
+        try await submitCreds("catalyst-test-only", await: "connection-setup-model", "authenticated model list appears inline", open: false)
+        try await run([.snap("onboarding-chat-models"), .press("connection-setup-close"), .awaitEl("agent-connect-inline", "cancelling model selection closes setup")], in: window)
+        try require(try noCredsCommitted(), "cancelling model choice saved a partial connection")
+        try await submitCreds("catalyst-test-only", await: "connection-setup-model", "model list reloads")
+        try await run([.press("connection-setup-enter-model"), .awaitEl("connection-setup-manual-model", "manual model field"),
+                       .fill("connection-setup-manual-model", "catalyst-local-check")], in: window)
+        try require(descendants(UITextField.self, in: window).contains { $0.text == "catalyst-local-check" }, "model ID input changed spelling")
+        var (committedProvider, committedType): (String?, String?) = (nil, nil)
+        let changes = NotificationCenter.default.publisher(for: .weiBeiAgentCredentialsDidChange).sink {
+            (committedProvider, committedType) = ($0.userInfo?["provider"] as? String, $0.userInfo?["type"] as? String)
         }
-        try await activate("agent-connect-inline")
-        try await until("credentials form reopens") { try await accessibilityElement("connection-setup-key") != nil }
-        try await enter("rejected-test-key", in: "connection-setup-key")
-        try await activate("connection-setup-connect")
-        try await until("authentication failure remains in chat") { try await accessibilityElement("connection-setup-model-message") != nil }
-        // This is the error contract: a 401 must tell the user to correct the
-        // credentials, rather than reporting an empty catalog or network failure.
-        guard try await accessibilityElement("connection-setup-model-message")?["label"]?
-                .contains(store.ui("未接受这组凭据", "did not accept these credentials")) == true,
-              try credentials.load()[credentialID] == nil,
-              store.agentCredentialProfiles.count == profileCount else { throw Failure("rejected credentials were committed") }
-        try onboardingSnapshot("onboarding-chat-rejected", window: window)
-        try await activate("connection-setup-change")
-        try await until("failed credentials remain editable") { try await accessibilityElement("connection-setup-key") != nil }
-        guard descendants(window).compactMap({ $0 as? UITextField }).contains(where: { $0.isSecureTextEntry && $0.text == "rejected-test-key" }),
-              descendants(window).compactMap({ $0 as? UITextField }).contains(where: { !$0.isSecureTextEntry && $0.text == endpoint }) else {
-            throw Failure("retry discarded entered credentials or endpoint")
-        }
-        try await enter("catalyst-test-only", in: "connection-setup-key")
-        try await activate("connection-setup-connect")
-        try await until("authenticated model list appears inline") { try await accessibilityElement("connection-setup-model") != nil }
-        try onboardingSnapshot("onboarding-chat-models", window: window)
-        try await activate("connection-setup-close")
-        try await until("cancelling model selection closes setup") { try await accessibilityElement("agent-connect-inline") != nil }
-        guard try credentials.load()[credentialID] == nil, store.agentCredentialProfiles.count == profileCount else {
-            throw Failure("cancelling model choice saved a partial connection")
-        }
-        try await activate("agent-connect-inline")
-        try await until("credentials form opens again") { try await accessibilityElement("connection-setup-key") != nil }
-        try await enter("catalyst-test-only", in: "connection-setup-key")
-        try await activate("connection-setup-connect")
-        try await until("model list reloads") { try await accessibilityElement("connection-setup-model") != nil }
-        try await activate("connection-setup-enter-model")
-        try await until("manual model field") { try await accessibilityElement("connection-setup-manual-model") != nil }
-        try await enter("catalyst-local-check", in: "connection-setup-manual-model")
-        guard descendants(window).compactMap({ $0 as? UITextField }).contains(where: { $0.text == "catalyst-local-check" }) else {
-            throw Failure("model ID input changed capitalization or spelling")
-        }
-        var committedProvider: String?
-        var committedType: String?
-        let credentialChanges = NotificationCenter.default.publisher(for: .weiBeiAgentCredentialsDidChange).sink { notice in
-            committedProvider = notice.userInfo?["provider"] as? String
-            committedType = notice.userInfo?["type"] as? String
-        }
-        defer { credentialChanges.cancel() }
-        try await activate("connection-setup-use-model")
+        defer { changes.cancel() }
+        try await run([.press("connection-setup-use-model")])
         try await until("connection commits and returns to the question") {
-            let closeButton = try await accessibilityElement("connection-setup-close")
-            return AgentProviderReadiness.isReadyToChat(for: store) && closeButton == nil
+            let close = try await el("connection-setup-close")
+            return AgentProviderReadiness.isReadyToChat(for: store) && close == nil
         }
-        guard committedProvider == credentialID, committedType == AgentCredentialType.apiKey.rawValue else {
-            throw Failure("committed connection did not identify its credential change")
-        }
-        guard store.modelName == "catalyst-local-check", store.activeAgentProfileID == profileID,
-              store.agentCredentialProfiles.count == profileCount,
-              try credentials.load()[credentialID]?.apiKey == "catalyst-test-only",
-              descendants(window).compactMap({ $0 as? AgentComposerTextEditor.ComposerTextView }).first?.text == draft,
-              store.pendingComposerDraft == draft, !store.settingsPresented else {
-            throw Failure("inline connection did not preserve the question or active connection")
-        }
-        try onboardingSnapshot("onboarding-chat-ready", window: window)
+        try require(committedProvider == credentialID && committedType == AgentCredentialType.apiKey.rawValue
+            && store.modelName == "catalyst-local-check" && store.activeAgentProfileID == profileID && store.agentCredentialProfiles.count == profileCount
+            && (try credentials.load()[credentialID]?.apiKey == "catalyst-test-only")
+            && first(Composer.self, in: window)?.text == draft && store.pendingComposerDraft == draft && !store.settingsPresented,
+            "inline connection did not preserve the question or active connection")
+        try await run([.snap("onboarding-chat-ready")], in: window)
     }
 
-    private static func accessibilityElement(_ id: String, forInteraction: Bool = false) async throws -> [String: String]? {
-        let response = try await onboardingUICommand(forInteraction ? "ready" : "query", id: id)
-        let element = response["element"] as? [String: String]
-        lastOnboardingUIElement = element ?? ["id": id, "exists": "false",
-                                              "visible_controls": response["visible_controls"] as? String ?? ""]
+    // MARK: - UI Driver & View Tree Helpers
+
+    private static func el(_ id: String, ready: Bool = false) async throws -> [String: String]? {
+        let response = try await ui(ready ? "ready" : "query", id), element = response["element"] as? [String: String]
+        lastOnboardingUIElement = element ?? ["id": id, "exists": "false", "visible_controls": response["visible_controls"] as? String ?? ""]
         return element
     }
-
-    private static func activate(_ id: String) async throws {
-        try await waitForOnboardingControl(id)
-        _ = try await onboardingUICommand("press", id: id)
+    private static func waitForControl(_ id: String) async throws {
+        try await until("enabled and hittable control: " + id) { isReady(try await el(id, ready: true)) }
     }
-
-    private static func enter(_ value: String, in id: String) async throws {
-        try await waitForOnboardingControl(id)
-        _ = try await onboardingUICommand("fill", id: id, value: value)
-    }
-
-    private static func waitForOnboardingControl(_ id: String) async throws {
-        try await until("enabled and hittable control: " + id) {
-            let element = try await accessibilityElement(id, forInteraction: true)
-            return element?["enabled"] == "true" && element?["hittable"] == "true"
-        }
-    }
-
-    private static func onboardingUICommand(_ action: String, id: String, value: String? = nil) async throws -> [String: Any] {
+    private static func ui(_ action: String, _ id: String, value: String? = nil) async throws -> [String: Any] {
         let token = UUID().uuidString
         var request = ["token": token, "action": action, "id": id]
         request["value"] = value
-        guard let path = ProcessInfo.processInfo.environment["WEIBEI_ONBOARDING_UI_DIRECTORY"], !path.isEmpty else {
-            throw Failure("Xcode UI driver directory missing")
-        }
-        let channel = URL(fileURLWithPath: path, isDirectory: true)
-        let responseURL = channel.appendingPathComponent("onboarding-ui-response.json")
-        try JSONSerialization.data(withJSONObject: request).write(
-            to: channel.appendingPathComponent("onboarding-ui-request.json"), options: .atomic)
+        let path = try unwrap(ProcessInfo.processInfo.environment["WEIBEI_ONBOARDING_UI_DIRECTORY"].flatMap { $0.isEmpty ? nil : $0 }, "Xcode UI driver directory missing")
+        let channel = URL(fileURLWithPath: path, isDirectory: true), responseURL = channel.appendingPathComponent("onboarding-ui-response.json")
+        try JSONSerialization.data(withJSONObject: request).write(to: channel.appendingPathComponent("onboarding-ui-request.json"), options: .atomic)
         var response: [String: Any]?
-        // A single Xcode interaction can include several accessibility snapshots and
-        // system interruption handling. Match the UI runner’s inactivity limit.
-        try await until("Xcode UI driver response: " + action + " " + id, seconds: 360) {
+        try await until("Xcode UI driver response: \(action) \(id)", seconds: 360) {
             guard let data = try? Data(contentsOf: responseURL),
-                  let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  result["token"] as? String == token else { return false }
-            response = result
+                  let res = try? JSONSerialization.jsonObject(with: data) as? [String: Any], res["token"] as? String == token else { return false }
+            response = res
             return true
         }
         return response ?? [:]
     }
-
-    private static func onboardingSnapshot(_ name: String, window: UIWindow) throws {
-        window.layoutIfNeeded()
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        guard let data = image.pngData() else { throw Failure("onboarding screenshot unavailable") }
-        try data.write(to: LabMetrics.directory.appendingPathComponent(name + ".png"))
-    }
-
-    private static func until(_ description: String, seconds: Double = 20, _ ready: () async throws -> Bool) async throws {
+    static func until(_ description: String, seconds: Double = 20, pollMs: Int = 40, _ ready: () async throws -> Bool) async throws {
         let deadline = ContinuousClock.now + .milliseconds(Int64(seconds * 1000))
         while !(try await ready()) {
             if ContinuousClock.now >= deadline { throw Failure("timeout: " + description) }
-            try await Task.sleep(for: .milliseconds(40))
+            try await sleep(pollMs)
         }
     }
     private static func conversationReachesToolbar(_ controller: ConversationController) -> Bool {
         guard let window = controller.collection.window else { return false }
-        var ancestor: UIView? = controller.collection
-        while let view = ancestor {
-            // A viewport at y=0 is insufficient if an intermediate SwiftUI clip
-            // still starts below the toolbar. Inspect the complete drawing path.
-            if view.clipsToBounds && view.convert(view.bounds, to: window).minY > 1 { return false }
+        for view in sequence(first: controller.collection as UIView, next: \.superview) {
+            if view.clipsToBounds && rect(view, in: window).minY > 1 { return false }
             if view is PersistentPaneHost.Container { return true }
-            ancestor = view.superview
         }
         return false
     }
-    private static func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
-    private static func workspaceFileDropReceiver() -> WorkspaceFileDropBridge.Probe? {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-            .filter { !$0.isHidden }.flatMap(descendants).compactMap { $0 as? WorkspaceFileDropBridge.Probe }
-            .first { $0.window != nil }
-    }
     private static func editor(documentID: String) async -> MarkdownWebView? {
-        let views = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-            .flatMap(descendants).compactMap { $0 as? MarkdownWebView }.filter { !$0.isHidden && $0.bounds.width > 100 }
-        for view in views {
-            guard (try? await view.evaluateJavaScript("window.weiBeiMarkdownEditable") as? Bool) == true,
-                  (try? await view.evaluateJavaScript("window.weiBeiDocumentID") as? String) == documentID else { continue }
-            return view
+        for view in allWindows().flatMap({ descendants(MarkdownWebView.self, in: $0) }).filter({ !$0.isHidden && $0.bounds.width > 100 }) {
+            if (try? await view.evaluateJavaScript("window.weiBeiMarkdownEditable") as? Bool) == true,
+               (try? await view.evaluateJavaScript("window.weiBeiDocumentID") as? String) == documentID { return view }
         }
         return nil
     }
     private static func conversation(containing messageID: UUID? = nil) -> ConversationController? {
-        func children(_ controller: UIViewController) -> [UIViewController] { [controller] + controller.children.flatMap(children) }
-        return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-            .compactMap(\.rootViewController).flatMap(children).compactMap { $0 as? ConversationController }
-            .first { controller in messageID.map { id in controller.messages.contains { $0.id == id.uuidString } } ?? true }
+        func children(_ c: UIViewController) -> [UIViewController] { [c] + c.children.flatMap(children) }
+        return allWindows().compactMap(\.rootViewController).flatMap(children).compactMap { $0 as? ConversationController }
+            .first { ctrl in messageID.map { id in ctrl.messages.contains { $0.id == id.uuidString } } ?? true }
     }
     private static func floatingMessage(_ id: UUID, in window: UIWindow) -> UIView? {
-        guard let controller = conversation(containing: id), controller.isFloatingConversation,
-              controller.view.window === window else { return nil }
-        return controller.collection
+        conversation(containing: id).flatMap { $0.isFloatingConversation && $0.view.window === window ? $0.collection : nil }
     }
     private static func isVisible(_ view: UIView, in window: UIWindow) -> Bool {
         guard view.window === window, view.bounds.width > 1, view.bounds.height > 1 else { return false }
-        var visible = view.convert(view.bounds, to: window).intersection(window.bounds)
-        var ancestor: UIView? = view
-        while let current = ancestor {
+        var visible = rect(view, in: window).intersection(window.bounds)
+        for current in sequence(first: view, next: \.superview) {
             guard !current.isHidden, current.alpha > 0.01 else { return false }
-            if current.clipsToBounds {
-                visible = visible.intersection(current.convert(current.bounds, to: window))
-            }
-            ancestor = current.superview
+            if current.clipsToBounds { visible = visible.intersection(rect(current, in: window)) }
         }
         return !visible.isNull && visible.width > 1 && visible.height > 1
     }
     private static func waitingStatus(in view: UIView) -> UIView? {
-        descendants(view).first {
-            $0.accessibilityIdentifier == "agent-thinking-status-layout" && $0.window != nil && !$0.isHidden
-        }
+        byID("agent-thinking-status-layout", in: view).flatMap { $0.window != nil && !$0.isHidden ? $0 : nil }
     }
 }
 
-/// Synthetic external session for the production native drop delegate; no
-/// replacement receiver or direct store import is used for the workspace check.
 @MainActor private final class FileDropCheckSession: NSObject, UIDropSession {
-    let items: [UIDragItem]
-    let target: UIView
-    let localDragSession: UIDragSession? = nil
-    let allowsMoveOperation = false
-    let isRestrictedToDraggingApplication = false
-    let progress = Progress(totalUnitCount: 1)
+    let items: [UIDragItem], target: UIView, localDragSession: UIDragSession? = nil
+    let allowsMoveOperation = false, isRestrictedToDraggingApplication = false, progress = Progress(totalUnitCount: 1)
     var progressIndicatorStyle: UIDropSessionProgressIndicatorStyle = .none
-
     init(provider: NSItemProvider, target: UIView) {
-        items = [UIDragItem(itemProvider: provider)]
-        self.target = target
+        (items, self.target) = ([UIDragItem(itemProvider: provider)], target)
         super.init()
     }
-
-    func location(in view: UIView) -> CGPoint {
-        target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: view)
-    }
-
+    func location(in view: UIView) -> CGPoint { target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: view) }
     func hasItemsConforming(toTypeIdentifiers identifiers: [String]) -> Bool {
         items.contains { item in identifiers.contains { item.itemProvider.hasItemConformingToTypeIdentifier($0) } }
     }
-
-    func canLoadObjects(ofClass aClass: NSItemProviderReading.Type) -> Bool {
-        items.contains { $0.itemProvider.canLoadObject(ofClass: aClass) }
-    }
-
-    func loadObjects(ofClass aClass: NSItemProviderReading.Type,
-        completion: @escaping ([NSItemProviderReading]) -> Void) -> Progress {
-        // File addresses come from the native drag board. The provider
-        // must not be asked to decode content as a file URL.
+    func canLoadObjects(ofClass aClass: NSItemProviderReading.Type) -> Bool { items.contains { $0.itemProvider.canLoadObject(ofClass: aClass) } }
+    func loadObjects(ofClass aClass: NSItemProviderReading.Type, completion: @escaping ([NSItemProviderReading]) -> Void) -> Progress {
         preconditionFailure("Unexpected object loading in the file-drop receiver check")
     }
 }
-
 #endif

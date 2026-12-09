@@ -5,74 +5,67 @@ import WeiBeiCore
 
 extension PDFView { var isFlipped: Bool { true } }
 
+extension UIView {
+    func walk(_ body: (UIView) -> Void) {
+        body(self)
+        subviews.forEach { $0.walk(body) }
+    }
+}
+
+private extension UITextView {
+    var selectedContent: (text: String, rect: CGRect)? {
+        guard let r = selectedTextRange, !r.isEmpty, let txt = text(in: r) else { return nil }
+        return (txt, selectionRects(for: r).map(\.rect).reduce(.null) { $0.union($1) })
+    }
+}
+
 final class ReaderPDFView: PDFView {
     var ocrTextHit: ((CGPoint) -> UIView?)?
-    var reportCurrentSelection: (() -> Void)?
-    var onUserScroll: (() -> Void)?
-    var handleAskUnderlineHover: ((CGPoint) -> Void)?
-    var handleAskUnderlineClick: ((CGPoint) -> Bool)?
-    /// X8: plain tap inside the document (not on an ask-underline) — clears the
-    /// source-reference jump highlight, mirroring the AppKit mouseDown path.
-    var handleTapInDocument: (() -> Void)?
-    var onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
-    private var adaptsDocumentColors = true
-    private var documentAppearanceMode: WeiBeiAppearanceMode = .paper
+    var reportCurrentSelection: (() -> Void)?, onUserScroll: (() -> Void)?, handleTapInDocument: (() -> Void)?
+    var handleAskUnderlineHover: ((CGPoint) -> Void)?, handleAskUnderlineClick: ((CGPoint) -> Bool)?, onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
+    private var adaptsDocumentColors = true, documentAppearanceMode: WeiBeiAppearanceMode = .paper
     private lazy var pointerPan = UIPanGestureRecognizer(target: self, action: #selector(pointer(_:)))
     private lazy var documentTap = UITapGestureRecognizer(target: self, action: #selector(tap(_:)))
+
     override init(frame: CGRect) {
         super.init(frame: frame)
-        for observer in [pointerPan, documentTap] as [UIGestureRecognizer] {
-            observer.cancelsTouchesInView = false
-            observer.delegate = self
-            addGestureRecognizer(observer)
+        for g in [pointerPan, documentTap] as [UIGestureRecognizer] {
+            (g.cancelsTouchesInView, g.delegate) = (false, self)
+            addGestureRecognizer(g)
         }
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override var canBecomeFirstResponder: Bool { true }
-
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if !isHidden, isUserInteractionEnabled, bounds.contains(point), let hit = ocrTextHit?(point) {
-            return hit
-        }
+        if !isHidden, isUserInteractionEnabled, bounds.contains(point), let hit = ocrTextHit?(point) { return hit }
         return super.hitTest(point, with: event)
     }
-
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if (gestureRecognizer === pointerPan || gestureRecognizer === documentTap),
            ocrTextHit?(gestureRecognizer.location(in: self)) != nil { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         configurePaneTopScrollEdges(in: self)
     }
-    override func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
-    @objc private func pointer(_ gesture: UIGestureRecognizer) {
-        if gesture.state == .ended, currentSelection?.string?.isEmpty == false {
-            // PDFKit can create a selection while the previous OCR text field still owns Copy.
-            becomeFirstResponder()
-        }
-        if (gesture.state == .began || gesture.state == .changed),
-           let pan = gesture as? UIPanGestureRecognizer {
-            let translation = pan.translation(in: self)
-            if translation.x != 0 || translation.y != 0 {
-                onUserScroll?()
-            }
-        }
-        onPointerEvent?(gesture.location(in: self), gesture.state)
+    override func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    @objc private func pointer(_ g: UIGestureRecognizer) {
+        if g.state == .ended, currentSelection?.string?.isEmpty == false { becomeFirstResponder() }
+        if (g.state == .began || g.state == .changed), let pan = g as? UIPanGestureRecognizer, pan.translation(in: self) != .zero { onUserScroll?() }
+        onPointerEvent?(g.location(in: self), g.state)
         reportCurrentSelection?()
     }
-    @objc private func tap(_ gesture: UITapGestureRecognizer) {
-        let point = gesture.location(in: self)
-        if handleAskUnderlineClick?(point) == true { return }
+    @objc private func tap(_ g: UITapGestureRecognizer) {
+        let pt = g.location(in: self)
+        if handleAskUnderlineClick?(pt) == true { return }
         handleTapInDocument?()
-        onPointerEvent?(point, .began)
+        onPointerEvent?(pt, .began)
         clearSelection()
-        onPointerEvent?(point, .ended)
+        onPointerEvent?(pt, .ended)
     }
-    @objc private func hover(_ gesture: UIHoverGestureRecognizer) { handleAskUnderlineHover?(gesture.location(in: self)) }
+    @objc private func hover(_ g: UIHoverGestureRecognizer) { handleAskUnderlineHover?(g.location(in: self)) }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         onPointerEvent?(nil, .began)
         super.pressesBegan(presses, with: event)
@@ -83,13 +76,12 @@ final class ReaderPDFView: PDFView {
     }
     func configureDocumentColorAdaptation(enabled: Bool, appearanceMode: WeiBeiAppearanceMode) {
         guard adaptsDocumentColors != enabled || documentAppearanceMode != appearanceMode else { return }
-        adaptsDocumentColors = enabled; documentAppearanceMode = appearanceMode
+        (adaptsDocumentColors, documentAppearanceMode) = (enabled, appearanceMode)
         layoutDocumentView()
-        func redraw(_ view: UIView) { view.setNeedsDisplay(); view.subviews.forEach(redraw) }
-        redraw(self)
+        walk { $0.setNeedsDisplay() }
     }
     override func draw(_ page: PDFPage, to context: CGContext) {
-        guard adaptsDocumentColors else { super.draw(page, to: context); return }
+        guard adaptsDocumentColors else { return super.draw(page, to: context) }
         context.saveGState()
         context.setFillColor(WeiBeiNativePalette.documentMaskFill(for: documentAppearanceMode).cgColor)
         context.fill(page.bounds(for: displayBox))
@@ -102,242 +94,231 @@ final class ReaderPDFView: PDFView {
 final class PDFOCRPageOverlayView: UIView {
     private var lines: [OCRLine] = []
     private var highlightedLineIndexes: Set<Int>
+    var onInteraction: (() -> Void)?
+
     init(page: PDFOCRPage, highlightedLineIndexes: Set<Int>, appearanceMode: WeiBeiAppearanceMode,
+         onInteraction: (() -> Void)? = nil,
          onSelectionChange: @escaping (String, SelectionPopoverAnchor?, CGRect?) -> Void) {
-        self.highlightedLineIndexes = highlightedLineIndexes
+        (self.highlightedLineIndexes, self.onInteraction) = (highlightedLineIndexes, onInteraction)
         super.init(frame: .zero)
         backgroundColor = .clear
         lines = page.lines.map { line in
-            let view = OCRLine(text: line.text, box: line.boundingBox, onSelection: onSelectionChange)
-            addSubview(view)
-            return view
+            let v = OCRLine(text: line.text, box: line.boundingBox, onInteraction: { [weak self] in self?.onInteraction?() },
+                            onSelect: { [weak self] active in self?.clearSelection(except: active) }, onSelection: onSelectionChange)
+            addSubview(v)
+            return v
         }
         applySelectionTint(WeiBeiNativePalette.selectionFill(for: appearanceMode))
     }
-
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     func applySelectionTint(_ tint: UIColor) {
-        for (index, line) in lines.enumerated() {
-            line.backgroundColor = highlightedLineIndexes.contains(index) ? tint.withAlphaComponent(0.28) : .clear
-            line.tintColor = tint
-        }
+        for (i, line) in lines.enumerated() { (line.backgroundColor, line.tintColor) = (highlightedLineIndexes.contains(i) ? tint.withAlphaComponent(0.28) : .clear, tint) }
     }
-
     func setHighlights(_ indexes: Set<Int>, tint: UIColor) {
         highlightedLineIndexes = indexes
         applySelectionTint(tint)
     }
-
-    func textHit(at point: CGPoint) -> UIView? {
-        lines.first { $0.frame.contains(point) }
+    func textHit(at point: CGPoint) -> UIView? { lines.first { $0.frame.contains(point) } }
+    var hasActiveSelection: Bool { lines.contains { $0.isFirstResponder && !($0.selectedTextRange?.isEmpty ?? true) } }
+    var isInteracting: Bool { lines.contains(where: \.isTrackingTouch) }
+    func clearSelection(except active: UITextView? = nil) {
+        for line in lines where line !== active { line.clearSelectionQuietly() }
     }
-
-    var hasActiveSelection: Bool {
-        lines.contains { $0.isFirstResponder && !($0.selectedTextRange?.isEmpty ?? true) }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override func layoutSubviews() {
         super.layoutSubviews()
+        let (w, h) = (bounds.width, bounds.height)
         for line in lines {
-            let box = line.box
-            let rect = CGRect(x: box.minX * bounds.width, y: (1 - box.maxY) * bounds.height,
-                              width: box.width * bounds.width, height: box.height * bounds.height)
+            let rect = CGRect(x: line.box.minX * w, y: (1 - line.box.maxY) * h, width: line.box.width * w, height: line.box.height * h)
             line.bounds = CGRect(origin: .zero, size: line.textSize)
             line.center = CGPoint(x: rect.midX, y: rect.midY)
-            line.transform = CGAffineTransform(scaleX: rect.width / line.textSize.width,
-                                               y: rect.height / line.textSize.height)
+            line.transform = CGAffineTransform(scaleX: rect.width / line.textSize.width, y: rect.height / line.textSize.height)
         }
     }
+
     private final class OCRLine: UITextView, UITextViewDelegate {
-        let box: CGRect
-        let textSize: CGSize
-        let onSelection: (String, SelectionPopoverAnchor?, CGRect?) -> Void
-        init(text: String, box: CGRect, onSelection: @escaping (String, SelectionPopoverAnchor?, CGRect?) -> Void) {
-            self.box = box; self.onSelection = onSelection
+        let box: CGRect, textSize: CGSize
+        let onInteraction: () -> Void, onSelect: (UITextView) -> Void, onSelection: (String, SelectionPopoverAnchor?, CGRect?) -> Void
+        private(set) var isTrackingTouch = false
+        private var suppressSelection = false
+
+        init(text: String, box: CGRect, onInteraction: @escaping () -> Void, onSelect: @escaping (UITextView) -> Void,
+             onSelection: @escaping (String, SelectionPopoverAnchor?, CGRect?) -> Void) {
+            (self.box, self.onInteraction, self.onSelect, self.onSelection) = (box, onInteraction, onSelect, onSelection)
             let font = UIFont.systemFont(ofSize: UIFont.systemFontSize)
-            let width = (text as NSString).size(withAttributes: [.font: font]).width
-            textSize = CGSize(width: ceil(width) + 1, height: ceil(font.lineHeight))
+            let measured = (text as NSString).size(withAttributes: [.font: font])
+            textSize = CGSize(width: ceil(measured.width) + 1, height: ceil(max(font.lineHeight, measured.height)))
             super.init(frame: .zero, textContainer: nil)
-            self.text = text; isEditable = false; isSelectable = true; isScrollEnabled = false
-            self.font = font
-            textContainer.maximumNumberOfLines = 1
-            textContainer.lineBreakMode = .byClipping
-            contentInsetAdjustmentBehavior = .never
-            textColor = .clear; textContainerInset = .zero; textContainer.lineFragmentPadding = 0
-            delegate = self
+            (self.text, self.font, isEditable, isSelectable, isScrollEnabled) = (text, font, false, true, false)
+            (textContainer.maximumNumberOfLines, textContainer.lineBreakMode, contentInsetAdjustmentBehavior) = (1, .byClipping, .never)
+            (textColor, textContainerInset, textContainer.lineFragmentPadding, delegate) = (.clear, .zero, 0, self)
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        func clearSelectionQuietly() {
+            guard !(selectedTextRange?.isEmpty ?? true) else { return }
+            suppressSelection = true
+            selectedTextRange = nil
+            suppressSelection = false
+        }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            isTrackingTouch = true
+            onInteraction()
+            super.touchesBegan(touches, with: event)
+        }
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            onInteraction()
+            super.touchesMoved(touches, with: event)
+        }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            onInteraction()
+            super.touchesEnded(touches, with: event)
+            isTrackingTouch = false
+        }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            super.touchesCancelled(touches, with: event)
+            isTrackingTouch = false
+        }
         func textViewDidChangeSelection(_ textView: UITextView) {
-            guard let range = selectedTextRange, !range.isEmpty, let selected = self.text(in: range), let overlay = superview else {
-                onSelection("", nil, nil); return
+            guard !suppressSelection else { return }
+            guard let (sel, rawRect) = selectedContent, let overlay = superview else {
+                if isFirstResponder { onSelection("", nil, nil) }
+                return
             }
-            let rect = selectionRects(for: range).map(\.rect).reduce(CGRect.null) { $0.union($1) }
+            onInteraction()
+            onSelect(self)
+            let rect = rawRect.isNull || rawRect.isEmpty ? bounds : rawRect
             guard !rect.isNull, overlay.bounds.width > 0, overlay.bounds.height > 0 else { return }
-            let point = SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: rect.midX, y: rect.maxY), in: self)
-            let local = convert(rect, to: overlay)
-            let normalized = CGRect(x: local.minX / overlay.bounds.width, y: 1 - local.maxY / overlay.bounds.height,
-                width: local.width / overlay.bounds.width, height: local.height / overlay.bounds.height)
-            onSelection(selected, point, normalized)
+            let loc = convert(rect, to: overlay), (ow, oh) = (overlay.bounds.width, overlay.bounds.height)
+            onSelection(sel, SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: rect.midX, y: rect.maxY), in: self),
+                        CGRect(x: loc.minX / ow, y: 1 - loc.maxY / oh, width: loc.width / ow, height: loc.height / oh))
         }
     }
 }
 
 struct SelectablePlainTextReader: UIViewRepresentable {
     var text: String
-    var searchQuery: String
-    var searchNavigationRequest = 0
-    var searchRequestedIndex = 0
-    var searchSessionID = 0
-    var searchReturnRequest = 0
-    var onSearchResults: (String, [ReaderSearchResult], Int) -> Void = { _, _, _ in }
+    var search: ReaderSearchBridge
     var appearanceMode: WeiBeiAppearanceMode
     var hidesHostedDocument = false
     var underlineSnippets: [String]
     var readingPosition: ReaderPlainTextPosition?
     var onDocumentTap: () -> Void = {}
     var onSelectionChange: (String, SelectionPopoverAnchor?) -> Void
-    private let customAccent = WeiBeiThemeRuntime.customAccent
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
-        view.isEditable = false; view.isSelectable = true; view.backgroundColor = .clear
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.documentTapped))
-        tap.cancelsTouchesInView = false
-        view.addGestureRecognizer(tap)
-        // Keep reading margins inside the scroll content so text can pass under
-        // the toolbar instead of being clipped by an outer padding rectangle.
-        view.textContainerInset = UIEdgeInsets(top: 50, left: 50, bottom: 50, right: 50)
-        configurePaneTopScrollEdges(in: view)
-        view.delegate = context.coordinator
-        updateUIView(view, context: context)
-        readingPosition?.captureNativeOffset = { [weak view] in
-            guard let view else { return nil }
-            let point = CGPoint(x: view.textContainerInset.left,
-                                y: view.contentOffset.y + view.textContainerInset.top)
-            guard let position = view.closestPosition(to: point) else { return nil }
-            return view.offset(from: view.beginningOfDocument, to: position)
+        let v = UITextView(), tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.documentTapped))
+        (v.isEditable, v.isSelectable, v.backgroundColor, v.delegate, v.textContainerInset, tap.cancelsTouchesInView) =
+            (false, true, .clear, context.coordinator, UIEdgeInsets(top: 50, left: 50, bottom: 50, right: 50), false)
+        v.addGestureRecognizer(tap)
+        configurePaneTopScrollEdges(in: v)
+        updateUIView(v, context: context)
+        readingPosition?.captureNativeOffset = { [weak v] in
+            v.flatMap { v in v.closestPosition(to: CGPoint(x: v.textContainerInset.left, y: v.contentOffset.y + v.textContainerInset.top)).map { v.offset(from: v.beginningOfDocument, to: $0) } }
         }
         if let offset = readingPosition?.offset, offset > 0 {
-            DispatchQueue.main.async { [weak view] in
-                guard let view, let position = view.position(from: view.beginningOfDocument, offset: offset) else { return }
-                view.layoutIfNeeded()
-                let inset = view.adjustedContentInset
-                let y = view.caretRect(for: position).minY - view.textContainerInset.top
-                let bottom = view.contentSize.height - view.bounds.height + inset.bottom
-                view.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(y, bottom))), animated: false)
+            DispatchQueue.main.async { [weak v] in
+                guard let v, let pos = v.position(from: v.beginningOfDocument, offset: offset) else { return }
+                v.layoutIfNeeded()
+                let inset = v.adjustedContentInset, y = v.caretRect(for: pos).minY - v.textContainerInset.top
+                v.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(y, v.contentSize.height - v.bounds.height + inset.bottom))), animated: false)
             }
         }
-        return view
+        return v
     }
+
     func updateUIView(_ view: UITextView, context: Context) {
-        view.isHidden = hidesHostedDocument
-        let coordinator = context.coordinator
-        let sourceChanged = coordinator.parent.text != text
-        let changed = coordinator.parent.text != text || coordinator.parent.appearanceMode != appearanceMode
-            || coordinator.parent.underlineSnippets != underlineSnippets || coordinator.query != ReaderSearch.cleaned(searchQuery)
-            || coordinator.parent.customAccent != customAccent
-            || view.attributedText.length == 0
-        coordinator.parent = self
-        coordinator.suppressSelection = true
-        defer { coordinator.suppressSelection = false }
-        view.tintColor = WeiBeiNativePalette.selectionFill(for: appearanceMode)
-        if changed {
-            let accent = WeiBeiNativePalette.accent(for: appearanceMode)
-            let attributed = NSMutableAttributedString(string: text, attributes: [
-                .font: UIFont.monospacedSystemFont(ofSize: 15, weight: .regular),
-                .foregroundColor: WeiBeiNativePalette.ink(for: appearanceMode)])
-            for snippet in underlineSnippets {
-                let needle = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard needle.count >= 4 else { continue }
-                var search = NSRange(location: 0, length: attributed.length)
-                while search.length > 0 {
-                    let found = (text as NSString).range(of: needle, range: search)
-                    guard found.location != NSNotFound else { break }
-                    attributed.addAttributes([.underlineStyle: NSUnderlineStyle.single.rawValue,
-                        .underlineColor: accent], range: found)
-                    search = NSRange(location: NSMaxRange(found), length: attributed.length - NSMaxRange(found))
-                }
-            }
-            for range in ReaderSearch.matches(in: text, query: searchQuery) {
-                attributed.addAttribute(.backgroundColor, value: accent.withAlphaComponent(0.24), range: range)
-            }
-            let selected = view.selectedRange
-            let readingOffset = view.contentOffset
+        if view.isHidden != hidesHostedDocument { view.isHidden = hidesHostedDocument }
+        let c = context.coordinator, query = ReaderSearch.cleaned(search.query), customAccent = WeiBeiThemeRuntime.customAccent
+        let sourceChanged = !Self.isSameText(c.parent.text, text), research = c.query != query || sourceChanged
+        let appearanceChanged = !c.initialized || c.parent.appearanceMode != appearanceMode || c.accent != customAccent
+        let contentChanged = appearanceChanged || research || c.parent.underlineSnippets != underlineSnippets
+        (c.parent, c.initialized, c.accent, c.suppressSelection) = (self, true, customAccent, true)
+        defer { c.suppressSelection = false }
+        if appearanceChanged { view.tintColor = WeiBeiNativePalette.selectionFill(for: appearanceMode) }
+        let matches = research ? ReaderSearch.matches(in: text, query: query) : c.matches
+        if contentChanged {
+            let (sel, offset, attributed) = (view.selectedRange, view.contentOffset, styledText(matches: matches))
             view.attributedText = attributed
-            if NSMaxRange(selected) <= attributed.length { view.selectedRange = selected }
-            if !sourceChanged { view.setContentOffset(readingOffset, animated: false) }
+            if NSMaxRange(sel) <= attributed.length { view.selectedRange = sel }
+            if !sourceChanged { view.setContentOffset(offset, animated: false) }
         }
-        let query = ReaderSearch.cleaned(searchQuery)
-        if coordinator.sessionID != searchSessionID {
-            coordinator.sessionID = searchSessionID
-            coordinator.searchOrigin = nil
-        }
-        let returned = coordinator.returnRequest != searchReturnRequest
-        coordinator.returnRequest = searchReturnRequest
-        if coordinator.query != query || sourceChanged {
-            coordinator.query = query
-            coordinator.navigationRequest = searchNavigationRequest
-            coordinator.index = -1
+        if c.sessionID != search.sessionID { (c.sessionID, c.searchOrigin) = (search.sessionID, nil) }
+        let returned = c.returnRequest != search.returnRequest
+        c.returnRequest = search.returnRequest
+        if research {
+            (c.query, c.navigationRequest, c.index, c.matches) = (query, search.navigationRequest, -1, matches)
             onSelectionChange("", nil)
-            let matches = ReaderSearch.matches(in: text, query: query)
-            coordinator.matches = matches
-            coordinator.publish(matches, query: query)
-        } else if !returned && coordinator.navigationRequest != searchNavigationRequest {
-            coordinator.navigationRequest = searchNavigationRequest
-            coordinator.index = min(searchRequestedIndex, max(0, coordinator.matches.count - 1))
-            coordinator.publish(coordinator.matches, query: query)
-            if coordinator.matches.indices.contains(coordinator.index) {
-                if coordinator.searchOrigin == nil {
-                    coordinator.searchOrigin = (view.contentOffset, view.selectedRange)
-                }
-                let match = coordinator.matches[coordinator.index]
-                view.selectedRange = match; view.scrollRangeToVisible(match)
+            c.publish(rebuild: true)
+        } else if !returned && c.navigationRequest != search.navigationRequest {
+            (c.navigationRequest, c.index) = (search.navigationRequest, min(search.requestedIndex, max(0, c.matches.count - 1)))
+            c.publish()
+            if c.matches.indices.contains(c.index) {
+                c.searchOrigin = c.searchOrigin ?? (view.contentOffset, view.selectedRange)
+                view.selectedRange = c.matches[c.index]
+                view.scrollRangeToVisible(c.matches[c.index])
             }
         }
         if returned {
-            coordinator.index = -1
-            if let origin = coordinator.searchOrigin {
-                view.selectedRange = origin.range
-                view.setContentOffset(origin.offset, animated: false)
+            if let o = c.searchOrigin {
+                view.selectedRange = o.range
+                view.setContentOffset(o.offset, animated: false)
             }
-            coordinator.searchOrigin = nil
-            coordinator.publish(coordinator.matches, query: query)
+            (c.index, c.searchOrigin) = (-1, nil)
+            c.publish()
         }
     }
+
+    private func styledText(matches: [NSRange]) -> NSAttributedString {
+        let accent = WeiBeiNativePalette.accent(for: appearanceMode), ns = text as NSString
+        let attr = NSMutableAttributedString(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 15, weight: .regular), .foregroundColor: WeiBeiNativePalette.ink(for: appearanceMode)])
+        let style: [NSAttributedString.Key: Any] = [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: accent]
+        for needle in underlineSnippets.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where needle.count >= 4 {
+            var loc = 0
+            while loc < attr.length {
+                let r = ns.range(of: needle, range: NSRange(location: loc, length: attr.length - loc))
+                guard r.location != NSNotFound else { break }
+                attr.addAttributes(style, range: r)
+                loc = NSMaxRange(r)
+            }
+        }
+        matches.forEach { attr.addAttribute(.backgroundColor, value: accent.withAlphaComponent(0.24), range: $0) }
+        return attr
+    }
+
+    private static func isSameText(_ a: String, _ b: String) -> Bool {
+        a.utf8.count == b.utf8.count && ((a.utf8.withContiguousStorageIfAvailable { l in
+            b.utf8.withContiguousStorageIfAvailable { r in l.baseAddress != nil && l.baseAddress == r.baseAddress && l.count == r.count } ?? false
+        } ?? false) || a == b)
+    }
+
     final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: SelectablePlainTextReader
-        var suppressSelection = false
-        var query = ""
-        var navigationRequest = 0
-        var sessionID = 0
-        var returnRequest = 0
-        var searchOrigin: (offset: CGPoint, range: NSRange)?
-        var index = -1
-        var matches: [NSRange] = []
+        var parent: SelectablePlainTextReader, initialized = false, suppressSelection = false, query = ""
+        var navigationRequest = 0, sessionID = 0, returnRequest = 0, index = -1, accent = WeiBeiThemeRuntime.customAccent
+        var searchOrigin: (offset: CGPoint, range: NSRange)?, matches: [NSRange] = []
+        private var cachedResults: [ReaderSearchResult] = []
         init(_ parent: SelectablePlainTextReader) { self.parent = parent }
         @objc func documentTapped() { parent.onDocumentTap() }
-        func publish(_ matches: [NSRange], query: String) {
-            let source = parent.text as NSString
-            let results = matches.enumerated().map { entry -> ReaderSearchResult in
-                let range = entry.element
-                let prefix = source.substring(to: range.location)
-                let line = prefix.reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
-                let snippet = ReaderSearch.snippet(in: parent.text, around: range)
-                return ReaderSearchResult(id: entry.offset, pageIndex: 0, preview: snippet.text,
-                    location: "第 \(line) 行", matchRange: snippet.matchRange)
+        func publish(rebuild: Bool = false) {
+            if rebuild {
+                var iter = parent.text.utf16.makeIterator(), offset = 0, line = 1
+                cachedResults = matches.enumerated().map { idx, range in
+                    if range.location < offset { (iter, offset, line) = (parent.text.utf16.makeIterator(), 0, 1) }
+                    while offset < range.location, let unit = iter.next() {
+                        if unit == 10 { line += 1 }
+                        offset += 1
+                    }
+                    let s = ReaderSearch.snippet(in: parent.text, around: range)
+                    return ReaderSearchResult(id: idx, pageIndex: 0, preview: s.text, location: "第 \(line) 行", matchRange: s.matchRange)
+                }
             }
-            parent.onSearchResults(query, results, index)
+            parent.search.onResults(query, cachedResults, index)
         }
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !suppressSelection else { return }
-            guard let range = textView.selectedTextRange, !range.isEmpty, let text = textView.text(in: range) else {
-                parent.onSelectionChange("", nil); return
-            }
-            let rect = textView.selectionRects(for: range).map(\.rect).reduce(CGRect.null) { $0.union($1) }
-            let anchor = rect.isNull ? nil : SelectionAnchorContentPoint.fromLocalPoint(
-                CGPoint(x: rect.midX, y: rect.maxY), in: textView, selectionHeight: rect.height
-            )
-            parent.onSelectionChange(text, anchor)
+            guard let (txt, rect) = textView.selectedContent else { return parent.onSelectionChange("", nil) }
+            let anchor = rect.isNull ? nil : SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: rect.midX, y: rect.maxY), in: textView, selectionHeight: rect.height)
+            parent.onSelectionChange(txt, anchor)
         }
     }
 }
@@ -346,24 +327,17 @@ struct EscapeKeyBridge: View {
     var isEnabled = true
     var onEscape: () -> Void
     var body: some View {
-        if isEnabled {
-            Button(action: onEscape) { Color.clear.frame(width: 0, height: 0) }
-                .buttonStyle(.plain).keyboardShortcut(.escape, modifiers: [])
-                .accessibilityHidden(true)
-        }
+        if isEnabled { Button(action: onEscape) { Color.clear.frame(width: 0, height: 0) }.buttonStyle(.plain).keyboardShortcut(.escape, modifiers: []).accessibilityHidden(true) }
     }
 }
 
 enum WeiBeiQuietScrollers {
     static func configureRecursively(in view: UIView, hasVerticalScroller: Bool? = nil, hasHorizontalScroller: Bool? = nil) {
-        if let scroll = view as? UIScrollView {
-            if let hasVerticalScroller { scroll.showsVerticalScrollIndicator = hasVerticalScroller }
-            if let hasHorizontalScroller { scroll.showsHorizontalScrollIndicator = hasHorizontalScroller }
+        view.walk { v in
+            guard let s = v as? UIScrollView else { return }
+            if let v = hasVerticalScroller { s.showsVerticalScrollIndicator = v }
+            if let h = hasHorizontalScroller { s.showsHorizontalScrollIndicator = h }
         }
-        view.subviews.forEach { configureRecursively(in: $0, hasVerticalScroller: hasVerticalScroller, hasHorizontalScroller: hasHorizontalScroller) }
     }
-    static func flashRecursively(in view: UIView, repeatCount: Int = 0) {
-        (view as? UIScrollView)?.flashScrollIndicators()
-        view.subviews.forEach { flashRecursively(in: $0) }
-    }
+    static func flashRecursively(in view: UIView, repeatCount: Int = 0) { view.walk { ($0 as? UIScrollView)?.flashScrollIndicators() } }
 }
