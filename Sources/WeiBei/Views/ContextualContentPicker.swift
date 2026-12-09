@@ -30,13 +30,21 @@ struct ContextualContentPicker: View {
     }
 
     var body: some View {
+        let groups = self.groups
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtering = !query.isEmpty
+        let hasAny = store.allItems.contains { courseContextItemMatches($0, kind: kind) }
+        let groupCount = store.courses.count + 1
+        let coursesOnlyEmpty = !filtering && !hasAny && groupCount > 1
+        let cards = ForEach(groups, id: \.id) { group in
+            courseBlock(course: group.course, items: group.items, showsEmptyMessage: !coursesOnlyEmpty)
+        }
         GeometryReader { geo in
-            let (groups, query) = (groups, search.trimmingCharacters(in: .whitespacesAndNewlines))
-            let (filtering, hasAny, available) = (!query.isEmpty, store.allItems.contains { courseContextItemMatches($0, kind: kind) }, max(1, geo.size.width - 40))
-            let columns = max(1, min(store.courses.count + 1, Int((min(available, 1140) + 16) / 200)))
-            let width = min(available, CGFloat(columns) * 220 + CGFloat(columns - 1) * 16)
+            let available = max(1, geo.size.width - 40)
+            let width = min(available, 1140, CGFloat(groupCount) * 236 - 16)
+            let columns = max(1, min(groupCount, Int((width + 16) / 200)))
             ScrollView {
-                if !filtering && !hasAny && store.courses.isEmpty {
+                if !filtering && !hasAny && groupCount == 1 {
                     let layout = available < 260 ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
                     VStack(spacing: 0) {
                         Spacer(minLength: 56)
@@ -56,7 +64,6 @@ struct ContextualContentPicker: View {
                         Spacer(minLength: 112)
                     }.frame(maxWidth: .infinity, minHeight: max(1, geo.size.height))
                 } else {
-                    let coursesOnlyEmpty = !filtering && !hasAny && !store.courses.isEmpty
                     VStack(alignment: .leading, spacing: 16) {
                         HStack(spacing: 7) {
                             Image(systemName: "magnifyingglass").weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk)
@@ -87,12 +94,11 @@ struct ContextualContentPicker: View {
                             if coursesOnlyEmpty {
                                 Text(copy("还没有笔记", "No notes yet", "还没有文稿", "No documents yet")).weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk).fixedSize(horizontal: false, vertical: true)
                             }
-                            CoursePickerColumns(columns: columns, spacing: 16) {
-                                ForEach(groups, id: \.id) { courseBlock(course: $0.course, items: $0.items, showsEmptyMessage: !coursesOnlyEmpty) }
-                            }
+                            CoursePickerColumns(columns: columns, spacing: 16) { cards }
+                                .animation(reduceMotion ? nil : WeiBeiMotion.layout, value: columns)
                         }
                     }
-                    .frame(width: width).animation(reduceMotion ? nil : WeiBeiMotion.layout, value: columns).padding(.top, 48).padding(.bottom, 32).frame(maxWidth: .infinity)
+                    .frame(width: width).padding(.top, 48).padding(.bottom, 32).frame(maxWidth: .infinity)
                 }
             }
         }
@@ -116,7 +122,7 @@ struct ContextualContentPicker: View {
                 Text(course?.title ?? copy("通用笔记", "Common Notes", "通用资料", "Common Materials")).weiBeiText(14, weight: .semibold).lineLimit(2)
                 Button { if isNote { store.createBlankNotebookNote(in: course?.id) } else { importFiles(into: course?.id) } } label: {
                     Image(systemName: "plus").weiBeiText(12, weight: .medium).frame(width: 24, height: 24)
-                }.buttonStyle(.plain).foregroundStyle(WeiBeiTheme.secondaryInk).accessibilityLabel(copy("新建笔记", "New Note", "导入资料", "Import Materials"))
+                }.buttonStyle(.plain).foregroundStyle(WeiBeiTheme.ink).accessibilityLabel(copy("新建笔记", "New Note", "导入资料", "Import Materials"))
                 Spacer(minLength: 0)
             }
             if isNote {
@@ -125,9 +131,9 @@ struct ContextualContentPicker: View {
                     store.openExcerptBook(courseID: course?.id)
                 } label: {
                     Label(store.ui("摘抄本", "Excerpts"), systemImage: "text.book.closed").weiBeiText(13).frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(WeiBeiTheme.accent)
+                }.buttonStyle(.plain).foregroundStyle(WeiBeiTheme.ink)
             }
-            if showsEmptyMessage && items.isEmpty { Text(copy("还没有笔记", "No notes yet", "还没有资料", "No materials yet")).weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk) }
+            if showsEmptyMessage && items.isEmpty { Text(copy("还没有笔记", "No notes yet", "还没有资料", "No materials yet")).weiBeiText(12).foregroundStyle(WeiBeiTheme.ink) }
             ForEach(items) { item in
                 Button { store.openContextualItem(item.id, kind: kind) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -145,32 +151,71 @@ struct ContextualContentPicker: View {
             }
         }
         .foregroundStyle(WeiBeiTheme.ink).padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(courseWorkspaceAccent(colorIndex: course?.colorIndex ?? 3).opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
+        .background {
+            let mode = store.appearanceMode
+            let shape = RoundedRectangle(cornerRadius: 8)
+            shape.fill(Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised(for: mode).withAlphaComponent(1)))
+                .overlay { shape.fill(Self.cardTint(index: course?.colorIndex, mode: mode)) }
+        }
+        .geometryGroup()
+    }
+
+    // Each saved course index keeps its hue when the user changes appearance.
+    private static let cardColors: [(light: UInt32, dark: UInt32)] = [
+        (0xEAB5A2, 0x683C32), (0xACCCA3, 0x36563B),
+        (0xAAC5E7, 0x344D6F), (0xCFB6E1, 0x584267),
+        (0xEACA91, 0x66502D), (0x9ACFC6, 0x285956),
+        (0xE9B2C7, 0x693E52), (0xCCCE94, 0x51582F)
+    ]
+
+    private static func cardTint(index: Int?, mode: WeiBeiAppearanceMode) -> Color {
+        guard let index else { return WeiBeiTheme.ink.opacity(mode.isDark ? 0.12 : 0.09) }
+        let count = cardColors.count
+        let pair = cardColors[(index % count + count) % count]
+        let tint = WeiBeiAccentColor(rawValue: mode.isDark ? pair.dark : pair.light)!
+        return Color(weiBeiNativeColor: tint.platformColor).opacity(0.80)
     }
 }
 
 private struct CoursePickerColumns: Layout {
     let columns: Int, spacing: CGFloat
 
-    private func frames(width: CGFloat, subviews: Subviews) -> [CGRect] {
-        let colW = max(1, (width - CGFloat(columns - 1) * spacing) / CGFloat(columns))
+    struct Cache {
+        var width: CGFloat?
+        var columns = 0
+        var frames: [CGRect] = []
+        var height: CGFloat = 0
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    private func measure(width: CGFloat, subviews: Subviews, cache: inout Cache) {
+        guard cache.width != width || cache.columns != columns else { return }
+        let columnWidth = max(1, (width - CGFloat(columns - 1) * spacing) / CGFloat(columns))
         var heights = Array(repeating: CGFloat.zero, count: columns)
-        return subviews.map { subview in
-            let (col, size) = (heights.indices.min { heights[$0] < heights[$1] }!, subview.sizeThatFits(ProposedViewSize(width: colW, height: nil)))
-            let rect = CGRect(x: CGFloat(col) * (colW + spacing), y: heights[col], width: colW, height: size.height)
-            heights[col] += size.height + spacing
+        cache.width = width
+        cache.columns = columns
+        cache.frames = subviews.enumerated().map { index, subview in
+            let column = index % columns
+            let size = subview.sizeThatFits(ProposedViewSize(width: columnWidth, height: nil))
+            let rect = CGRect(x: CGFloat(column) * (columnWidth + spacing), y: heights[column], width: columnWidth, height: size.height)
+            heights[column] = rect.maxY + spacing
             return rect
         }
+        cache.height = max(0, (heights.max() ?? 0) - spacing)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 220
-        return CGSize(width: width, height: frames(width: width, subviews: subviews).map(\.maxY).max() ?? 0)
+        measure(width: width, subviews: subviews, cache: &cache)
+        return CGSize(width: width, height: cache.height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, r) in zip(subviews, frames(width: bounds.width, subviews: subviews)) {
-            view.place(at: CGPoint(x: bounds.minX + r.minX, y: bounds.minY + r.minY), anchor: .topLeading, proposal: ProposedViewSize(width: r.width, height: r.height))
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        measure(width: bounds.width, subviews: subviews, cache: &cache)
+        for (view, rect) in zip(subviews, cache.frames) {
+            view.place(at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(rect.size))
         }
     }
 }
