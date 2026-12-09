@@ -46,7 +46,7 @@ class ManifestRouting(unittest.TestCase):
             package["version"] = lock["version"] = lock["packages"][""]["version"] = VERSION
             write()
             version_commit = commit()
-            self.assertEqual(scopes(before, version_commit), {"release"})
+            self.assertEqual(scopes(before, version_commit), set())
             for mutation in (lambda: package["dependencies"].update(example="2.0.0"),
                              lambda: package["scripts"].update(build="node other.js"),
                              lambda: lock["packages"]["node_modules/example"].update(version="2.0.0")):

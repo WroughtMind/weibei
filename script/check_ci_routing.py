@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory() as directory:
         ('缓存输入', ['.github/actions/catalyst-cache/action.yml', 'script/ci_cache_key.py'], {'catalyst-check'}),
         ('编译复用检查', ['script/check_build_reuse.py'], {'catalyst-check'}),
         ('发布接力', ['script/release.py', 'script/release_candidate.py', 'script/verify_public_release.py'], set()),
-        ('版本号', ['VERSION'], {'catalyst-check'}),
+        ('版本号', ['VERSION'], set()),
         ('原生 UI 测试', ['App/UITests/OnboardingUITests.swift'], {'catalyst-check'}),
         ('发布接力与应用混合', ['script/release.py', 'App/Sources/ConversationController.swift'], {'catalyst-check'}),
         ('定向诊断入口', ['.github/workflows/diagnose.yml'], {'catalyst-check'}),
@@ -132,11 +132,11 @@ with tempfile.TemporaryDirectory() as directory:
             require_steps(jobs, steps, 'app-check', {'compile', 'core', 'dev'})
         if any(scopes[k] == 'true' for k in ['code', 'editor', 'release', 'acceptance']):
             require_steps(jobs, steps, 'scope', {'native'})
-            require_steps(jobs, steps, 'catalyst-check', {'input_stamp', 'dependencies', 'compile', 'launch'})
+            require_steps(jobs, steps, 'catalyst-check', {'input_stamp', 'dependencies'})
         else:
             assert 'native' not in steps['scope'], label
         if scopes['acceptance'] == 'true':
-            require_steps(jobs, steps, 'catalyst-check', {'native_full_screen', 'acceptance', 'reuse'})
+            require_steps(jobs, steps, 'catalyst-check', {'native_full_screen', 'acceptance'})
         elif 'catalyst-check' in jobs:
             assert not {'native_full_screen', 'acceptance', 'reuse'} & steps['catalyst-check'], label
         if scopes['editor'] == 'true':
@@ -148,7 +148,12 @@ with tempfile.TemporaryDirectory() as directory:
         if scopes['website'] == 'true':
             require_steps(jobs, steps, 'website-check', {'website'})
         if scopes['release'] == 'true':
-            require_steps(jobs, steps, 'catalyst-check', {'dependencies', 'package'})
+            expected_release = {'dependencies', 'compile', 'launch', 'package'}
+            if scopes['acceptance'] == 'true':
+                expected_release.add('reuse')
+            require_steps(jobs, steps, 'catalyst-check', expected_release)
+        elif 'catalyst-check' in jobs:
+            assert not {'compile', 'reuse', 'launch', 'package'} & steps['catalyst-check'], label
         if label == '官网':
             manual_jobs, manual_steps = selected(scopes, True, 'workflow_dispatch')
             assert manual_jobs == set(JOBS) - {'diagnostic'}, '手动完整检查必须保留全部验证'
@@ -185,12 +190,12 @@ except AssertionError:
 else:
     raise AssertionError('回归检查没有发现编译步骤被关闭')
 
-# 两种架构只共享范围判断，不再先排队等另一种架构完成。
+# 两种架构只共享范围判断；普通 PR 只跑 arm64，release 改动与手动全量检查跑双架构。
 assert JOBS['app-check']['needs'] == JOBS['editor-check']['needs'] == JOBS['catalyst-check']['needs'] == 'scope'
-assert JOBS['catalyst-check']['strategy']['matrix']['include'] == [
-    {'arch': 'arm64', 'runner': 'macos-26'},
-    {'arch': 'x86_64', 'runner': 'macos-26-intel'},
-]
+assert JOBS['catalyst-check']['strategy']['matrix']['include'] == '${{ fromJSON(needs.scope.outputs.catalyst_matrix) }}'
+scope_run = next(step for step in JOBS['scope']['steps'] if step.get('id') == 'scope')['run']
+assert '[{"arch":"arm64","runner":"macos-26"},{"arch":"x86_64","runner":"macos-26-intel"}]' in scope_run
+assert '[{"arch":"arm64","runner":"macos-26"}]' in scope_run
 stamp_step = next(step for step in JOBS['catalyst-check']['steps'] if step.get('id') == 'input_stamp')
 assert stamp_step['name'] == STAMP + '${{ needs.scope.outputs.native_input_key }}'
 # 已验证最新主线组合的 PR 合入后不再重复启动应用检查。

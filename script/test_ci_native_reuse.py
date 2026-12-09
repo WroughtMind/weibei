@@ -124,9 +124,18 @@ class NativeRunTests(unittest.TestCase):
         self.jobs[71][1]['steps'][-1]['conclusion'] = 'skipped'
         self.assertIsNone(self.find_run())
         self.assertEqual(self.find_run(release=False), 71)
-        self.jobs[71][1]['steps'][3]['conclusion'] = 'skipped'
+        self.jobs[71][0]['steps'][3]['conclusion'] = 'skipped'
         self.assertIsNone(self.find_run(release=False))
         self.assertEqual(self.find_run(acceptance=False, release=False), 71)
+
+    def test_non_release_reuse_only_requires_arm64_acceptance(self):
+        self.jobs[71] = [self.job('arm64', RUNNERS['arm64'])]
+        self.jobs[71][0]['steps'] = [
+            {'name': name, 'conclusion': 'success'}
+            for name in (STAMP + self.key, '记录系统原生全屏对照', '在当前架构的真实 Catalyst 进程检查会话')
+        ]
+        self.assertEqual(self.find_run(acceptance=True, release=False), 71)
+        self.assertIsNone(self.find_run(acceptance=True, release=True))
 
     def test_more_recent_failed_attempt_invalidates_older_success(self):
         self.jobs[71].append(self.job('arm64', RUNNERS['arm64'], attempt=2, result='failure'))
