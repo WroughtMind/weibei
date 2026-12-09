@@ -71,6 +71,7 @@ private struct ImmersiveTitleMaterial: ViewModifier {
 struct ImmersiveHoverTitleView<Actions: View>: View {
     let mark: String, title: String, appearanceMode: WeiBeiAppearanceMode
     var isPinned = false, reorderRole: WorkspacePaneRole? = nil
+    var alignsWithPaperTabs = false
     var titleRename: HoverTitleRename? = nil, readerTabHover: ReaderMaterialTabHover? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var visible = false
@@ -103,7 +104,7 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
             }
         }
         .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", controlsInteractive: showsTitle || readerTabHover?.expandedID != nil, visible: $visible))
-        .padding(.top, readerTabHover == nil ? ReaderMaterialTabs.titleOnlyTopInset : 0)
+        .padding(.top, readerTabHover == nil && !alignsWithPaperTabs ? ReaderMaterialTabs.titleOnlyTopInset : 0)
         .frame(maxWidth: .infinity, alignment: .top).fixedSize(horizontal: false, vertical: true)
         .weiBeiFadeWhenReducingMotion(visible)
         .onChange(of: titleFieldFocused) { _, focused in
@@ -637,7 +638,8 @@ struct ReaderView: View {
                     .animation(reduceMotion ? nil : WeiBeiMotionTokens.easeOutStrong.animation(WeiBeiMotionTokens.durationSm), value: panel)
                     .padding(.horizontal, ImmersiveTitleMaterial.cornerRadius)
 #if targetEnvironment(macCatalyst)
-                    .modifier(CatalystReaderToolbarPlacement())
+                    .modifier(CatalystReaderToolbarSurface())
+                    .modifier(CatalystPaneToolbarPlacement())
 #endif
                 }
             }
@@ -756,7 +758,7 @@ struct ReaderView: View {
     private var canShowReaderTitle: Bool {
         showsFloatingTitle && !store.materialPickerPresented && measuredPaneSize.width >= ReaderMaterialTabs.minimumPaneWidth(textScale: textScale)
     }
-    private var hasReaderPaperTabs: Bool { canShowReaderTitle && store.readerTabMaterials.count >= 2 }
+    private var hasReaderPaperTabs: Bool { canShowReaderTitle && store.hasReaderPaperTabs }
     private var supportsContentRail: Bool { store.selectedMaterialItem.map { $0.kind == .pdf || $0.kind.isWebDocument } ?? false }
     private var supportsImportedDocumentColorAdaptation: Bool {
         store.selectedMaterialItem.map { $0.url != nil && ($0.kind == .pdf || $0.kind.isWebDocument) } ?? false

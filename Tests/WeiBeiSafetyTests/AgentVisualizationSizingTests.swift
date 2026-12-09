@@ -430,6 +430,11 @@ final class AgentVisualizationSizingTests: XCTestCase {
         webView.frame.size.height = compressedHeight
         webView.frame.size.width = 640
         webView.layoutSubtreeIfNeeded()
+        // A detached test view needs a rendering update to deliver ResizeObserver.
+        let snapshot = WKSnapshotConfiguration()
+        snapshot.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        _ = try await webView.takeSnapshot(configuration: snapshot)
+
 
         try await waitForHeight(
             in: heightProbe,
@@ -483,6 +488,7 @@ final class AgentVisualizationSizingTests: XCTestCase {
                 forMainFrameOnly: true
             ))
             let configuration = WKWebViewConfiguration()
+            configuration.preferences.inactiveSchedulingPolicy = .none
             configuration.userContentController = messages
             let webView = WKWebView(
                 frame: NSRect(x: 0, y: 0, width: 640, height: 240),
