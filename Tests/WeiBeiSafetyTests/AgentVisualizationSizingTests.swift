@@ -407,17 +407,7 @@ final class AgentVisualizationSizingTests: XCTestCase {
 
     @MainActor
     func testGenUIHeightShrinksWhenACompressedPaneReopens() async throws {
-        let (webView, router) = try await loadGenUI(width: 72, height: 180)
-        // WebKit delivers ResizeObserver during rendering. Mount the view as it is in the app.
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 240),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        let host = try XCTUnwrap(window.contentView)
-        host.addSubview(webView)
-        window.orderBack(nil)
-        defer {
-            webView.removeFromSuperview()
-            window.orderOut(nil)
-        }
+        let (webView, router) = try await loadGenUI(width: 72, height: 180, immediateAnimationFrames: true)
         let heightProbe = GenUIHeightProbe()
         router.onMessage = { heightProbe.handle($0) }
         defer { router.onMessage = nil }
@@ -440,6 +430,11 @@ final class AgentVisualizationSizingTests: XCTestCase {
         webView.frame.size.height = compressedHeight
         webView.frame.size.width = 640
         webView.layoutSubtreeIfNeeded()
+        // A detached test view needs a rendering update to deliver ResizeObserver.
+        let snapshot = WKSnapshotConfiguration()
+        snapshot.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        _ = try await webView.takeSnapshot(configuration: snapshot)
+
 
         try await waitForHeight(
             in: heightProbe,
@@ -493,6 +488,7 @@ final class AgentVisualizationSizingTests: XCTestCase {
                 forMainFrameOnly: true
             ))
             let configuration = WKWebViewConfiguration()
+            configuration.preferences.inactiveSchedulingPolicy = .none
             configuration.userContentController = messages
             let webView = WKWebView(
                 frame: NSRect(x: 0, y: 0, width: 640, height: 240),
