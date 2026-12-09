@@ -1785,14 +1785,12 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
                 },
             ]
 #if targetEnvironment(macCatalyst)
+            (view as? ReaderPDFView)?.onOCRInteraction = { [weak self] in self?.lastOCRInteractionAt = ProcessInfo.processInfo.systemUptime }
             (view as? ReaderPDFView)?.onPointerEvent = { [weak self, weak view] point, phase in
                 guard let self, let view else { return }
                 if let point { self.lastPointerInView = point }
                 if phase == .began {
-                    if point != nil {
-                        self.lastOCRInteractionAt = 0
-                        self.clearOCRSelections()
-                    }
+                    if point != nil { self.lastOCRInteractionAt = 0 }
                     self.selectionWork?.cancel()
                     return self.selectionReportGate.beginTracking()
                 }
@@ -1808,7 +1806,6 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
                     guard inBounds else { return event }
                     if (view as? ReaderPDFView)?.ocrTextHit?(loc) == nil {
                         self.lastOCRInteractionAt = 0
-                        self.clearOCRSelections()
                         view.window?.makeFirstResponder(view)
                         self.selectionReportGate.beginTracking()
                     }
@@ -1821,15 +1818,12 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
 #endif
         }
 
-        private func clearOCRSelections(except activeHost: ReaderPDFOCRPageHost? = nil) {
-            for host in visibleOCROverlays.values where host !== activeHost { host.content?.clearSelection() }
-        }
-
         private func removeObservers() {
             (observedView as? ReaderPDFView)?.ocrTextHit = nil
             notificationObservers.forEach(NotificationCenter.default.removeObserver)
             notificationObservers.removeAll()
 #if targetEnvironment(macCatalyst)
+            (observedView as? ReaderPDFView)?.onOCRInteraction = nil
             (observedView as? ReaderPDFView)?.onPointerEvent = nil
 #else
             if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
@@ -1841,8 +1835,7 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
         func reportCurrentSelection(in view: PDFView) {
             guard !view.isHidden else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            let ocrInteracting = visibleOCROverlays.values.contains { $0.content?.isInteracting == true }
-                || (lastOCRInteractionAt > 0 && now - lastOCRInteractionAt < 0.35)
+            let ocrInteracting = lastOCRInteractionAt > 0 && now - lastOCRInteractionAt < 0.35
             if !selectionReportGate.isTracking && ocrInteracting {
                 if view.currentSelection != nil { view.clearSelection() }
                 return
@@ -2174,7 +2167,7 @@ extension PDFReaderRepresentable.Coordinator: PDFPageOverlayViewProvider {
         host.install(PDFOCRPageOverlayView(
             page: ocrPage, highlightedLineIndexes: ocrHighlightedLinesByPageIndex[idx] ?? [], appearanceMode: appearanceMode,
             onInteraction: { [weak self] in self?.lastOCRInteractionAt = ProcessInfo.processInfo.systemUptime }
-        ) { [weak self, weak host] text, anchor, normalizedRect in
+        ) { [weak self] text, anchor, normalizedRect in
             guard let self else { return }
             let now = ProcessInfo.processInfo.systemUptime
             guard self.selectionReportGate.shouldPublish(text: text, now: now) else { return }
@@ -2183,7 +2176,6 @@ extension PDFReaderRepresentable.Coordinator: PDFPageOverlayViewProvider {
                 return self.onSelectionChange("", nil, idx, nil)
             }
             self.lastOCRInteractionAt = now
-            self.clearOCRSelections(except: host)
             if self.observedView?.currentSelection != nil { self.observedView?.clearSelection() }
             let docAnchor = normalizedRect.map { PDFSelectionAnchor(pageIndex: idx, lineRects: [SelectionRect(geometry.pageRect(for: $0))]) }
             self.reportSelectionAfterDragSettles(text: text, anchor: anchor, pageIndex: idx, documentAnchor: docAnchor)
@@ -2207,7 +2199,7 @@ final class PDFOCRPageOverlayView: NSView {
         lineViews = page.lines.enumerated().map { idx, line in
             let view = LineView(text: line.text, box: line.boundingBox, highlighted: highlightedLineIndexes.contains(idx),
                                 appearanceMode: appearanceMode, onInteraction: { [weak self] in self?.onInteraction?() },
-                                onSelect: { [weak self] active in self?.clearSelection(except: active) }, onSelectionChange: onSelectionChange)
+                                onSelectionChange: onSelectionChange)
             addSubview(view)
             return view
         }
@@ -2233,21 +2225,16 @@ final class PDFOCRPageOverlayView: NSView {
     }
     func textHit(at point: CGPoint) -> NSView? { lineViews.first { $0.frame.contains(point) } }
     var hasActiveSelection: Bool { lineViews.contains { window?.firstResponder === $0 && $0.selectedRange().length > 0 } }
-    var isInteracting: Bool { false }
-    func clearSelection(except active: NSTextView? = nil) {
-        for view in lineViews where view !== active { view.clearSelectionQuietly() }
-    }
 
     private final class LineView: ReaderSelectableTextView, NSTextViewDelegate {
         let box: CGRect, textSize: CGSize
         private let backingStorage = NSTextStorage()
-        let onInteraction: () -> Void, onSelect: (NSTextView) -> Void, selectionCallback: (String, SelectionPopoverAnchor?, CGRect?) -> Void
-        private var suppressSelection = false
+        let onInteraction: () -> Void, selectionCallback: (String, SelectionPopoverAnchor?, CGRect?) -> Void
 
         init(text: String, box: CGRect, highlighted: Bool, appearanceMode: WeiBeiAppearanceMode,
-             onInteraction: @escaping () -> Void, onSelect: @escaping (NSTextView) -> Void,
+             onInteraction: @escaping () -> Void,
              onSelectionChange: @escaping (String, SelectionPopoverAnchor?, CGRect?) -> Void) {
-            (self.box, self.onInteraction, self.onSelect, self.selectionCallback) = (box, onInteraction, onSelect, onSelectionChange)
+            (self.box, self.onInteraction, self.selectionCallback) = (box, onInteraction, onSelectionChange)
             let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
             let measured = (text as NSString).size(withAttributes: [.font: font])
             textSize = CGSize(width: ceil(measured.width) + 1, height: ceil(measured.height))
@@ -2267,13 +2254,6 @@ final class PDFOCRPageOverlayView: NSView {
         }
         required init?(coder: NSCoder) { nil }
 
-        func clearSelectionQuietly() {
-            guard selectedRange().length > 0 else { return }
-            suppressSelection = true
-            setSelectedRange(NSRange(location: 0, length: 0))
-            suppressSelection = false
-        }
-
         func applySelectionTint(_ tint: NSColor) {
             (backgroundColor, insertionPointColor, selectedTextAttributes) = (
                 drawsBackground ? tint.withAlphaComponent(0.28) : .clear, tint, [.foregroundColor: NSColor.clear, .backgroundColor: tint]
@@ -2281,14 +2261,10 @@ final class PDFOCRPageOverlayView: NSView {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard !suppressSelection else { return }
+            if window?.firstResponder === self { onInteraction() }
             let range = selectedRange()
-            guard range.length > 0, let textRange = Range(range, in: string) else {
-                if window?.firstResponder === self { selectionCallback("", nil, nil) }
-                return
-            }
+            guard range.length > 0, let textRange = Range(range, in: string) else { return selectionCallback("", nil, nil) }
             onInteraction()
-            onSelect(self)
             var normalizedRect: CGRect?
             if let manager = layoutManager, let container = textContainer, let overlay = superview, overlay.bounds.width > 0, overlay.bounds.height > 0 {
                 let rect = convert(manager.boundingRect(forGlyphRange: manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: container)

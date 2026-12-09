@@ -20,7 +20,7 @@ private extension UITextView {
 }
 
 final class ReaderPDFView: PDFView {
-    var ocrTextHit: ((CGPoint) -> UIView?)?
+    var ocrTextHit: ((CGPoint) -> UIView?)?, onOCRInteraction: (() -> Void)?
     var reportCurrentSelection: (() -> Void)?, onUserScroll: (() -> Void)?, handleTapInDocument: (() -> Void)?
     var handleAskUnderlineHover: ((CGPoint) -> Void)?, handleAskUnderlineClick: ((CGPoint) -> Bool)?, onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
     private var adaptsDocumentColors = true, documentAppearanceMode: WeiBeiAppearanceMode = .paper
@@ -43,7 +43,10 @@ final class ReaderPDFView: PDFView {
     }
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if (gestureRecognizer === pointerPan || gestureRecognizer === documentTap),
-           ocrTextHit?(gestureRecognizer.location(in: self)) != nil { return false }
+           ocrTextHit?(gestureRecognizer.location(in: self)) != nil {
+            onOCRInteraction?()
+            return false
+        }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
     override func layoutSubviews() {
@@ -103,8 +106,7 @@ final class PDFOCRPageOverlayView: UIView {
         super.init(frame: .zero)
         backgroundColor = .clear
         lines = page.lines.map { line in
-            let v = OCRLine(text: line.text, box: line.boundingBox, onInteraction: { [weak self] in self?.onInteraction?() },
-                            onSelect: { [weak self] active in self?.clearSelection(except: active) }, onSelection: onSelectionChange)
+            let v = OCRLine(text: line.text, box: line.boundingBox, onInteraction: { [weak self] in self?.onInteraction?() }, onSelection: onSelectionChange)
             addSubview(v)
             return v
         }
@@ -120,10 +122,6 @@ final class PDFOCRPageOverlayView: UIView {
     }
     func textHit(at point: CGPoint) -> UIView? { lines.first { $0.frame.contains(point) } }
     var hasActiveSelection: Bool { lines.contains { $0.isFirstResponder && !($0.selectedTextRange?.isEmpty ?? true) } }
-    var isInteracting: Bool { lines.contains(where: \.isTrackingTouch) }
-    func clearSelection(except active: UITextView? = nil) {
-        for line in lines where line !== active { line.clearSelectionQuietly() }
-    }
     override func layoutSubviews() {
         super.layoutSubviews()
         let (w, h) = (bounds.width, bounds.height)
@@ -137,13 +135,11 @@ final class PDFOCRPageOverlayView: UIView {
 
     private final class OCRLine: UITextView, UITextViewDelegate {
         let box: CGRect, textSize: CGSize
-        let onInteraction: () -> Void, onSelect: (UITextView) -> Void, onSelection: (String, SelectionPopoverAnchor?, CGRect?) -> Void
-        private(set) var isTrackingTouch = false
-        private var suppressSelection = false
+        let onInteraction: () -> Void, onSelection: (String, SelectionPopoverAnchor?, CGRect?) -> Void
 
-        init(text: String, box: CGRect, onInteraction: @escaping () -> Void, onSelect: @escaping (UITextView) -> Void,
+        init(text: String, box: CGRect, onInteraction: @escaping () -> Void,
              onSelection: @escaping (String, SelectionPopoverAnchor?, CGRect?) -> Void) {
-            (self.box, self.onInteraction, self.onSelect, self.onSelection) = (box, onInteraction, onSelect, onSelection)
+            (self.box, self.onInteraction, self.onSelection) = (box, onInteraction, onSelection)
             let font = UIFont.systemFont(ofSize: UIFont.systemFontSize)
             let measured = (text as NSString).size(withAttributes: [.font: font])
             textSize = CGSize(width: ceil(measured.width) + 1, height: ceil(max(font.lineHeight, measured.height)))
@@ -154,38 +150,13 @@ final class PDFOCRPageOverlayView: UIView {
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-        func clearSelectionQuietly() {
-            guard !(selectedTextRange?.isEmpty ?? true) else { return }
-            suppressSelection = true
-            selectedTextRange = nil
-            suppressSelection = false
-        }
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            isTrackingTouch = true
-            onInteraction()
-            super.touchesBegan(touches, with: event)
-        }
-        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            onInteraction()
-            super.touchesMoved(touches, with: event)
-        }
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-            onInteraction()
-            super.touchesEnded(touches, with: event)
-            isTrackingTouch = false
-        }
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-            super.touchesCancelled(touches, with: event)
-            isTrackingTouch = false
-        }
         func textViewDidChangeSelection(_ textView: UITextView) {
-            guard !suppressSelection else { return }
+            if isFirstResponder { onInteraction() }
             guard let (sel, rawRect) = selectedContent, let overlay = superview else {
-                if isFirstResponder { onSelection("", nil, nil) }
+                onSelection("", nil, nil)
                 return
             }
             onInteraction()
-            onSelect(self)
             let rect = rawRect.isNull || rawRect.isEmpty ? bounds : rawRect
             guard !rect.isNull, overlay.bounds.width > 0, overlay.bounds.height > 0 else { return }
             let loc = convert(rect, to: overlay), (ow, oh) = (overlay.bounds.width, overlay.bounds.height)
