@@ -79,6 +79,8 @@ final class OnboardingUITests: XCTestCase {
         let inactivityLimit: TimeInterval = 360 // Same bound as the existing CI app launch.
         var deadline = Date().addingTimeInterval(inactivityLimit)
         var handled: String?
+        var demoRecording: Process?
+        let demoMovie = channel.appendingPathComponent("demo.mov")
         var recordedUnreachable = Set<String>()
         while app.state != .notRunning, Date() < deadline {
             guard let data = try? Data(contentsOf: requestURL),
@@ -106,6 +108,19 @@ final class OnboardingUITests: XCTestCase {
             }
             var response: [String: Any] = ["token": token]
             switch action {
+            case "demo-start-recording":
+                let r = app.windows.matching(identifier: id).firstMatch.frame.integral
+                let recorder = Process()
+                recorder.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                recorder.arguments = ["-x", "-v", "-C", "-R" + [r.minX, r.minY, r.width, r.height].map { String(Int($0)) }.joined(separator: ","), demoMovie.path]
+                try? recorder.run()
+                demoRecording = recorder
+            case "demo-end-recording":
+                if let recorder = demoRecording, recorder.isRunning {
+                    recorder.interrupt()
+                    for _ in 0..<30 where recorder.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+                }
+                response["movie"] = demoMovie.path
             case "screenshot":
                 let attachment = XCTAttachment(screenshot: app.screenshot())
                 attachment.name = id
@@ -154,7 +169,7 @@ final class OnboardingUITests: XCTestCase {
                 }
                 let start = element.coordinate(withNormalizedOffset: CGVector(dx: positions[0], dy: 0.5))
                 let end = element.coordinate(withNormalizedOffset: CGVector(dx: positions[1], dy: 0.5))
-                start.press(forDuration: 0.1, thenDragTo: end)
+                start.press(forDuration: 0.15, thenDragTo: end, withVelocity: XCUIGestureVelocity(rawValue: 190), thenHoldForDuration: 0.2)
             case "copy-selection":
                 app.typeKey("c", modifierFlags: .command)
             case "click-control-center":
@@ -216,7 +231,7 @@ final class OnboardingUITests: XCTestCase {
                         throw DriverFailure(errorDescription: "Window drag left the test window")
                     }
                     let end = origin.withOffset(CGVector(dx: endPoint.x, dy: endPoint.y))
-                    start.press(forDuration: 0.1, thenDragTo: end)
+                    start.press(forDuration: 0.15, thenDragTo: end, withVelocity: XCUIGestureVelocity(rawValue: 190), thenHoldForDuration: 0.2)
                 }
             case "save-pdf":
                 let folder = try XCTUnwrap(request["value"])

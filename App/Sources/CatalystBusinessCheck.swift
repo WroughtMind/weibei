@@ -672,6 +672,7 @@ enum CatalystBusinessCheck {
             result["contextual_picker_layout"] = try await verifyContextualPickerAlignment(store, in: noteEditor.window!, noteEditor: noteEditor)
             try check("material_and_note_pickers_align", true)
             if scenario == "picker" {
+                try await capturePickerDemo(store, in: noteEditor.window!)
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
@@ -1237,6 +1238,76 @@ enum CatalystBusinessCheck {
         try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
         try await dragAndCopy(rect(title, in: window), containing: chineseTitle)
         _ = try await ui("screenshot", "Selected Chinese image title")
+    }
+
+    private static func capturePickerDemo(_ store: WorkspaceStore, in window: UIWindow) async throws {
+        let courses = ["平台经济学", "计量经济学", "网络科学", "投资学", "机制设计", "货币与银行", "数据分析", "经济史"]
+        let materials = [["网络产品定价与兼容性", "双边平台的价格结构"], ["线性回归的识别条件"], ["网络结构与扩散", "图上的随机游走"], ["组合风险与收益"], ["拍卖与匹配"], ["信用创造与资产负债表"], ["时间序列分析"], ["商业城市的兴起"]]
+        store.courses = courses.enumerated().map { Course(title: $0.element, colorIndex: $0.offset) }
+        var items: [StudyItem] = []
+        for (index, course) in store.courses.enumerated() {
+            for title in materials[index] {
+                items.append(StudyItem(id: UUID().uuidString, title: title, subtitle: "", kind: .pdf, urlPath: nil, isSample: false,
+                                       storage: .courseOwned(ownerCourseID: course.id, relativePath: title + ".pdf")))
+            }
+            let title = materials[index][0] + " · 课堂笔记"
+            items.append(StudyItem(id: UUID().uuidString, title: title, subtitle: "", kind: .markdown, urlPath: nil, isSample: false, isNotebookNote: true,
+                                   customDisplayTitle: title, storage: .courseOwned(ownerCourseID: course.id, relativePath: title + ".md")))
+        }
+        store.importedItems.append(contentsOf: items)
+        store.setInterfaceLanguage(.chinese)
+        store.appearanceStyle = .paperInk
+        store.appearancePreference = .light
+        store.paneState.setDocumentPanes(reader: true, agent: false, notes: true)
+        store.showContextualBrowser(.material)
+        store.showContextualBrowser(.note)
+        try await sleep(750)
+        let split = try unwrap(first(StableDocumentSplitView.self, in: window), "split")
+        let host = try unwrap(split.roleHosts[.reader], "read pane")
+        func drag(to fraction: CGFloat) async throws {
+            let divider = try unwrap(split.dividerViews.first(where: { !$0.isHidden && $0.bounds.width > 0 }), "visible divider")
+            let r = rect(divider, in: window)
+            let target = window.bounds.width * fraction
+            let delta = target - r.midX
+            let before = host.bounds.width
+            let coordinates = [r.midX, r.midY, delta, 0].map { String(Double($0)) }.joined(separator: ",")
+            _ = try await ui("drag-window-point", "SceneWindow", value: coordinates)
+            try await until("divider moved towards requested column count") { abs(host.bounds.width - before) > abs(delta) * 0.40 }
+            try await sleep(400)
+        }
+        try await drag(to: 0.75)
+        try snap(window, "demo-light.png")
+        store.appearancePreference = .dark
+        try await sleep(600)
+        try snap(window, "demo-dark.png")
+
+        let output = LabMetrics.directory.appendingPathComponent("demo-frames")
+        try mkdir(output)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: window.bounds.size, format: format)
+        let started = CACurrentMediaTime()
+        let capture = Task { @MainActor in
+            while !Task.isCancelled {
+                let time = Int((CACurrentMediaTime() - started) * 1000)
+                let frame = renderer.jpegData(withCompressionQuality: 0.84) { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+                }
+                try frame.write(to: output.appendingPathComponent(String(format: "%08d.jpg", time)))
+                try await sleep(35)
+            }
+        }
+        defer { capture.cancel() }
+        _ = try await ui("demo-start-recording", "SceneWindow")
+        try await sleep(400)
+        try await drag(to: 0.34)
+        try await drag(to: 0.75)
+        try await sleep(450)
+        let response = try await ui("demo-end-recording", "SceneWindow")
+        if let path = response["movie"] as? String, FileManager.default.fileExists(atPath: path) {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: LabMetrics.directory.appendingPathComponent("demo-drag.mov"))
+        }
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {

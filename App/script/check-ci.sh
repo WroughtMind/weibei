@@ -18,6 +18,10 @@ python3 App/script/business-server.py --output "$CHECK_DIR" > "$CHECK_DIR/server
 server_pid=$!
 mkdir -p App/Evidence
 save_evidence() {
+  if [[ -d "${CHECK_SUPPORT:-$CHECK_DIR}/Results/demo-frames" ]]; then cp -R "${CHECK_SUPPORT:-$CHECK_DIR}/Results/demo-frames" App/Evidence/ci-demo-frames; fi
+  for asset in demo-light.png demo-dark.png demo-drag.mov; do
+    [[ ! -f "${CHECK_SUPPORT:-$CHECK_DIR}/Results/$asset" ]] || cp "${CHECK_SUPPORT:-$CHECK_DIR}/Results/$asset" "App/Evidence/ci-$asset"
+  done
   kill "$server_pid" 2>/dev/null || true
   for file in "$CHECK_DIR/server.log" "$CHECK_DIR/requests.jsonl" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/latest.json" \
