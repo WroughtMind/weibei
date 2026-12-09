@@ -65,6 +65,7 @@ private struct SettingsPanelViewportProbe: UIViewRepresentable {
 struct SettingsView: View {
     @EnvironmentObject var store: WorkspaceStore
     @EnvironmentObject private var updateService: WeiBeiUpdateService
+    var translationPreferences = ReaderTranslationPreferences()
     @StateObject var oauthService = AgentAccountService.shared
     private struct FeedbackState {
         var presented = false, dragOffset = CGSize.zero, title = "", body = ""
