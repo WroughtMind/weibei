@@ -407,7 +407,17 @@ final class AgentVisualizationSizingTests: XCTestCase {
 
     @MainActor
     func testGenUIHeightShrinksWhenACompressedPaneReopens() async throws {
-        let (webView, router) = try await loadGenUI(width: 72, height: 180, immediateAnimationFrames: true)
+        let (webView, router) = try await loadGenUI(width: 72, height: 180)
+        // WebKit delivers ResizeObserver during rendering. Mount the view as it is in the app.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 240),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let host = try XCTUnwrap(window.contentView)
+        host.addSubview(webView)
+        window.orderBack(nil)
+        defer {
+            webView.removeFromSuperview()
+            window.orderOut(nil)
+        }
         let heightProbe = GenUIHeightProbe()
         router.onMessage = { heightProbe.handle($0) }
         defer { router.onMessage = nil }
