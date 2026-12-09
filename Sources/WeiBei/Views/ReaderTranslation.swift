@@ -17,8 +17,8 @@ struct ReaderTranslationPreferences: DynamicProperty {
     }
 
     @MainActor
-    func service(in store: WorkspaceStore, selectedConnection: String? = nil) -> ReaderTranslationService? {
-        let id = selectedConnection ?? connectionID, targetID = languageID.isEmpty ? store.interfaceLanguage.rawValue : languageID
+    func service(in store: WorkspaceStore) -> ReaderTranslationService? {
+        let id = connectionID, targetID = languageID.isEmpty ? store.interfaceLanguage.rawValue : languageID
         let target = Locale(identifier: "en").localizedString(forIdentifier: targetID) ?? targetID
         let cfg: (AgentProviderID, String, String, AgentAuthMethod)? = id.isEmpty
             ? (store.agentProviderID, store.modelName, store.agentBaseURL, store.agentAuthMethod)
@@ -48,7 +48,7 @@ enum ReaderTranslationProblem: Error, Equatable {
 
     func message(_ language: WeiBeiInterfaceLanguage) -> String {
         let pair: (String, String) = switch self {
-        case .missingConnection: ("翻译连接不可用。请在翻译菜单中选择连接。", "The translation connection is unavailable. Choose a connection in the translation menu.")
+        case .missingConnection: ("翻译连接不可用。请右键点「译」选择连接。", "The translation connection is unavailable. Right-click Translate to choose a connection.")
         case .connectionChanged: ("翻译连接已变更。", "The translation connection has changed.")
         case .missingModel: ("请先为翻译连接选择模型。", "Choose a model for the translation connection.")
         case .unauthorized: ("翻译服务未通过验证，请检查连接凭据。", "The translation service could not authenticate. Check the connection credentials.")
@@ -63,69 +63,6 @@ enum ReaderTranslationProblem: Error, Equatable {
 }
 
 enum ReaderTranslationStatus: Equatable { case idle, translating, noText, ready, failed(ReaderTranslationProblem) }
-
-struct ReaderTranslationMenu: View {
-    @EnvironmentObject private var store: WorkspaceStore
-    private var preferences = ReaderTranslationPreferences()
-    @Binding var enabled: Bool
-    @Binding var presented: Bool
-    var status: ReaderTranslationStatus
-    var retry: () -> Void
-    var onConnectionChange: (ReaderTranslationService?) -> Void
-    var showsLabel = false
-
-    init(
-        enabled: Binding<Bool>, presented: Binding<Bool>, status: ReaderTranslationStatus,
-        retry: @escaping () -> Void, onConnectionChange: @escaping (ReaderTranslationService?) -> Void, showsLabel: Bool = false
-    ) {
-        (_enabled, _presented, self.status, self.retry, self.onConnectionChange, self.showsLabel) =
-            (enabled, presented, status, retry, onConnectionChange, showsLabel)
-    }
-
-    private var problem: ReaderTranslationProblem? { if case let .failed(p) = status { p } else { nil } }
-
-    var body: some View {
-        Button { presented.toggle() } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "character.bubble")
-                if showsLabel { Text(store.ui("双语", "Bilingual")) }
-            }
-            .weiBeiText(13, weight: .medium).foregroundStyle(enabled ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk)
-            .padding(.horizontal, showsLabel ? 6 : 0).frame(minWidth: 24, minHeight: 24).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).accessibilityLabel(Text(store.ui("双语阅读", "Bilingual reading")))
-        .accessibilityValue(enabled ? store.ui("开启", "On") : store.ui("关闭", "Off"))
-        .help(problem?.message(store.interfaceLanguage) ?? store.ui("双语阅读", "Bilingual reading"))
-        .popover(isPresented: $presented) {
-            let lang = preferences.language.wrappedValue, conn = preferences.connection.wrappedValue
-            let statusNote: String? = !enabled
-                ? store.ui("开启后，当前阅读位置的文字会发给所选服务。", "When on, text at the current reading position is sent to the selected service.")
-                : status == .translating ? store.ui("正在翻译…", "Translating…")
-                : status == .noText ? store.ui("当前阅读位置没有可翻译的段落。", "There are no translatable paragraphs at the current reading position.") : nil
-            VStack(alignment: .leading, spacing: 12) {
-                Toggle(store.ui("双语阅读", "Bilingual reading"), isOn: $enabled).toggleStyle(.switch).controlSize(.small)
-                Picker(store.ui("译为", "Translate to"), selection: preferences.language) {
-                    Text(store.ui("跟随界面语言", "Interface language")).tag("")
-                    ForEach(preferences.choices + (!lang.isEmpty && !preferences.choices.contains(lang) ? [lang] : []), id: \.self) { Text(Locale(identifier: $0).localizedString(forIdentifier: $0) ?? $0).tag($0) }
-                }
-                Picker(store.ui("连接", "Connection"), selection: Binding(get: { conn }, set: { id in
-                    preferences.connection.wrappedValue = id
-                    onConnectionChange(preferences.service(in: store, selectedConnection: id))
-                })) {
-                    Text(store.ui("当前模型连接", "Current model connection")).tag("")
-                    ForEach(store.agentCredentialProfiles) { Text($0.name).tag($0.id.uuidString) }
-                    if !conn.isEmpty, !store.agentCredentialProfiles.contains(where: { $0.id.uuidString == conn }) {
-                        Text(store.ui("连接不可用", "Connection unavailable")).tag(conn)
-                    }
-                }
-                Button(store.ui("管理模型连接…", "Manage model connections…")) { (presented, store.settingsPresented) = (false, true) }
-                    .buttonStyle(.plain).foregroundStyle(WeiBeiTheme.link)
-                if let statusNote { Text(statusNote).foregroundStyle(WeiBeiTheme.secondaryInk) }
-                else if enabled, let problem { ReaderTranslationProblemView(problem: problem, retry: retry) }
-            }.weiBeiText(12).padding(14).frame(width: 300).environmentObject(store)
-        }
-    }
-}
 
 struct ReaderTranslationProblemView: View {
     @EnvironmentObject private var store: WorkspaceStore
@@ -157,6 +94,23 @@ struct ReaderSelectionTranslationButton: View {
                 revision: item.contentRevision, selection: selection, anchor: anchor, service: preferences.service(in: store))
             store.dismissFloatingSelectionAgent()
         } label: { Text(store.ui("译", "Translate")) }.accessibilityLabel(Text(label)).help(label)
+        .contextMenu {
+            Picker(store.ui("译为", "Translate to"), selection: preferences.language) {
+                Text(store.ui("跟随界面语言", "Interface language")).tag("")
+                let saved = preferences.language.wrappedValue
+                ForEach(preferences.choices + (!saved.isEmpty && !preferences.choices.contains(saved) ? [saved] : []), id: \.self) {
+                    Text(Locale(identifier: $0).localizedString(forIdentifier: $0) ?? $0).tag($0)
+                }
+            }
+            Picker(store.ui("连接", "Connection"), selection: preferences.connection) {
+                Text(store.ui("当前模型连接", "Current model connection")).tag("")
+                ForEach(store.agentCredentialProfiles) { Text($0.name).tag($0.id.uuidString) }
+                let saved = preferences.connection.wrappedValue
+                if !saved.isEmpty, !store.agentCredentialProfiles.contains(where: { $0.id.uuidString == saved }) {
+                    Text(store.ui("连接不可用", "Connection unavailable")).tag(saved)
+                }
+            }
+        }
     }
 }
 

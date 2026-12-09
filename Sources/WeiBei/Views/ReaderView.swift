@@ -403,7 +403,7 @@ struct ReaderView: View {
         var pendingVisibleLocation: WebReaderContentRailActiveChange?, pendingActiveCommit: Task<Void, Never>?
     }
     private struct TranslationState {
-        var menuPresented = false, bilingualMaterialID: String?, bilingualConnection: ReaderTranslationService?
+        var bilingualMaterialID: String?, bilingualConnection: ReaderTranslationService?
         var attempt = UUID(), webStatus: ReaderTranslationStatus = .idle
         var pdfPage: (itemID: String, revision: UInt64, page: ReaderPDFTranslationPage)?
         var pdfResult: PDFTranslationResult?, bilingualPDFParagraphPositions: [Int: Int] = [:]
@@ -588,7 +588,7 @@ struct ReaderView: View {
         html = HTMLState(contentRailActiveID: store.readerLocationID)
         let isVirtualPDF = store.selectedMaterialItem?.kind == .pdf && store.selectedMaterialItem?.url == nil
         (pdf.pageIndex, pdf.pageCount, pdf.hasSelectableText, pdf.documentUnreadable) = (0, isVirtualPDF ? 1 : 0, isVirtualPDF ? true : nil, false)
-        (pdf.contentRailItems, pdf.railTargetPageIndex, pdf.railHoveredPageIndex, tr.menuPresented) = ([], nil, nil, false)
+        (pdf.contentRailItems, pdf.railTargetPageIndex, pdf.railHoveredPageIndex) = ([], nil, nil)
         tr.bilingualPDFParagraphPositions.removeAll()
         setBilingualReading(false)
         syncSelectedMaterialLocation()
@@ -680,10 +680,6 @@ struct ReaderView: View {
             if !railOnly {
                 if store.selectedMaterialItem?.kind == .pdf {
                     pdfFloatingControls.padding(.trailing, 10).padding(.bottom, 12).transition(WeiBeiTransition.floating)
-                } else if supportsBilingualReading {
-                    translationMenu(showsLabel: true).padding(3)
-                        .weibeiEtchedBackground(fill: WeiBeiTheme.paperRaised, stroke: WeiBeiTheme.hairline.opacity(0.24), cornerRadius: 8)
-                        .padding(.trailing, 10).padding(.bottom, 12)
                 }
                 if !pdfBilingualEnabled, pdf.hasSelectableText == false {
                     HStack(spacing: 7) {
@@ -984,14 +980,6 @@ struct ReaderView: View {
         } else { nil }
     }
 
-    private func translationMenu(showsLabel: Bool = false) -> some View {
-        ReaderTranslationMenu(
-            enabled: Binding(get: { bilingualEnabled }, set: setBilingualReading), presented: $tr.menuPresented,
-            status: translationStatus, retry: { refreshTranslation(using: translationService) },
-            onConnectionChange: refreshTranslation(using:), showsLabel: showsLabel
-        )
-    }
-
     private var pdfFloatingControls: some View {
         let shape = RoundedRectangle(cornerRadius: 8), exp = pdf.controlsExpanded, hov = pdf.controlsHovering
         return ViewThatFits(in: .horizontal) {
@@ -1045,7 +1033,6 @@ struct ReaderView: View {
             .accessibilityLabel(Text(store.ui("切换 PDF 浏览方式，当前\(modeLabel)", "Switch PDF browsing mode. Current: \(modeLabel)")))
             .help(store.ui("切换到\(pdf.browseMode.toggled.help(language: store.interfaceLanguage))", "Switch to \(pdf.browseMode.toggled.help(language: store.interfaceLanguage))"))
         }
-        if supportsBilingualReading { translationMenu(showsLabel: !compact) }
         if (pdf.browseMode == .page || pdfBilingualEnabled), pdf.pageCount > 1 {
             Group {
                 if !compact { Rectangle().fill(WeiBeiTheme.hairline.opacity(0.55)).frame(width: 1, height: 16).padding(.horizontal, 2) }
