@@ -48,7 +48,7 @@ enum ReaderTranslationProblem: Error, Equatable {
 
     func message(_ language: WeiBeiInterfaceLanguage) -> String {
         let pair: (String, String) = switch self {
-        case .missingConnection: ("翻译连接不可用。请右键点「译」选择连接。", "The translation connection is unavailable. Right-click Translate to choose a connection.")
+        case .missingConnection: ("翻译连接不可用。请在「设置 → 对话 → 划词翻译」中选择模型连接。", "The translation connection is unavailable. Choose a model connection in Settings → Chat → Selection Translation.")
         case .connectionChanged: ("翻译连接已变更。", "The translation connection has changed.")
         case .missingModel: ("请先为翻译连接选择模型。", "Choose a model for the translation connection.")
         case .unauthorized: ("翻译服务未通过验证，请检查连接凭据。", "The translation service could not authenticate. Check the connection credentials.")
@@ -94,23 +94,6 @@ struct ReaderSelectionTranslationButton: View {
                 revision: item.contentRevision, selection: selection, anchor: anchor, service: preferences.service(in: store))
             store.dismissFloatingSelectionAgent()
         } label: { Text(store.ui("译", "Translate")) }.accessibilityLabel(Text(label)).help(label)
-        .contextMenu {
-            Picker(store.ui("译为", "Translate to"), selection: preferences.language) {
-                Text(store.ui("跟随界面语言", "Interface language")).tag("")
-                let saved = preferences.language.wrappedValue
-                ForEach(preferences.choices + (!saved.isEmpty && !preferences.choices.contains(saved) ? [saved] : []), id: \.self) {
-                    Text(Locale(identifier: $0).localizedString(forIdentifier: $0) ?? $0).tag($0)
-                }
-            }
-            Picker(store.ui("连接", "Connection"), selection: preferences.connection) {
-                Text(store.ui("当前模型连接", "Current model connection")).tag("")
-                ForEach(store.agentCredentialProfiles) { Text($0.name).tag($0.id.uuidString) }
-                let saved = preferences.connection.wrappedValue
-                if !saved.isEmpty, !store.agentCredentialProfiles.contains(where: { $0.id.uuidString == saved }) {
-                    Text(store.ui("连接不可用", "Connection unavailable")).tag(saved)
-                }
-            }
-        }
     }
 }
 
