@@ -223,15 +223,32 @@ struct CatalystFullScreenToolbar: View {
     }
 }
 
-struct CatalystReaderToolbarPlacement: ViewModifier {
+struct CatalystPaneToolbarPlacement: ViewModifier {
     static let minimumGap: CGFloat = 12
     @State private var overlap: CGFloat = 0
 
     func body(content: Content) -> some View {
-        Surface(controls: content)
+        content
             .padding(.top, overlap + Self.minimumGap)
             .background { Anchor(overlap: $overlap).allowsHitTesting(false) }
     }
+
+    private struct Anchor: UIViewRepresentable {
+        @Binding var overlap: CGFloat
+        func makeUIView(context: Context) -> PaneToolbarAnchorView {
+            let v = PaneToolbarAnchorView()
+            v.isUserInteractionEnabled = false
+            return v
+        }
+        func updateUIView(_ view: PaneToolbarAnchorView, context: Context) {
+            view.measured = { if overlap != $0 { overlap = $0 } }
+            view.setNeedsLayout()
+        }
+    }
+}
+
+struct CatalystReaderToolbarSurface: ViewModifier {
+    func body(content: Content) -> some View { Surface(controls: content) }
 
     private struct Surface<Controls: View>: UIViewControllerRepresentable {
         let controls: Controls
@@ -246,29 +263,16 @@ struct CatalystReaderToolbarPlacement: ViewModifier {
             uiViewController.host.sizeThatFits(in: proposal.replacingUnspecifiedDimensions(by: UIView.layoutFittingExpandedSize))
         }
     }
-
-    private struct Anchor: UIViewRepresentable {
-        @Binding var overlap: CGFloat
-        func makeUIView(context: Context) -> ReaderToolbarAnchorView {
-            let v = ReaderToolbarAnchorView()
-            v.isUserInteractionEnabled = false
-            return v
-        }
-        func updateUIView(_ view: ReaderToolbarAnchorView, context: Context) {
-            view.measured = { if overlap != $0 { overlap = $0 } }
-            view.setNeedsLayout()
-        }
-    }
 }
 
-final class ReaderToolbarAnchorView: UIView {
+final class PaneToolbarAnchorView: UIView {
     var measured: ((CGFloat) -> Void)?
     override func didMoveToWindow() { super.didMoveToWindow(); setNeedsLayout() }
     override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); setNeedsLayout() }
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let pane = ancestor(of: PersistentPaneHost.Container.self) else { return }
-        pane.readerToolbarAnchor = self
+        pane.paneToolbarAnchor = self
         measure(in: pane)
     }
     func measure(in pane: PersistentPaneHost.Container) {
@@ -446,7 +450,7 @@ struct PersistentPaneHost: UIViewRepresentable {
 
     final class Container: UIView {
         var onAttachment: (() -> Void)?
-        weak var readerToolbarAnchor: ReaderToolbarAnchorView?
+        weak var paneToolbarAnchor: PaneToolbarAnchorView?
         fileprivate weak var readerToolbarSurface: ReaderToolbarSurfaceView?
         var fullScreenToolbarHeight: CGFloat = 0 { didSet { if fullScreenToolbarHeight != oldValue { setNeedsLayout() } } }
         private let toolbarFade: CAGradientLayer = {
@@ -472,7 +476,7 @@ struct PersistentPaneHost: UIViewRepresentable {
         private func clearMask() { if layer.mask != nil { (layer.mask, lastFadeTop) = (nil, -1) } }
         override func layoutSubviews() {
             super.layoutSubviews()
-            readerToolbarAnchor?.measure(in: self)
+            paneToolbarAnchor?.measure(in: self)
             guard let window, window.windowScene?.titlebar?.toolbar != nil, bounds.height > 0 else { return clearMask() }
             let top = workspaceToolbarOverlap(fullScreenHeight: fullScreenToolbarHeight)
             guard top > 0 else { return clearMask() }

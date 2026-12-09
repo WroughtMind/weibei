@@ -213,11 +213,15 @@ struct NotePaneView: View {
                 if !showsPaneHeader && hasNoteContent && !railOnly {
                     ZStack(alignment: .top) {
                         ImmersiveHoverTitleView(mark: "NOTE", title: store.agentNoteTitle, appearanceMode: store.appearanceMode,
-                                                isPinned: store.notebookCreationDraft != nil, reorderRole: reorderRole, titleRename: noteTabRename) { noteHeaderActions }
+                                                isPinned: store.notebookCreationDraft != nil, reorderRole: reorderRole,
+                                                alignsWithPaperTabs: paneState.showReader && store.hasReaderPaperTabs, titleRename: noteTabRename) { noteHeaderActions }
                         if let draft = store.notebookCreationDraft {
                             NotebookCreationPanel(draft: draft).padding(.horizontal, 10).frame(width: 420, height: 34).padding(.top, 42).transition(WeiBeiTransition.floating)
                         }
                     }
+#if targetEnvironment(macCatalyst)
+                    .modifier(CatalystPaneToolbarPlacement())
+#endif
                 }
             }
         }
@@ -597,7 +601,11 @@ struct AgentPaneView: View {
                     if showsPaneHeader {
                         LinearGradient(colors: [WeiBeiTheme.glassHighlight.opacity(0.18), .clear], startPoint: .top, endPoint: .bottom).frame(height: 10).allowsHitTesting(false)
                     } else if !railOnly {
-                        ImmersiveHoverTitleView(mark: "CHAT", title: store.agentConversationSubtitle, appearanceMode: store.appearanceMode, reorderRole: reorderRole) { sessionMenu }
+                        ImmersiveHoverTitleView(mark: "CHAT", title: store.agentConversationSubtitle, appearanceMode: store.appearanceMode, reorderRole: reorderRole,
+                                                alignsWithPaperTabs: paneState.showReader && store.hasReaderPaperTabs) { sessionMenu }
+#if targetEnvironment(macCatalyst)
+                            .modifier(CatalystPaneToolbarPlacement())
+#endif
                     }
                 }
                 .onChange(of: store.messages.map(\.id)) { oldIDs, newIDs in

@@ -526,6 +526,14 @@ enum CatalystBusinessCheck {
                             "toolbar reading gradient disappeared during hover")
             }
             let readerHover = try await verifyReaderToolbarHover(store, in: window, toolbarBottom: toolbarBottom)
+            let probes = try ["READ", "CHAT", "NOTE"].map { mark in
+                try unwrap(first(HoverPassThroughRegion.Probe.self, in: window) {
+                    $0.accessibilityIdentifier == "\(mark)-title-hover" && !$0.bounds.isEmpty
+                }, "\(mark) hover target is missing")
+            }
+            let tops = probes.map { rect($0, in: window).minY }
+            try require(tops.allSatisfy { abs($0 - tops[0]) <= 1 / window.traitCollection.displayScale },
+                        "Pane title hover targets have different top edges: \(tops)")
             try require(hosts.map { rect($0, in: window) } == initialFrames && scrollViews.map(\.contentOffset) == initialOffsets, "reading viewport moved during the toolbar handoff")
             try check(name, Set(states.compactMap { $0["content_layout_rect"] }).count == 1)
             return readerHover
@@ -1072,7 +1080,7 @@ enum CatalystBusinessCheck {
     ) async throws -> [String: Any] {
         let probe = try unwrap(first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "READ-title-hover" && !$0.bounds.isEmpty }, "READ hover target is missing")
         let frame = rect(probe, in: window), gap = frame.minY - toolbarBottom, pixel = 1 / window.traitCollection.displayScale
-        let expectedGap = CatalystReaderToolbarPlacement.minimumGap + (hasPaperTabs ? 0 : ReaderMaterialTabs.titleOnlyTopInset)
+        let expectedGap = CatalystPaneToolbarPlacement.minimumGap + (hasPaperTabs ? 0 : ReaderMaterialTabs.titleOnlyTopInset)
         try require(abs(gap - expectedGap) <= pixel, "READ gap is \(gap), expected \(expectedGap): \(frame), bottom \(toolbarBottom)")
 
         let action = "contextual-material-list-button", readPoint = CGPoint(x: frame.midX, y: frame.midY)
