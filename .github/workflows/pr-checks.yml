@@ -58,6 +58,7 @@ jobs:
       data_safety: ${{ steps.scope.outputs.data_safety }}
       tools: ${{ steps.scope.outputs.tools }}
       website: ${{ steps.scope.outputs.website }}
+      catalyst_matrix: ${{ steps.scope.outputs.catalyst_matrix }}
       native_input_key: ${{ steps.native.outputs.key }}
       native_reuse_run: ${{ steps.native.outputs.reused_run }}
 
@@ -84,6 +85,12 @@ jobs:
           scopes="$(./script/ci_changed_scopes.sh "$base" "$HEAD_SHA")"
           printf '%s\n' "$scopes"
           printf '%s\n' "$scopes" >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]] || grep -qx 'release=true' <<< "$scopes"; then
+            catalyst_matrix='[{"arch":"arm64","runner":"macos-26"},{"arch":"x86_64","runner":"macos-26-intel"}]'
+          else
+            catalyst_matrix='[{"arch":"arm64","runner":"macos-26"}]'
+          fi
+          printf 'catalyst_matrix=%s\n' "$catalyst_matrix" >> "$GITHUB_OUTPUT"
 
       - name: 验证工作流触发范围
         run: |
@@ -243,11 +250,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-26
-          - arch: x86_64
-            runner: macos-26-intel
+        include: ${{ fromJSON(needs.scope.outputs.catalyst_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
@@ -377,11 +380,12 @@ jobs:
 
       - name: 通过唯一入口构建正式 Catalyst 应用
         id: compile
+        if: needs.scope.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
         run: ./script/build_and_run.sh package
 
       - name: 确认未重复编译验收依赖
         id: reuse
-        if: needs.scope.outputs.acceptance == 'true' || github.event_name == 'workflow_dispatch'
+        if: (needs.scope.outputs.acceptance == 'true' && needs.scope.outputs.release == 'true') || github.event_name == 'workflow_dispatch'
         run: python3 script/check_build_reuse.py ".build/catalyst-$WEIBEI_TARGET_ARCH-Release/build-1.log" ".build/catalyst-$WEIBEI_TARGET_ARCH-Release/build-0.log"
 
       - name: 检查聊天格式、原样代码与标准用例
@@ -392,6 +396,7 @@ jobs:
 
       - name: 逐架构验证正式应用启动
         id: launch
+        if: needs.scope.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
         run: |
           swiftc App/WindowBridge/WindowBridgeContract.swift script/check_window_hover.swift -o "$RUNNER_TEMP/check-window-hover"
           "$RUNNER_TEMP/check-window-hover" "dist/魏碑.app/Contents/PlugIns/WeiBeiWindowBridge.bundle"

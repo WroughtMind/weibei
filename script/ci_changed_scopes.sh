@@ -64,7 +64,7 @@ classify_path() {
   esac
 
   case "$path" in
-    VERSION|.github/actions/*|.github/workflows/diagnose.yml|script/ci_cache_key.py|script/timed_run.py|script/verify_built_app.py|Package.swift|Package.resolved|package.json|package-lock.json|.github/workflows/release.yml|App/project.yml|App/WeiBei.xcodeproj/*|App/Config/*|App/Resources/*|App/script/*|script/verify_app_launch.sh|script/verify_update_installation.py|script/package_size.py|script/check_package_size_policy.py|script/build_number.py|script/check_build_number.py|script/check_build_info.swift|script/build_and_run.sh|script/build_release_dmg.sh|script/dmg/*|Sources/WeiBeiDev/*|PRIVACY.md|THIRD_PARTY_NOTICES.md|ASSET_ATTRIBUTIONS.md|DesignSystem/assets/app-icon/*|DesignSystem/assets/dmg/*|DesignSystem/scripts/*|Config/*|*.entitlements|*/Info.plist)
+    .github/actions/*|.github/workflows/diagnose.yml|script/ci_cache_key.py|script/timed_run.py|script/verify_built_app.py|Package.swift|Package.resolved|package.json|package-lock.json|.github/workflows/release.yml|App/project.yml|App/WeiBei.xcodeproj/*|App/Config/*|App/Resources/*|App/script/*|script/verify_app_launch.sh|script/verify_update_installation.py|script/package_size.py|script/check_package_size_policy.py|script/build_number.py|script/check_build_number.py|script/check_build_info.swift|script/build_and_run.sh|script/build_release_dmg.sh|script/dmg/*|Sources/WeiBeiDev/*|PRIVACY.md|THIRD_PARTY_NOTICES.md|ASSET_ATTRIBUTIONS.md|DesignSystem/assets/app-icon/*|DesignSystem/assets/dmg/*|DesignSystem/scripts/*|Config/*|*.entitlements|*/Info.plist)
       release=true
       ;;
   esac
@@ -138,7 +138,8 @@ if [[ "${1:-}" == "--self-check" ]]; then
   expect_scopes "release tools" "DesignSystem/scripts/build-icns.ts"
   expect_scopes "code agent editor release acceptance tools" "package.json" "package-lock.json"
   expect_scopes "" "script/release.py" "script/release_candidate.py" "script/verify_public_release.py"
-  expect_scopes "release" "VERSION" "script/build_release_dmg.sh"
+  expect_scopes "" "VERSION"
+  expect_scopes "release" "script/build_release_dmg.sh"
   expect_scopes "acceptance" "App/UITests/OnboardingUITests.swift"
   expect_scopes "website" "DesignSystem/08-implementation/tokens.json" "script/build_motion_tokens.mjs"
   expect_scopes "code acceptance website" "Sources/WeiBeiCore/MotionTokens.swift"
@@ -156,7 +157,6 @@ fi
 while IFS= read -r -d '' path; do
   if [[ "$path" == package.json || "$path" == package-lock.json ]] &&
     python3 "$(dirname "${BASH_SOURCE[0]}")/ci_metadata.py" "$1" "$2" "$path"; then
-    release=true
     continue
   fi
   classify_path "$path"

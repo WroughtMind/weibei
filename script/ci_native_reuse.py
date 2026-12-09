@@ -67,15 +67,18 @@ def prior_native_run(api, pr, run_number, key, acceptance, release):
         return None
 
     stamp = STAMP + key
-    required = {stamp, '通过唯一入口构建正式 Catalyst 应用', '逐架构验证正式应用启动'}
+    required = {stamp}
     if acceptance:
-        required.update({'记录系统原生全屏对照', '在当前架构的真实 Catalyst 进程检查会话', '确认未重复编译验收依赖'})
+        required.update({'记录系统原生全屏对照', '在当前架构的真实 Catalyst 进程检查会话'})
     if release:
-        required.add('生成并挂载验收当前架构安装包')
+        required.update({'通过唯一入口构建正式 Catalyst 应用', '逐架构验证正式应用启动', '生成并挂载验收当前架构安装包'})
+    if acceptance and release:
+        required.add('确认未重复编译验收依赖')
 
     query = urlencode({'event': 'pull_request', 'status': 'completed', 'branch': pr['head']['ref'], 'per_page': 100})
     runs = api(f'actions/workflows/pr-checks.yml/runs?{query}', 'workflow_runs')
-    job_names = {f'Catalyst {arch} 构建、会话与安装包': runner for arch, runner in RUNNERS.items()}
+    arches = ('arm64', 'x86_64') if release else ('arm64',)
+    job_names = {f'Catalyst {arch} 构建、会话与安装包': RUNNERS[arch] for arch in arches}
     for run in sorted(runs, key=lambda item: item['run_number'], reverse=True):
         if (run['run_number'] >= run_number or (run.get('head_repository') or {}).get('id') != repo_id
                 or not any(pull['number'] == pr['number'] for pull in run['pull_requests'])):
