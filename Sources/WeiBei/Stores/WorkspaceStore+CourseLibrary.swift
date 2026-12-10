@@ -33,6 +33,17 @@ extension WorkspaceStore {
         return { [self] in (courses, resolvedCourseRootURLs, courseRootUnavailableReasons, importedItems, courseItemMemberships, noteBackingContentDigestsByItemID) = snap }
     }
 
+    func editCourseCard(_ id: UUID, title: String?, colorIndex: Int?) {
+        guard activeCourseRemovalTokens[id] == nil, let index = courses.firstIndex(where: { $0.id == id }) else { return }
+        var course = courses[index]
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { course.title = title }
+        if let colorIndex { course.colorIndex = colorIndex }
+        guard course != courses[index] else { return }
+        course.updatedAt = Date()
+        courses[index] = course
+        save()
+    }
+
     private func registerManagedCourse(id: UUID, title: String, relativePath: String, identity: ImportedFileIdentity, root: URL) -> Course {
         let course = Course(id: id, title: title, colorIndex: nextCourseColorIndex(), sourceRootRelativePath: relativePath, sourceRootIdentity: identity)
         courses.append(course)
@@ -1100,7 +1111,8 @@ extension WorkspaceStore {
             }
             guard existingManifest?.portableExport == nil else { continue }
             if let existingID = existingManifest?.courseID, let index = courses.firstIndex(where: { $0.id == existingID }) {
-                (courses[index].title, courses[index].sourceRootRelativePath, courses[index].sourceRootIdentity, resolvedCourseRootURLs[existingID]) = (name, name, identity, child)
+                if courses[index].title == courses[index].sourceRootRelativePath { courses[index].title = name }
+                (courses[index].sourceRootRelativePath, courses[index].sourceRootIdentity, resolvedCourseRootURLs[existingID]) = (name, identity, child)
                 ensureCourseScaffold(at: child)
                 continue
             }
