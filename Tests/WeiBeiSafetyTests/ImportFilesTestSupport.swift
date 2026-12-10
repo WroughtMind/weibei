@@ -62,14 +62,7 @@ extension WorkspaceStore {
     }
 
     func renameCourse(_ courseID: UUID, title rawTitle: String) {
-        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard activeCourseRemovalTokens[courseID] == nil,
-              !title.isEmpty,
-              let index = courses.firstIndex(where: { $0.id == courseID }),
-              courses[index].title != title else { return }
-        courses[index].title = title
-        courses[index].updatedAt = Date()
-        save()
+        editCourseCard(courseID, title: rawTitle, colorIndex: nil)
     }
 
     func assignItemIDs(_ itemIDs: Set<String>, to courseID: UUID) {

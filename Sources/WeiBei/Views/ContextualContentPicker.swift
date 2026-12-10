@@ -5,6 +5,9 @@ struct ContextualContentPicker: View {
     @EnvironmentObject private var store: WorkspaceStore
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     let kind: ContextualContentKind
+    @AppStorage("weibei.commonMaterialCardTitle") private var commonMaterialTitle = ""
+    @AppStorage("weibei.commonNoteCardTitle") private var commonNoteTitle = ""
+    @AppStorage("weibei.commonCardColor") private var commonColor = -1
     @State private var search: String
     @State private var ui = (courseEntry: nil as CourseProjectEntryPresentation?, searchFocused: false, focusRequest: 0)
 
@@ -117,13 +120,29 @@ struct ContextualContentPicker: View {
     }
 
     private func courseBlock(course: Course?, items: [StudyItem], showsEmptyMessage: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(course?.title ?? copy("通用笔记", "Common Notes", "通用资料", "Common Materials")).weiBeiText(14, weight: .semibold).lineLimit(2)
+        let defaultTitle = copy("通用笔记", "Common Notes", "通用资料", "Common Materials")
+        let commonTitle = isNote ? commonNoteTitle : commonMaterialTitle
+        let title = course?.title ?? (commonTitle.isEmpty ? defaultTitle : commonTitle)
+        let color = course.map { CourseCardPalette.index(for: $0.colorIndex) } ?? commonColor
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(title).weiBeiText(14, weight: .semibold).lineLimit(2)
                 Button { if isNote { store.createBlankNotebookNote(in: course?.id) } else { importFiles(into: course?.id) } } label: {
                     Image(systemName: "plus").weiBeiText(12, weight: .medium).frame(width: 24, height: 24)
                 }.buttonStyle(.plain).foregroundStyle(WeiBeiTheme.ink).accessibilityLabel(copy("新建笔记", "New Note", "导入资料", "Import Materials"))
                 Spacer(minLength: 0)
+                CourseCardEditButton(title: title, color: color, isCommon: course == nil) { name, index in
+                    if let course {
+                        store.editCourseCard(course.id, title: name, colorIndex: index)
+                    } else {
+                        if let name {
+                            let custom = name == defaultTitle ? "" : name
+                            if isNote { commonNoteTitle = custom } else { commonMaterialTitle = custom }
+                        }
+                        if let index { commonColor = index }
+                    }
+                }
+                .accessibilityIdentifier("edit-\(kind == .note ? "note" : "material")-card-\(course?.id.uuidString ?? "common")")
             }
             if isNote {
                 Button {
@@ -151,29 +170,107 @@ struct ContextualContentPicker: View {
             }
         }
         .foregroundStyle(WeiBeiTheme.ink).padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            let mode = store.appearanceMode
-            let shape = RoundedRectangle(cornerRadius: 8)
-            shape.fill(Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised(for: mode).withAlphaComponent(1)))
-                .overlay { shape.fill(Self.cardTint(index: course?.colorIndex, mode: mode)) }
-        }
+        .background { CourseCardBackground(color: color, mode: store.appearanceMode) }
         .geometryGroup()
     }
+}
 
-    // Each saved course index keeps its hue when the user changes appearance.
-    private static let cardColors: [(light: UInt32, dark: UInt32)] = [
-        (0xEAB5A2, 0x683C32), (0xACCCA3, 0x36563B),
-        (0xAAC5E7, 0x344D6F), (0xCFB6E1, 0x584267),
-        (0xEACA91, 0x66502D), (0x9ACFC6, 0x285956),
-        (0xE9B2C7, 0x693E52), (0xCCCE94, 0x51582F)
+enum CourseCardPalette {
+    static let preferenceKey = "weibei.courseCardSaturation"
+    static let defaultSaturation = 0.68
+    static let colors: [(zh: String, en: String, light: UInt32, dark: UInt32)] = [
+        ("陶红", "Clay", 0xEAB5A2, 0x683C32), ("松绿", "Pine", 0xACCCA3, 0x36563B),
+        ("雾蓝", "Blue", 0xAAC5E7, 0x344D6F), ("藤紫", "Violet", 0xCFB6E1, 0x584267),
+        ("琥珀", "Amber", 0xEACA91, 0x66502D), ("青碧", "Teal", 0x9ACFC6, 0x285956),
+        ("豆沙", "Rose", 0xE9B2C7, 0x693E52), ("橄榄", "Olive", 0xCCCE94, 0x51582F)
     ]
 
-    private static func cardTint(index: Int?, mode: WeiBeiAppearanceMode) -> Color {
-        guard let index else { return WeiBeiTheme.ink.opacity(mode.isDark ? 0.12 : 0.09) }
-        let count = cardColors.count
-        let pair = cardColors[(index % count + count) % count]
-        let tint = WeiBeiAccentColor(rawValue: mode.isDark ? pair.dark : pair.light)!
-        return Color(weiBeiNativeColor: tint.platformColor).opacity(0.80)
+    static func index(for stored: Int) -> Int { (stored % colors.count + colors.count) % colors.count }
+
+    static func fill(_ index: Int, mode: WeiBeiAppearanceMode, saturation: Double) -> Color {
+        let base = WeiBeiAccentColor(platformColor: WeiBeiNativePalette.paperRaised(for: mode).withAlphaComponent(1))!
+        let neutral = !colors.indices.contains(index)
+        let rgb: UInt32
+        if neutral {
+            rgb = WeiBeiAccentColor(platformColor: WeiBeiNativePalette.ink(for: mode))!.rawValue
+        } else {
+            rgb = mode.isDark ? colors[index].dark : colors[index].light
+        }
+        func channel(_ value: UInt32, _ shift: Int) -> Double { Double((value >> shift) & 255) / 255 }
+        let gray = 0.2126 * channel(rgb, 16) + 0.7152 * channel(rgb, 8) + 0.0722 * channel(rgb, 0)
+        let strength = neutral ? 1 : pow(min(1, max(0, saturation)), mode.isDark ? 1.5 : 1)
+        let opacity = neutral ? (mode.isDark ? 0.12 : 0.09) : 0.80
+        func blended(_ shift: Int) -> Double {
+            let tint = gray + (channel(rgb, shift) - gray) * strength
+            return channel(base.rawValue, shift) * (1 - opacity) + tint * opacity
+        }
+        return Color(.sRGB, red: blended(16), green: blended(8), blue: blended(0))
+    }
+}
+
+private struct CourseCardBackground: View {
+    let color: Int, mode: WeiBeiAppearanceMode
+    @AppStorage(CourseCardPalette.preferenceKey) private var saturation = CourseCardPalette.defaultSaturation
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 8).fill(CourseCardPalette.fill(color, mode: mode, saturation: saturation))
+    }
+}
+
+private struct CourseCardEditButton: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    let title: String, color: Int, isCommon: Bool
+    let save: (String?, Int?) -> Void
+    @State private var presented = false
+    @State private var name = "", selected = 0
+    @State private var initialName = "", initialColor = 0
+
+    var body: some View {
+        let edit = store.ui("编辑卡片", "Edit Card")
+        Button {
+            (initialName, name, initialColor, selected) = (title, title, color, color)
+            presented = true
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(edit).accessibilityLabel(edit + " " + title)
+        .popover(isPresented: $presented) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(store.ui("名称", "Name")).weiBeiText(12, weight: .semibold)
+                TextField(store.ui("名称", "Name"), text: $name)
+                    .textFieldStyle(.roundedBorder).onSubmit(commit).accessibilityIdentifier("card-editor-name")
+                Text(store.ui("卡片颜色", "Card Color")).weiBeiText(12, weight: .semibold)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 5) {
+                    ForEach(isCommon ? [-1] + Array(CourseCardPalette.colors.indices) : Array(CourseCardPalette.colors.indices), id: \.self) { i in
+                        let tint = i >= 0 ? CourseCardPalette.colors[i] : nil
+                        let label = tint.map { store.ui($0.zh, $0.en) } ?? store.ui("中性", "Neutral")
+                        Button { selected = i } label: {
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(CourseCardPalette.fill(i, mode: store.appearanceMode, saturation: 1))
+                                .frame(height: 24)
+                                .overlay { if selected == i { Image(systemName: "checkmark").weiBeiText(12, weight: .bold).foregroundStyle(WeiBeiTheme.ink) } }
+                        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+                            .accessibilityAddTraits(selected == i ? .isSelected : []).accessibilityIdentifier("card-editor-color-\(i)")
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button(store.ui("取消", "Cancel")) { presented = false }.keyboardShortcut(.cancelAction)
+                    Button(store.ui("保存", "Save"), action: commit)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("card-editor-save")
+                }
+            }
+            .padding(16).frame(width: 236).foregroundStyle(WeiBeiTheme.ink)
+            .background(WeiBeiTheme.paperRaised).preferredColorScheme(store.appearanceMode.colorScheme)
+        }
+    }
+
+    private func commit() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        save(trimmed == initialName ? nil : trimmed, selected == initialColor ? nil : selected)
+        presented = false
     }
 }
 

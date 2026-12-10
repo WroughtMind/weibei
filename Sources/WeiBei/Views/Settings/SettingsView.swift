@@ -82,6 +82,7 @@ struct SettingsView: View {
         var recordingID: AppShortcutID? = nil, monitor: Any? = nil, status: (text: String, isWarning: Bool)? = nil
     }
 
+    @AppStorage(CourseCardPalette.preferenceKey) private var courseCardSaturation = CourseCardPalette.defaultSaturation
     @State private var selectedSection: SettingsSection = .agent
     @State private var showsAccentPalette = false
     @State private var shortcut = ShortcutState()
@@ -178,7 +179,7 @@ struct SettingsView: View {
                             Rectangle().fill(active ? WeiBeiTheme.accent.opacity(0.82) : .clear).frame(width: 2, height: 16).padding(.leading, 1)
                         }
                     }
-                    .buttonStyle(.plain).accessibilityLabel(Text(meta.title))
+                    .buttonStyle(.plain).accessibilityLabel(Text(meta.title)).accessibilityIdentifier("settings-section-\(section.rawValue)")
                 }
             }
             .padding(.horizontal, 12).padding(.top, 10)
@@ -228,6 +229,7 @@ struct SettingsView: View {
                         }
                     }
                     accentSettings
+                    courseCardAppearance
                 }
                 .frame(maxWidth: 428)
             }
@@ -254,6 +256,28 @@ struct SettingsView: View {
             }
             libraryLocationSettings
         }
+    }
+
+    private var courseCardAppearance: some View {
+        let label = store.ui("课程卡片饱和度", "Course Card Saturation")
+        return VStack(spacing: 8) {
+            settingsRow(title: label, showsBottomDivider: false) {
+                HStack {
+                    Button(store.ui("恢复默认", "Restore Default")) { courseCardSaturation = CourseCardPalette.defaultSaturation }
+                        .buttonStyle(WeiBeiTextActionButtonStyle(neutralHoverWhenInactive: true))
+                        .disabled(courseCardSaturation == CourseCardPalette.defaultSaturation)
+                    Slider(value: $courseCardSaturation, in: 0...1)
+                        .tint(WeiBeiTheme.accent).frame(width: 120)
+                        .accessibilityLabel(label).accessibilityIdentifier("settings-course-card-saturation")
+                }
+            }
+            HStack(spacing: 5) {
+                ForEach(CourseCardPalette.colors.indices, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 4).fill(CourseCardPalette.fill(index, mode: store.appearanceMode, saturation: courseCardSaturation))
+                        .frame(height: 17)
+                }
+            }.accessibilityHidden(true)
+        }.padding(.bottom, 10)
     }
 
     private var accentSettings: some View {
