@@ -672,7 +672,7 @@ enum CatalystBusinessCheck {
             result["contextual_picker_layout"] = try await verifyContextualPickerAlignment(store, in: noteEditor.window!, noteEditor: noteEditor)
             try check("material_and_note_pickers_align", true)
             if scenario == "picker" {
-                try await capturePickerDemo(store, in: noteEditor.window!)
+                try await capturePickerDemo(store, in: noteEditor.window!, clickToolbar: clickToolbar)
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
@@ -1240,7 +1240,7 @@ enum CatalystBusinessCheck {
         _ = try await ui("screenshot", "Selected Chinese image title")
     }
 
-    private static func capturePickerDemo(_ store: WorkspaceStore, in window: UIWindow) async throws {
+    private static func capturePickerDemo(_ store: WorkspaceStore, in window: UIWindow, clickToolbar: (String) async throws -> Void) async throws {
         let courses = ["平台经济学", "计量经济学", "网络科学", "投资学", "机制设计", "货币与银行", "数据分析", "经济史"]
         let materials = [["网络产品定价与兼容性", "双边平台的价格结构"], ["线性回归的识别条件"], ["网络结构与扩散", "图上的随机游走"], ["组合风险与收益"], ["拍卖与匹配"], ["信用创造与资产负债表"], ["时间序列分析"], ["商业城市的兴起"]]
         store.courses = courses.enumerated().map { Course(title: $0.element, colorIndex: $0.offset) }
