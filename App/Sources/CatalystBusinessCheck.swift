@@ -560,9 +560,9 @@ enum CatalystBusinessCheck {
                 try await sleep(650)
                 try snap(window, "demo-composer.png")
                 try await clickToolbar("gearshape")
-                try await waitForControl("agent-settings-reasoning-effort")
+                try await waitForControl("connection-model-menu")
                 try await sleep(400)
-                _ = try await ui("pick-mode", "agent-settings-reasoning-effort", value: "中")
+                _ = try await ui("pick-mode", "connection-model-menu", value: "中")
                 try await until("medium effort selected") { store.agentReasoningEffort == "medium" }
                 try await sleep(700)
                 try snap(window, "demo-settings.png")

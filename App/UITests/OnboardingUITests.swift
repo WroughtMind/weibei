@@ -153,6 +153,11 @@ final class OnboardingUITests: XCTestCase {
                 guard option.waitForExistence(timeout: 4), option.isHittable else {
                     throw DriverFailure(errorDescription: "Missing menu option " + value + ": " + app.debugDescription)
                 }
+                let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                shot.name = "Reasoning options in model menu"
+                shot.lifetime = .keepAlways
+                add(shot)
+                try await Task.sleep(for: .milliseconds(900))
                 option.click()
             case "drag-slider":
                 let positions = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
