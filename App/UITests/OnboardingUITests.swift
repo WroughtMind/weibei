@@ -146,6 +146,11 @@ final class OnboardingUITests: XCTestCase {
                 } else {
                     response["visible_controls"] = identifiedControls(in: root).joined(separator: "\n")
                 }
+            case "escape-choice":
+                app.typeKey(.escape, modifierFlags: [])
+            case "preview-shot":
+                let file = channel.appendingPathComponent("menu-" + id + ".png")
+                try app.screenshot().pngRepresentation.write(to: file)
             case "drag-slider":
                 let positions = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
                 guard element.exists, element.elementType == .slider, element.isHittable,

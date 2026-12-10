@@ -541,6 +541,57 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "picker" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.setInterfaceLanguage(.chinese)
+                store.appearancePreference = .light
+                store.setAgentProviderID(.xai)
+                try await until("workspace toolbar") { allScenes().contains { $0.titlebar?.toolbar?.identifier == "weibei.workspace" && $0.keyWindow != nil } }
+                store.settingsPresented = true
+                try await waitForControl("connection-add")
+                let path = LabMetrics.directory
+                let driver = try unwrap(ProcessInfo.processInfo.environment["WEIBEI_ONBOARDING_UI_DIRECTORY"], "driver channel")
+                func shot(_ name: String) async throws {
+                    _ = try await ui("preview-shot", name)
+                    let file = "menu-" + name + ".png"
+                    try Data(contentsOf: URL(fileURLWithPath: driver).appendingPathComponent(file)).write(to: path.appendingPathComponent(file))
+                }
+                func chooseCustom() async throws {
+                    try await run([.fill("capture-search", "OpenAI"), .press("capture-choice-custom"), .wait("connection-setup-key")])
+                }
+                let original = store.activeAgentProfileID
+                let ids = store.agentCredentialProfiles.map(\.id)
+                let frame = try await el("connection-add")?["frame"]
+                try Data().write(to: path.appendingPathComponent("demo-start"))
+                try await until("window recorder", seconds: 12) { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                try await shot("01-cards")
+                try await run([.press("connection-add"), .wait("capture-search")])
+                try await shot("02-providers")
+                try await run([.press("capture-choice-openai-codex"), .wait("connection-setup-connect")])
+                try await shot("03-account")
+                try await run([.press("connection-setup-back"), .wait("capture-search")])
+                try await chooseCustom()
+                try await shot("04-api")
+                _ = try await ui("escape-choice", "escape")
+                try await waitForControl("connection-add")
+                let restoredFrame = try await el("connection-add")?["frame"]
+                try check("cancel_keeps_settings_card_order_and_frame", store.settingsPresented && store.activeAgentProfileID == original && ids == store.agentCredentialProfiles.map(\.id) && frame != nil && frame == restoredFrame)
+                try await run([.press("connection-add")])
+                try await chooseCustom()
+                try await run([.fill("connection-setup-endpoint", endpoint), .fill("connection-setup-key", "catalyst-test-only"),
+                               .press("connection-setup-connect"), .wait("capture-choice-catalyst-local-check")])
+                try await shot("05-models")
+                try check("draft_is_not_a_card", ids == store.agentCredentialProfiles.map(\.id))
+                try await run([.press("capture-choice-catalyst-local-check"), .wait("connection-add")])
+                try await until("new card became active") { store.agentCredentialProfiles.count == ids.count + 1 && store.activeAgentProfileID != original && store.modelName == "catalyst-local-check" && store.agentProviderID == .custom }
+                try await shot("06-added")
+                try check("new_card_active_in_original_settings", store.settingsPresented && ids.allSatisfy { id in store.agentCredentialProfiles.contains { $0.id == id } })
+                try Data().write(to: path.appendingPathComponent("demo-stop"))
+                try await until("video saved", seconds: 14) { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try check("menu_capture", true)
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "toolbar" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 try await until("the workspace owns its document window") {
