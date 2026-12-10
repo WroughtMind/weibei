@@ -566,6 +566,8 @@ enum CatalystBusinessCheck {
                 var phases = [[String: Any]]()
                 for (name, appearance, motion, mode) in [
                     ("light", WeiBeiAppearancePreference.light, WeiBeiMotionPreference.full, "success"),
+                    ("light-failure", .light, .full, "rejected"),
+                    ("dark-success", .dark, .full, "success"),
                     ("dark", .dark, .full, "rejected"),
                     ("reduced", .dark, .reduce, "success")
                 ] {
