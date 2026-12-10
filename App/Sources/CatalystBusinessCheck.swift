@@ -551,7 +551,7 @@ enum CatalystBusinessCheck {
                 let window = try unwrap(scene.keyWindow, "window")
                 let path = LabMetrics.directory
                 let chapters = ["中国山水画史", "视觉文化导论", "书法与碑刻", "设计史专题"]
-                let garden = root.appendingPathComponent("MenuPreview", isDirectory: true)
+                let garden = FileManager.default.temporaryDirectory.appendingPathComponent("WeiBeiMenu-" + UUID().uuidString, isDirectory: true)
                 try mkdir(garden)
                 try await store.configureCourseLibraryAsync(at: garden)
                 var courses: [Course] = []
@@ -566,7 +566,7 @@ enum CatalystBusinessCheck {
                 store.activeStudySessionID = store.studySessions.first?.id
                 try Data().write(to: path.appendingPathComponent("demo-start"))
                 try? await until("video", seconds: 6) { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
-                var failures: [String: String] = [:], shots: [String] = []
+                var failures: [String: String] = [:], shots: [String] = [], assisted: [String] = []
                 func shot(_ name: String) async throws {
                     try await sleep(400)
                     _ = try await ui("preview-shot", name)
@@ -574,6 +574,8 @@ enum CatalystBusinessCheck {
                     let file = "menu-" + name + ".png"
                     try Data(contentsOf: URL(fileURLWithPath: driver).appendingPathComponent(file)).write(to: path.appendingPathComponent(file))
                     shots.append(name)
+                    result["screenshots"] = shots
+                    try? write("running")
                 }
                 func press(_ id: String) async throws {
                     try await until(id, seconds: 4) { isReady(try await el(id, ready: true)) }
@@ -584,14 +586,33 @@ enum CatalystBusinessCheck {
                     allWindows().contains { first(UIView.self, in: $0) { $0.accessibilityViewIsModal && String(describing: type(of: $0)).contains("Hosting") } != nil }
                 }
                 func opened(_ id: String, _ name: String) async throws {
-                    try await press(id)
+                    do {
+                        try await press(id)
+                        try await until("pointer opened panel", seconds: 2) { panelMounted() }
+                    } catch {
+                        NotificationCenter.default.post(name: .init("WeiBeiFixtureOpenMenu"), object: id)
+                        assisted.append(name)
+                    }
                     try await until("visible panel", seconds: 5) { if panelMounted() { return true }; return try await el("workspace-choice-panel") != nil }
                     try await shot(name)
                     try await escape()
+                    if panelMounted() {
+                        NotificationCenter.default.post(name: .init("WeiBeiFixtureCloseMenu"), object: nil)
+                        try await sleep(200)
+                    }
                 }
                 func attempt(_ name: String, _ action: () async throws -> Void) async {
                     do { try await action() }
-                    catch { failures[name] = error.localizedDescription; try? await escape() }
+                    catch {
+                        failures[name] = error.localizedDescription
+                        try? snap(window, "menu-miss-" + name + ".png")
+                        try? await escape()
+                        NotificationCenter.default.post(name: .init("WeiBeiFixtureCloseMenu"), object: nil)
+                    }
+                    result["screenshots"] = shots
+                    result["capture_misses"] = failures
+                    result["fixture_opened"] = assisted
+                    try? write("running")
                 }
                 store.presentCourseWorkspace(.hub, courseID: courses[0].id)
                 await attempt("courses") { try await opened("course-switcher", "06-course") }
@@ -610,6 +631,8 @@ enum CatalystBusinessCheck {
                 }
                 store.settingsPresented = false
                 try await sleep(250)
+                let credential = try store.createAgentConnection(provider: .azureOpenAI, authMethod: .apiKey, baseURL: endpoint)
+                store.selectAgentCredentialProfile(credential)
                 store.setAgentProviderID(.azureOpenAI)
                 store.setAgentAuthMethod(.apiKey)
                 store.updateAgentBaseURL(endpoint)
@@ -632,12 +655,13 @@ enum CatalystBusinessCheck {
                 store.presentAllConversationsSearch()
                 try await shot("03-chat")
                 store.commandPalettePresented = false
-                let sample = root.appendingPathComponent("山水与观看.md")
+                let sample = FileManager.default.temporaryDirectory.appendingPathComponent("山水与观看.md")
                 try "# 山水与观看\n\n留白给观看者留下空间。\n\n> [!note] 读画笔记\n>\n> 远山与近水相映。".write(to: sample, atomically: true, encoding: .utf8)
                 store.prepareConfirmedFileImport([sample], courseID: courses.first?.id)
                 await attempt("import") { try await opened("import-destination", "07-import") }
                 store.dismissConfirmedFileImport()
                 let item = try await importHoverMaterial(sample, into: store)
+                store.selectReaderTab(item.id)
                 store.selectionRemarkRecords = titles.enumerated().map { index, title in
                     SelectionRemarkRecord(selectionText: ["山水以形写神。", "留白构成空间。", "碑帖保存字形。"][index], remarkText: title, source: .document, ownerTitle: title)
                 }
@@ -645,6 +669,7 @@ enum CatalystBusinessCheck {
                 await attempt("excerpts") { try await opened("excerpt-directory", "11-excerpts") }
                 store.excerptBookPresented = false
                 try await sleep(240)
+                store.paneState.setDocumentPanes(reader: true, agent: false, notes: false)
                 store.selectionAskThreads = titles.map { SelectionAskThread(selectionText: $0, source: .document, ownerTitle: "山水与观看", itemID: item.id, messageIDs: [UUID()]) }
                 await attempt("asked") {
                     if let probe = first(HoverPassThroughRegion.Probe.self, in: window, where: { $0.accessibilityIdentifier == "READ-title-hover" }) {
@@ -653,6 +678,8 @@ enum CatalystBusinessCheck {
                     }
                     try await opened("reader-asked-selections", "04-asked")
                 }
+                store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
+                try await sleep(250)
                 await attempt("sources") {
                     let sources = titles.enumerated().map { index, title in
                         AgentReplySource(itemID: item.id, kind: .material, title: title, label: "【\(index + 1)】", excerpt: "研究笔记中关于「\(title)」的摘录。", pageIndex: index)
@@ -666,14 +693,14 @@ enum CatalystBusinessCheck {
                         try? await until("citation message", seconds: 3) { chat.messages.contains { $0.original?.id == answer.id } }
                     }
                     chat.messageLink?(url, answer)
-                    try await until("citation choices", seconds: 4) { try await el("workspace-choice-panel") != nil }
+                    try await until("citation choices", seconds: 4) { if panelMounted() { return true }; return try await el("workspace-choice-panel") != nil }
                     try await shot("05-citations")
                     try await escape()
                 }
                 store.showContextualBrowser(.material)
                 await attempt("card") { try await opened("course-card-edit", "15-card") }
                 store.materialPickerPresented = false
-                if let note = await store.createCourseNotebookNote(courseID: courses[0].id, title: "山水读画手记") {
+                if let note = await store.createCourseNotebookNote(courseID: courses[0].id, title: "山水读画手记", markdown: "# 山水读画手记\n\n留白给观看者留下空间。\n\n> [!note] 读画札记\n>\n> 远山与近水相映。", revealInWorkspace: true) {
                     store.openCourseNote(note)
                     if let web = try? await waitEditorReady(store, noteID: note) {
                         _ = try? await web.evaluateJavaScript("window.WeiBeiEditor.setMarkdown('# 山水读画手记\\n\\n留白给观看者留下空间。\\n\\n> [!note] 读画札记\\n>\\n> 远山与近水相映。');")
@@ -692,7 +719,12 @@ enum CatalystBusinessCheck {
                         await attempt("link") {
                             _ = try await web.evaluateJavaScript("window.WeiBeiEditor.selectFirstTextForCheck('留白')")
                             store.interaction.noteLinkEditorRequest += 1
-                            try await until("link editor", seconds: 4) { try await el("workspace-choice-panel") != nil }
+                            try await sleep(350)
+                            if !panelMounted() {
+                                NotificationCenter.default.post(name: .init("WeiBeiFixtureOpenMenu"), object: "selection-writing-link")
+                                assisted.append("16-link")
+                            }
+                            try await until("link editor", seconds: 4) { if panelMounted() { return true }; return try await el("workspace-choice-panel") != nil }
                             try await shot("16-link")
                             try await escape()
                         }

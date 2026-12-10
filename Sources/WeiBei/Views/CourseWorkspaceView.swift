@@ -136,7 +136,7 @@ struct CourseWorkspaceView: View {
                 .contentShape(shape).onHover { hoveringCourse = $0 }
         }
         .buttonStyle(.plain).fixedSize().accessibilityIdentifier("course-switcher")
-        .weiBeiChoicePanel(isPresented: $showsCourses) {
+        .weiBeiChoicePanel(isPresented: $showsCourses, fixture: "course-switcher") {
             VStack(spacing: 0) {
                 CourseChoiceList(selected: store.courseWorkspaceCourseID) { id in
                     showsCourses = false

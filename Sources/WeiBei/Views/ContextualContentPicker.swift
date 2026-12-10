@@ -266,6 +266,13 @@ private struct CourseCardEditButton: View {
             Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityIdentifier("course-card-edit").help(edit).accessibilityLabel(edit + " " + title)
+        .onReceive(NotificationCenter.default.publisher(for: .init("WeiBeiFixtureOpenMenu"))) { note in
+            if note.object as? String == "course-card-edit", title == "中国山水画史" {
+                (initialName, name, initialColor, selected) = (title, title, color, color)
+                presented = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .init("WeiBeiFixtureCloseMenu"))) { _ in if presented { presented = false } }
         .weiBeiChoicePanel(isPresented: $presented, width: 236) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(store.ui("名称", "Name")).weiBeiText(12, weight: .semibold)

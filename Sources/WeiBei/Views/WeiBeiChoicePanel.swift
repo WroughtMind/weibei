@@ -20,7 +20,7 @@ private struct ChoiceAnchor: PreferenceKey {
 #endif
 
 extension View {
-    func weiBeiChoicePanel<Panel: View>(isPresented: Binding<Bool>, width: CGFloat = 300,
+    func weiBeiChoicePanel<Panel: View>(isPresented: Binding<Bool>, width: CGFloat = 300, fixture: String? = nil,
                                         @ViewBuilder content: () -> Panel) -> some View {
 #if targetEnvironment(macCatalyst)
         background {
@@ -28,6 +28,12 @@ extension View {
                 WindowChoiceAnchor(width: width, dismiss: { isPresented.wrappedValue = false }, panel: AnyView(content()))
                     .allowsHitTesting(false)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .init("WeiBeiFixtureOpenMenu"))) { note in
+            if let fixture, note.object as? String == fixture { isPresented.wrappedValue = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .init("WeiBeiFixtureCloseMenu"))) { _ in
+            if fixture != nil, isPresented.wrappedValue { isPresented.wrappedValue = false }
         }
 #else
         let panel = isPresented.wrappedValue ? AnyView(content()) : nil

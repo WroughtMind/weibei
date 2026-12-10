@@ -53,7 +53,7 @@ extension SettingsView {
                         HStack { Text(selectedTitle).lineLimit(1); Image(systemName: "chevron.down").imageScale(.small) }
                     }.buttonStyle(WeiBeiTextActionButtonStyle()).accessibilityIdentifier("translation-connection")
                         .accessibilityLabel(connectionTitle).accessibilityValue(selectedTitle)
-                        .weiBeiChoicePanel(isPresented: $showsTranslationConnections, width: 304) {
+                        .weiBeiChoicePanel(isPresented: $showsTranslationConnections, width: 304, fixture: "translation-connection") {
                             let options = choices.contains { $0.id == saved } ? choices : choices + [WeiBeiChoice(id: saved, title: unavailable, detail: saved, icon: "exclamationmark.circle")]
                             WeiBeiChoiceList(choices: options, selected: saved, search: store.ui("搜索模型连接", "Search connections")) {
                                 translationPreferences.connection.wrappedValue = $0

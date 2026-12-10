@@ -1184,7 +1184,7 @@ struct FloatingSelectionAgentView: View {
                     if action == "link" { openLink() } else { runSelectionCommand(action) }
                 }.disabled(!enabled)
                 if action == "link" {
-                    button.weiBeiChoicePanel(isPresented: $ui.showsLinkEditor, width: 288) {
+                    button.weiBeiChoicePanel(isPresented: $ui.showsLinkEditor, width: 288, fixture: "selection-writing-link") {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(store.ui("链接地址", "Link address")).weiBeiText(12, weight: .semibold)
                             TextField("https://", text: $ui.linkDraft).textFieldStyle(.roundedBorder).focused($linkFocused).onAppear { linkFocused = true }.onSubmit(commitLink)
@@ -1206,7 +1206,7 @@ struct FloatingSelectionAgentView: View {
             sep
             Button { showsWritingFonts.toggle() } label: { Image(systemName: "textformat") }
                 .buttonStyle(WeiBeiIconButtonStyle(size: 30, cornerRadius: 4)).accessibilityIdentifier("selection-writing-font")
-                .weiBeiChoicePanel(isPresented: $showsWritingFonts, width: 250) {
+                .weiBeiChoicePanel(isPresented: $showsWritingFonts, width: 250, fixture: "selection-writing-font") {
                     WeiBeiChoiceList(choices: WeiBeiWritingFont.allCases.map { font in
                         WeiBeiChoice(id: font.rawValue, title: font.displayName, detail: store.ui("山间手记 · Abc", "Field notes · 山"),
                                      sampleFont: font == .system ? .system(size: 14) : .custom(font == .serif ? "Songti SC" : "WeiBeiStele", size: 15))

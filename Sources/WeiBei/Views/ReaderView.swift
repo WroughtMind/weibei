@@ -919,7 +919,7 @@ struct ReaderView: View {
                 .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WeiBeiIconButtonStyle(size: ReaderMaterialTabs.compactControlSize))
                 .accessibilityLabel(store.ui("阅读工具", "Reading tools")).help(store.ui("阅读工具", "Reading tools"))
         }
-        .weiBeiChoicePanel(isPresented: $showsAskedSelections, width: 320) {
+        .weiBeiChoicePanel(isPresented: $showsAskedSelections, width: 320, fixture: "reader-asked-selections") {
             WeiBeiChoiceList(choices: asked.map {
                 WeiBeiChoice(id: $0.id.uuidString, title: $0.selectionText.split(whereSeparator: \.isWhitespace).joined(separator: " "), detail: $0.ownerTitle)
             }, search: store.ui("搜索已问选区", "Search asked selections"), delete: { id in

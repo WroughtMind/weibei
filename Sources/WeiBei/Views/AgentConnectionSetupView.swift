@@ -80,7 +80,7 @@ struct AgentConnectionSetupView: View {
         VStack(alignment: .leading, spacing: 12) {
             choiceTrigger(provider?.label(language: store.interfaceLanguage) ?? "—") { showsProviders = true }
                 .disabled(accounts.isLoggingIn).accessibilityIdentifier("connection-setup-provider")
-                .weiBeiChoicePanel(isPresented: $showsProviders, width: 312) {
+                .weiBeiChoicePanel(isPresented: $showsProviders, width: 312, fixture: "connection-setup-provider") {
                     WeiBeiChoiceList(choices: providers.map { item in
                         let types = accounts.authTypes(for: item)
                         let methods = [types.contains(.oauth) ? store.ui("账号登录", "Account sign-in") : nil, types.contains(.apiKey) ? store.ui("API 密钥", "API key") : nil]
@@ -140,7 +140,7 @@ struct AgentConnectionSetupView: View {
             if modelCatalog.isRefreshingModels { ProgressView(store.ui("正在获取模型…", "Loading models…")).controlSize(.small) }
             choiceTrigger(store.ui("选择模型…", "Choose a model…")) { showsModels = true }
                 .accessibilityIdentifier("connection-setup-model")
-                .weiBeiChoicePanel(isPresented: $showsModels, width: 320) {
+                .weiBeiChoicePanel(isPresented: $showsModels, width: 320, fixture: "connection-setup-model") {
                     VStack(alignment: .leading, spacing: 0) {
                         if models.isEmpty {
                             if modelCatalog.isRefreshingModels {

@@ -580,7 +580,7 @@ struct ConfirmedFileImportView: View {
                 .foregroundStyle(WeiBeiTheme.ink).padding(.horizontal, 10).frame(height: 30)
                 .weibeiEtchedBackground(fill: WeiBeiTheme.paperRaised.opacity(0.52), stroke: WeiBeiTheme.hairline.opacity(0.3), cornerRadius: 8)
             }.buttonStyle(.plain).accessibilityIdentifier("import-destination")
-            .weiBeiChoicePanel(isPresented: $showsDestinations) {
+            .weiBeiChoicePanel(isPresented: $showsDestinations, fixture: "import-destination") {
                 VStack(alignment: .leading, spacing: 0) {
                     CourseChoiceList(selected: batch.courseID, common: commonTitle) { id in
                         showsDestinations = false

@@ -45,7 +45,7 @@ struct ExcerptBookView: View {
                     if !sections.isEmpty {
                         excerptIconButton("list.bullet", label: store.ui("文稿目录", "Documents")) { showsDocuments.toggle() }
                             .accessibilityIdentifier("excerpt-directory")
-                            .weiBeiChoicePanel(isPresented: $showsDocuments) {
+                            .weiBeiChoicePanel(isPresented: $showsDocuments, fixture: "excerpt-directory") {
                                 WeiBeiChoiceList(choices: sections.map {
                                     WeiBeiChoice(id: $0.key, title: $0.title, detail: store.ui("\($0.records.count) 条摘抄", "\($0.records.count) excerpts"), icon: "doc.text")
                                 }, search: store.ui("搜索文稿", "Search documents")) { key in
