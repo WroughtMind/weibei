@@ -82,7 +82,7 @@ struct CommandPaletteView: View {
                 var context = session.relatedCourseIDs.compactMap { store.course(withID: $0)?.title }
                 if store.isAgentRunning(in: session.id) { context.insert(store.ui("处理中", "Working"), at: 0) }
                 if store.activeStudySessionID == session.id { context.insert(store.ui("当前对话", "Current chat"), at: 0) }
-                return PaletteCommand(title: session.title, detail: context.joined(separator: " · "), resultID: session.id.uuidString, sessionID: session.id) {
+                return PaletteCommand(title: session.title, detail: context.joined(separator: " · "), resultID: session.id.uuidString, session: session) {
                     store.activateStudySession(session.id, expectedCourseID: nil, expectedScopeNeedsReview: false)
                 }
             }
@@ -207,22 +207,22 @@ struct CommandPaletteView: View {
         let selected = index == selectedIndex
         return HStack(spacing: 1) {
             Button { run(command) } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(command.title).weiBeiText(13, weight: .medium).lineLimit(1)
-                    if let detail = command.detail, !detail.isEmpty { Text(detail).weiBeiText(11).foregroundStyle(WeiBeiTheme.secondaryInk) }
-                    if let snippet = command.snippet { Text(snippet).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(2) }
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(command.title).weiBeiText(13, weight: .medium).lineLimit(1)
+                        if let detail = command.detail, !detail.isEmpty { Text(detail).weiBeiText(11).foregroundStyle(WeiBeiTheme.secondaryInk) }
+                        if let snippet = command.snippet { Text(snippet).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(2) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer()
+                    if !command.shortcut.isEmpty { Text(command.shortcut).foregroundStyle(WeiBeiTheme.tertiaryInk).font(.caption.monospaced()) }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Spacer()
-                if !command.shortcut.isEmpty { Text(command.shortcut).foregroundStyle(WeiBeiTheme.tertiaryInk).font(.caption.monospaced()) }
+                .padding(.horizontal, 13).padding(.vertical, 9).contentShape(Rectangle())
+                .background(selected ? WeiBeiTheme.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .scaleEffect(selected ? 1.006 : 1, anchor: .center)
             }
-            .padding(.horizontal, 13).padding(.vertical, 9).contentShape(Rectangle())
-            .background(selected ? WeiBeiTheme.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8))
-            .scaleEffect(selected ? 1.006 : 1, anchor: .center)
-        }
             .buttonStyle(.plain)
-            if let id = command.sessionID, let session = store.studySessions.first(where: { $0.id == id }) {
+            if let session = command.session {
                 Button { renameDraft = session.title; renaming = session } label: { Image(systemName: "pencil") }
                     .buttonStyle(WeiBeiIconButtonStyle(size: 26)).accessibilityLabel(store.ui("重命名", "Rename") + " " + session.title)
                 Button { pendingDeletion = session } label: { Image(systemName: "trash") }
@@ -247,7 +247,7 @@ private struct PaletteCommand: Identifiable {
     var shortcut = ""
     var animation = WeiBeiMotion.visibility(true, size: .medium)
     var detail: String? = nil, snippet: String? = nil, resultID: String? = nil
-    var sessionID: UUID? = nil
+    var session: StudySession? = nil
     var action: () -> Void
     var id: String { resultID ?? title }
 }
