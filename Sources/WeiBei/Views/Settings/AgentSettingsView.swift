@@ -25,6 +25,7 @@ extension SettingsView {
                             Text(mode.label).tag(mode)
                         }
                     }.labelsHidden().pickerStyle(.menu)
+                    .accessibilityIdentifier("agent-settings-reasoning-mode")
                 }
                 let mode = store.agentReasoningMode
                 let effortTitle = store.ui("推理强度", "Reasoning effort")
@@ -37,6 +38,7 @@ extension SettingsView {
                             Text(AgentReasoningEffort.label(effort, language: store.interfaceLanguage)).tag(effort)
                         }
                     }.labelsHidden().pickerStyle(.menu)
+                    .accessibilityIdentifier("agent-settings-reasoning-effort")
                 }
             }
             settingsRow(
