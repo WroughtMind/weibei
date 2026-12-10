@@ -253,13 +253,12 @@ struct CourseCardSurface: View {
             shape.fill(tint.opacity(reduceTransparency ? 1 : 0.94))
                 .overlay { shape.strokeBorder(WeiBeiTheme.hairline.opacity(0.45), lineWidth: 0.5) }
         } else {
-            // Leave the trailing face open to the desktop. The leading face
-            // carries more dye so adjacent course colors stay identifiable.
-            // Under Reduce Transparency the bevel describes the same surface
-            // using opaque color, without letting the backdrop through.
-            shape.fill(LinearGradient(colors: [tint.opacity(reduceTransparency ? 1 : 0.94), tint.opacity(reduceTransparency ? 1 : (mode.isDark ? 0.75 : 0.66)),
-                                               tint.opacity(reduceTransparency ? 1 : (mode.isDark ? 0.66 : 0.49))],
-                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+            // Keep a stable field of color behind the course name. Only the
+            // trailing face transmits the desktop, which may itself be colored.
+            let trailingOpacity: Double = mode.isDark ? 0.68 : 0.55
+            let trailing = reduceTransparency ? tint : tint.opacity(trailingOpacity)
+            shape.fill(LinearGradient(colors: [tint, trailing],
+                                      startPoint: UnitPoint(x: 0.43, y: 0.5), endPoint: .trailing))
                 .overlay {
                     if reduceTransparency {
                         shape.fill(LinearGradient(colors: [.white.opacity(mode.isDark ? 0.10 : 0.14), .clear, .black.opacity(0.04)],
