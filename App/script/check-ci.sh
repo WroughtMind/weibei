@@ -19,7 +19,7 @@ server_pid=$!
 mkdir -p App/Evidence
 save_evidence() {
   if [[ -d "${CHECK_SUPPORT:-$CHECK_DIR}/Results/demo-frames" ]]; then cp -R "${CHECK_SUPPORT:-$CHECK_DIR}/Results/demo-frames" App/Evidence/ci-demo-frames; fi
-  for asset in demo-light.png demo-dark.png demo-drag.mov demo-editor.png demo-saved.png demo-settings.png; do
+  for asset in demo-light.png demo-dark.png demo-drag.mov demo-editor.png demo-saved.png demo-settings.png demo-settings-before.png demo-settings-after.png; do
     [[ ! -f "${CHECK_SUPPORT:-$CHECK_DIR}/Results/$asset" ]] || cp "${CHECK_SUPPORT:-$CHECK_DIR}/Results/$asset" "App/Evidence/ci-$asset"
   done
   kill "$server_pid" 2>/dev/null || true

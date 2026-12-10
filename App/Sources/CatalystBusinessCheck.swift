@@ -1328,7 +1328,9 @@ enum CatalystBusinessCheck {
         _ = try await ui("press", "settings-section-interface")
         _ = try await ui("demo-scroll-to-slider", "settings-course-card-saturation")
         try await sleep(300)
+        try await still("settings-before")
         _ = try await ui("drag-slider", "settings-course-card-saturation", value: "0.68,0.20")
+        try await still("settings-after")
         try await until("persistent user saturation changes") {
             guard let n = UserDefaults.standard.object(forKey: CourseCardPalette.preferenceKey) as? Double else { return false }
             return n < 0.55

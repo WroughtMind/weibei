@@ -117,7 +117,15 @@ final class OnboardingUITests: XCTestCase {
             case "demo-scroll-to-slider":
                 let window = app.windows.matching(identifier: "SceneWindow").firstMatch
                 let pointer = window.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.68))
-                if !element.isHittable { pointer.hover(); window.scroll(byDeltaX: 0, deltaY: -310) }
+                let target = window.frame.midY + 20
+                pointer.hover()
+                for _ in 0..<6 {
+                    let error = element.frame.midY - target
+                    if abs(error) < 75 { break }
+                    pointer.scroll(byDeltaX: 0, deltaY: -min(180, max(-180, error)))
+                    try await Task.sleep(for: .milliseconds(300))
+                }
+                print("Saturation slider after scrolling: " + String(describing: element.frame))
             case "demo-start-recording":
                 let r = app.windows.matching(identifier: id).firstMatch.frame.integral
                 let recorder = Process()
