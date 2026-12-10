@@ -4,10 +4,12 @@ import WeiBeiCore
 struct ContextualContentPicker: View {
     @EnvironmentObject private var store: WorkspaceStore
     @Environment(\.weibeiReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let kind: ContextualContentKind
     @AppStorage("weibei.commonMaterialCardTitle") private var commonMaterialTitle = ""
     @AppStorage("weibei.commonNoteCardTitle") private var commonNoteTitle = ""
     @AppStorage("weibei.commonCardColor") private var commonColor = -1
+    @AppStorage(CourseCardPalette.preferenceKey) private var cardSaturation = CourseCardPalette.defaultSaturation
     @State private var search: String
     @State private var ui = (courseEntry: nil as CourseProjectEntryPresentation?, searchFocused: false, focusRequest: 0)
 
@@ -35,7 +37,10 @@ struct ContextualContentPicker: View {
     var body: some View {
         let groups = self.groups
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let glass = store.appearanceMode.isGlass
+        let mode = store.appearanceMode
+        let glass = mode.isGlass
+        let searchFill = Color(white: mode.isDark ? 0.13 : 0.96)
+            .opacity(reduceTransparency ? 1 : 0.78)
         let filtering = !query.isEmpty
         let hasAny = store.allItems.contains { courseContextItemMatches($0, kind: kind) }
         let groupCount = store.courses.count + 1
@@ -81,7 +86,7 @@ struct ContextualContentPicker: View {
                             }
                         }
                         .padding(.horizontal, 9).frame(width: min(width, 320), height: 30)
-                        .background(glass ? WeiBeiTheme.searchPanelFill : WeiBeiTheme.paperInset.opacity(0.22), in: RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius))
+                        .background(glass ? searchFill : WeiBeiTheme.paperInset.opacity(0.22), in: RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius))
                         .accessibilityIdentifier("contextual-content-filter")
 
                         if filtering && groups.isEmpty {
@@ -173,7 +178,7 @@ struct ContextualContentPicker: View {
             }
         }
         .foregroundStyle(WeiBeiTheme.ink).padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background { CourseCardBackground(color: color, mode: store.appearanceMode) }
+        .background { CourseCardSurface(color: color, mode: store.appearanceMode, saturation: cardSaturation, cornerRadius: 8) }
         .geometryGroup()
     }
 }
@@ -182,15 +187,15 @@ enum CourseCardPalette {
     static let preferenceKey = "weibei.courseCardSaturation"
     static let defaultSaturation = 0.68
     static let colors: [(zh: String, en: String, light: UInt32, dark: UInt32, glass: UInt32)] = [
-        ("陶红", "Clay", 0xEAB5A2, 0x683C32, 0xD07764), ("松绿", "Pine", 0xACCCA3, 0x36563B, 0x54A779),
-        ("雾蓝", "Blue", 0xAAC5E7, 0x344D6F, 0x548FD1), ("藤紫", "Violet", 0xCFB6E1, 0x584267, 0xA17BC2),
-        ("琥珀", "Amber", 0xEACA91, 0x66502D, 0xD3A052), ("青碧", "Teal", 0x9ACFC6, 0x285956, 0x42A6A9),
-        ("豆沙", "Rose", 0xE9B2C7, 0x693E52, 0xCA7396), ("橄榄", "Olive", 0xCCCE94, 0x51582F, 0xA1AB59)
+        ("陶红", "Clay", 0xEAB5A2, 0x683C32, 0xC46A43), ("松绿", "Pine", 0xACCCA3, 0x36563B, 0x3B8052),
+        ("雾蓝", "Blue", 0xAAC5E7, 0x344D6F, 0x538ECF), ("藤紫", "Violet", 0xCFB6E1, 0x584267, 0x8062C0),
+        ("琥珀", "Amber", 0xEACA91, 0x66502D, 0xE7AD49), ("青碧", "Teal", 0x9ACFC6, 0x285956, 0x2FA9B0),
+        ("豆沙", "Rose", 0xE9B2C7, 0x693E52, 0xCA648D), ("橄榄", "Olive", 0xCCCE94, 0x51582F, 0x9CA83E)
     ]
 
     static func index(for stored: Int) -> Int { (stored % colors.count + colors.count) % colors.count }
 
-    static func fill(_ index: Int, mode: WeiBeiAppearanceMode, saturation: Double) -> Color {
+    static func tint(_ index: Int, mode: WeiBeiAppearanceMode, saturation: Double) -> Color {
         let base = WeiBeiAccentColor(platformColor: WeiBeiNativePalette.paperRaised(for: mode).withAlphaComponent(1))!
         let neutral = !colors.indices.contains(index)
         let rgb: UInt32
@@ -203,42 +208,53 @@ enum CourseCardPalette {
         }
         func channel(_ value: UInt32, _ shift: Int) -> Double { Double((value >> shift) & 255) / 255 }
         let gray = 0.2126 * channel(rgb, 16) + 0.7152 * channel(rgb, 8) + 0.0722 * channel(rgb, 0)
-        let strength = neutral ? 1 : pow(min(1, max(0, saturation)), mode.isDark ? 1.5 : 1)
-        // Clear glass transmits more of the window. Frosted glass has a denser,
-        // quieter tint. The opaque paper styles keep their printed colors.
+        let strength = neutral ? 1 : pow(min(1, max(0, saturation)), mode.isDark && !mode.isGlass ? 1.5 : 1)
         let tintWeight: Double
-        let surfaceAlpha: Double
         switch mode {
-        case .glassLight: (tintWeight, surfaceAlpha) = (0.52, 0.74)
-        case .glassDark: (tintWeight, surfaceAlpha) = (0.44, 0.82)
-        case .glassMist: (tintWeight, surfaceAlpha) = (0.37, 0.92)
-        case .glassSlate: (tintWeight, surfaceAlpha) = (0.34, 0.92)
-        default: (tintWeight, surfaceAlpha) = (0.80, 1)
+        case .glassLight: tintWeight = 0.55
+        case .glassDark: tintWeight = 0.48
+        case .glassMist: tintWeight = 0.44
+        case .glassSlate: tintWeight = 0.38
+        default: tintWeight = 0.80
         }
         let opacity = neutral ? (mode.isDark ? 0.12 : 0.09) : tintWeight
         func blended(_ shift: Int) -> Double {
             let tint = gray + (channel(rgb, shift) - gray) * strength
             return channel(base.rawValue, shift) * (1 - opacity) + tint * opacity
         }
-        return Color(.sRGB, red: blended(16), green: blended(8), blue: blended(0), opacity: surfaceAlpha)
+        return Color(.sRGB, red: blended(16), green: blended(8), blue: blended(0))
     }
 }
 
-private struct CourseCardBackground: View {
-    let color: Int, mode: WeiBeiAppearanceMode
-    @AppStorage(CourseCardPalette.preferenceKey) private var saturation = CourseCardPalette.defaultSaturation
+/// The window supplies the native blur once for the whole pane. Only the
+/// card's tint and reflection travel with it when the columns rearrange.
+struct CourseCardSurface: View {
+    let color: Int
+    let mode: WeiBeiAppearanceMode
+    let saturation: Double
+    let cornerRadius: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8)
-        shape.fill(CourseCardPalette.fill(color, mode: mode, saturation: saturation))
-            .overlay {
-                if mode.isGlass {
-                    shape.strokeBorder(
-                        LinearGradient(colors: [WeiBeiTheme.glassHighlight.opacity(0.36), WeiBeiTheme.hairline],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 0.75)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let tint = CourseCardPalette.tint(color, mode: mode, saturation: saturation)
+        if !mode.isGlass || reduceTransparency {
+            shape.fill(tint)
+        } else if mode == .glassMist || mode == .glassSlate {
+            shape.fill(tint.opacity(0.94))
+                .overlay { shape.strokeBorder(WeiBeiTheme.hairline.opacity(0.45), lineWidth: 0.5) }
+        } else {
+            // Leave the trailing face open to the desktop. The leading face
+            // carries more dye so adjacent course colors stay identifiable.
+            shape.fill(LinearGradient(colors: [tint.opacity(0.94), tint.opacity(mode.isDark ? 0.75 : 0.66),
+                                               tint.opacity(mode.isDark ? 0.66 : 0.49)],
+                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay {
+                    shape.strokeBorder(LinearGradient(colors: [.white.opacity(mode.isDark ? 0.35 : 0.65),
+                                                               .white.opacity(0.05), WeiBeiTheme.hairline],
+                                                      startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
                 }
-            }
+        }
     }
 }
 
@@ -273,8 +289,7 @@ private struct CourseCardEditButton: View {
                         let tint = i >= 0 ? CourseCardPalette.colors[i] : nil
                         let label = tint.map { store.ui($0.zh, $0.en) } ?? store.ui("中性", "Neutral")
                         Button { selected = i } label: {
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(CourseCardPalette.fill(i, mode: store.appearanceMode, saturation: saturation))
+                            CourseCardSurface(color: i, mode: store.appearanceMode, saturation: saturation, cornerRadius: 5)
                                 .frame(height: 24)
                                 .overlay { if selected == i { Image(systemName: "checkmark").weiBeiText(12, weight: .bold).foregroundStyle(WeiBeiTheme.ink) } }
                         }.buttonStyle(.plain).help(label).accessibilityLabel(label)

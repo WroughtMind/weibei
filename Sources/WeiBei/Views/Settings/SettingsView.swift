@@ -273,7 +273,7 @@ struct SettingsView: View {
             }
             HStack(spacing: 5) {
                 ForEach(CourseCardPalette.colors.indices, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 4).fill(CourseCardPalette.fill(index, mode: store.appearanceMode, saturation: courseCardSaturation))
+                    CourseCardSurface(color: index, mode: store.appearanceMode, saturation: courseCardSaturation, cornerRadius: 4)
                         .frame(height: 17)
                 }
             }.accessibilityHidden(true)
