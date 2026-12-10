@@ -553,7 +553,7 @@ enum CatalystBusinessCheck {
                 let chapters = ["中国山水画史", "视觉文化导论", "书法与碑刻", "设计史专题"]
                 let garden = root.appendingPathComponent("MenuPreview", isDirectory: true)
                 try mkdir(garden)
-                _ = try await store.placeLibrary(at: garden)
+                try await store.configureCourseLibraryAsync(at: garden)
                 var courses: [Course] = []
                 for title in chapters {
                     let id = try await store.createCourseInLibraryAsync(title: title)
@@ -563,6 +563,7 @@ enum CatalystBusinessCheck {
                 store.studySessions = titles.enumerated().map { index, title in
                     StudySession(title: title, messages: [AgentMessage(role: .user, text: title, source: nil)], courseID: courses[index].id)
                 }
+                store.activeStudySessionID = store.studySessions.first?.id
                 try Data().write(to: path.appendingPathComponent("demo-start"))
                 try? await until("video", seconds: 6) { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
                 var failures: [String: String] = [:], shots: [String] = []
@@ -579,9 +580,12 @@ enum CatalystBusinessCheck {
                     _ = try await ui("press", id)
                 }
                 func escape() async throws { _ = try await ui("escape-choice", "escape"); try await sleep(250) }
+                func panelMounted() -> Bool {
+                    allWindows().contains { first(UIView.self, in: $0) { $0.accessibilityViewIsModal && String(describing: type(of: $0)).contains("Hosting") } != nil }
+                }
                 func opened(_ id: String, _ name: String) async throws {
                     try await press(id)
-                    try await until("visible panel", seconds: 5) { try await el("workspace-choice-panel") != nil }
+                    try await until("visible panel", seconds: 5) { if panelMounted() { return true }; return try await el("workspace-choice-panel") != nil }
                     try await shot(name)
                     try await escape()
                 }
@@ -657,6 +661,10 @@ enum CatalystBusinessCheck {
                     let pres = AgentReplySourceInlinePresentation(text: answer.text, sources: sources, language: .chinese)
                     guard let range = pres.markdown.range(of: #"weibei-source-group://[^ )]+"#, options: .regularExpression),
                           let url = URL(string: String(pres.markdown[range])), let chat = conversation() else { throw Failure("group URL unavailable") }
+                    if let sid = store.activeStudySessionID, let idx = store.studySessions.firstIndex(where: { $0.id == sid }) {
+                        store.studySessions[idx].messages.append(answer)
+                        try? await until("citation message", seconds: 3) { chat.messages.contains { $0.original?.id == answer.id } }
+                    }
                     chat.messageLink?(url, answer)
                     try await until("citation choices", seconds: 4) { try await el("workspace-choice-panel") != nil }
                     try await shot("05-citations")
