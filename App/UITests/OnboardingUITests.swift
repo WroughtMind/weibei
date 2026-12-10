@@ -128,6 +128,9 @@ final class OnboardingUITests: XCTestCase {
                        let value = snapshot.value {
                         state["value"] = String(describing: value)
                     }
+                    if id == "connection-probe", let value = snapshot.value as? String {
+                        state["value"] = value
+                    }
                     if action == "ready" {
                         let hittable = element.isHittable
                         state["hittable"] = String(hittable)

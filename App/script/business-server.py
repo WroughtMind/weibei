@@ -13,6 +13,7 @@ parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 answer_ready = Event()
+probe_sample = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -22,9 +23,21 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        global probe_sample
+        if self.path in {"/v1/probe-sample/success", "/v1/probe-sample/rejected"}:
+            probe_sample = self.path.rsplit("/", 1)[1]
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path == "/v1/models" and self.headers.get("Authorization") != "Bearer catalyst-test-only":
             self.send_error(401)
             return
+        if self.path == "/v1/models" and probe_sample is not None:
+            sample, probe_sample = probe_sample, None
+            time.sleep(4.8)
+            if sample == "rejected":
+                self.send_error(401)
+                return
         if self.path in {"/v1/hold-answer", "/v1/continue-answer"}:
             if self.headers.get("Authorization") != "Bearer catalyst-test-only":
                 self.send_error(401)

@@ -541,6 +541,55 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "picker" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.interfaceLanguage = .chinese
+                store.appearanceStyle = .paperInk
+                store.appearancePreference = .light
+                store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+                store.focus(.agent)
+                _ = store.createStudySession(courseID: nil)
+                store.setAgentProviderID(.custom)
+                store.updateAgentBaseURL(endpoint)
+                store.setAgentAuthMethod(.apiKey)
+                store.updateModelName("catalyst-local-check")
+                try require(AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .custom, baseURL: endpoint), "fixture credential")
+                try await until("isolated workspace ready") { conversation()?.view.window != nil && AgentProviderReadiness.isReadyToChat(for: store) }
+                try await clickToolbar("gearshape")
+                try await waitForControl("connection-probe")
+                try await until("authenticated list in settings") { AgentAccountService.shared.hasLoadedModels(provider: .custom) }
+                let path = LabMetrics.directory
+                let running = path.appendingPathComponent("demo-running")
+                try Data().write(to: path.appendingPathComponent("demo-start"))
+                try await until("recording started") { FileManager.default.fileExists(atPath: running.path) }
+                let start = try unwrap(Double(try String(contentsOf: running, encoding: .utf8)), "capture start time")
+                var phases = [[String: Any]]()
+                for (name, appearance, motion, mode) in [
+                    ("light", WeiBeiAppearancePreference.light, WeiBeiMotionPreference.full, "success"),
+                    ("dark", .dark, .full, "rejected"),
+                    ("reduced", .dark, .reduce, "success")
+                ] {
+                    store.appearancePreference = appearance
+                    store.motionPreference = motion
+                    try await sleep(750)
+                    let url = try unwrap(URL(string: endpoint + "/probe-sample/" + mode), "fixture URL")
+                    let (_, response) = try await URLSession.shared.data(from: url)
+                    try require((response as? HTTPURLResponse)?.statusCode == 204, "fixture response control")
+                    let before = Date().timeIntervalSince1970 - start
+                    try await run([.press("connection-probe")])
+                    let expected = mode == "rejected" ? "服务商拒绝了这组凭据" : "凭据可用，1 个模型"
+                    try await until("probe result in " + name) { try await el("connection-probe")?["value"] == expected }
+                    let geometry = try await el("connection-probe")?["frame"] ?? ""
+                    phases.append(["name": name, "before": before, "result": Date().timeIntervalSince1970 - start, "frame": geometry])
+                    try await sleep(950)
+                }
+                try JSONSerialization.data(withJSONObject: phases).write(to: path.appendingPathComponent("demo-phases.json"))
+                try Data().write(to: path.appendingPathComponent("demo-stop"))
+                try await until("recording finished") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try check("connection_probe_results", true)
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "toolbar" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 try await until("the workspace owns its document window") {
