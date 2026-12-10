@@ -562,7 +562,16 @@ enum CatalystBusinessCheck {
                 try await clickToolbar("gearshape")
                 try await waitForControl("connection-model-menu")
                 try await sleep(400)
-                _ = try await ui("pick-mode", "connection-model-menu", value: "中")
+                for style in WeiBeiAppearanceStyle.allCases {
+                    for preference in [WeiBeiAppearancePreference.light, .dark] {
+                        store.appearancePreference = preference
+                        store.appearanceStyle = style
+                        let expected = preference == .light ? style.lightMode : style.darkMode
+                        try require(store.appearanceMode == expected, "Theme did not switch")
+                        try await sleep(420)
+                        _ = try await ui("pick-mode", "connection-model-menu", value: expected.rawValue)
+                    }
+                }
                 try await until("medium effort selected") { store.agentReasoningEffort == "medium" }
                 try await sleep(700)
                 try snap(window, "demo-settings.png")

@@ -155,7 +155,7 @@ final class OnboardingUITests: XCTestCase {
                 medium.click()
                 try await Task.sleep(for: .milliseconds(350))
                 let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-                shot.name = "Custom model choices"
+                shot.name = "ModelTheme-" + (try XCTUnwrap(request["value"]))
                 shot.lifetime = .keepAlways
                 add(shot)
                 try await Task.sleep(for: .milliseconds(900))
