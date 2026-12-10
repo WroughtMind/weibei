@@ -142,7 +142,7 @@ launch('--exit-after-check')
 business = verify(business_path, 'source', 'passed')
 required_business_checks = {
     'library_onboarding_failure_retry_picker_cancel_and_recovery',
-    'chat_inline_connection_cancel_retry_models_and_draft',
+    'chat_connection_settings_cancel_retry_models_and_draft',
     'native_citation_typography_and_hover_title',
     'active_connection_profile_matches_configuration', 'connection_profile_switch_back',
     'connection_cards_settings_and_authenticated_models',

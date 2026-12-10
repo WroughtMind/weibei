@@ -314,7 +314,15 @@ final class WorkspaceStore: ObservableObject {
     @Published var adaptImportedDocumentColors = true
     @Published var interfaceLanguage: WeiBeiInterfaceLanguage = .preferred
     @Published var interfaceTextScale: WeiBeiTypography.TextScale = .standard
-    @Published var settingsPresented = false
+    enum ConnectionSetupStep { case credentials, model }
+    private(set) var settingsConnectionSetup: ConnectionSetupStep?
+    @Published var settingsPresented = false {
+        didSet { if !settingsPresented { settingsConnectionSetup = nil } }
+    }
+    func openConnectionSettings(at step: ConnectionSetupStep) {
+        settingsConnectionSetup = step
+        settingsPresented = true
+    }
     @Published var courseWorkspacePresented = false
     @Published var courseWorkspaceCourseID: UUID?
     @Published var courseWorkspaceDestination: CourseWorkspaceDestination = .hub

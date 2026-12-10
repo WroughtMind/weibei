@@ -5,18 +5,38 @@ extension SettingsView {
     @ViewBuilder
     func agentSettingsContent() -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            AgentConnectionCardsView()
-            if !store.agentReasoningLevels.isEmpty {
-                ForEach(AgentReasoningMode.allCases, id: \.self) { mode in
-                    settingsRow(title: mode.label, detail: store.ui("当前模型的推理强度", "Reasoning effort for this model")) {
-                        compactMenu(AgentReasoningEffort.label(store.agentReasoningEffort(for: mode) ?? mode.defaultEffort, language: store.interfaceLanguage)) {
-                            ForEach(store.agentReasoningLevels, id: \.self) { effort in
-                                Button(AgentReasoningEffort.label(effort, language: store.interfaceLanguage)) {
-                                    store.agentReasoningMappings[store.agentReasoningMappingKey(mode)] = effort
-                                }
-                            }
+            if let step = store.settingsConnectionSetup {
+                AgentConnectionSetupView(
+                    existingProfileID: step == .model ? store.activeAgentProfileID : nil,
+                    replacementProfileID: store.activeAgentProfileID,
+                    provider: store.agentProviderID, authMethod: store.agentAuthMethod, baseURL: store.agentBaseURL,
+                    onConnected: { store.settingsPresented = false }, onCancel: { store.settingsPresented = false }
+                )
+                .frame(maxWidth: 460, alignment: .leading)
+            } else {
+                AgentConnectionCardsView()
+            }
+            let levels = store.agentReasoningLevels
+            if !levels.isEmpty {
+                let modeTitle = store.ui("推理模式", "Reasoning mode")
+                settingsRow(title: modeTitle) {
+                    Picker(modeTitle, selection: $store.agentReasoningMode) {
+                        ForEach(AgentReasoningMode.allCases, id: \.self) { mode in
+                            Text(mode.label).tag(mode)
                         }
-                    }
+                    }.labelsHidden().pickerStyle(.menu)
+                }
+                let mode = store.agentReasoningMode
+                let effortTitle = store.ui("推理强度", "Reasoning effort")
+                settingsRow(title: effortTitle) {
+                    Picker(effortTitle, selection: Binding(
+                        get: { store.agentReasoningEffort(for: mode) ?? mode.defaultEffort },
+                        set: { store.agentReasoningMappings[store.agentReasoningMappingKey(mode)] = $0 }
+                    )) {
+                        ForEach(levels, id: \.self) { effort in
+                            Text(AgentReasoningEffort.label(effort, language: store.interfaceLanguage)).tag(effort)
+                        }
+                    }.labelsHidden().pickerStyle(.menu)
                 }
             }
             settingsRow(
