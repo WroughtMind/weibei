@@ -108,6 +108,16 @@ final class OnboardingUITests: XCTestCase {
             }
             var response: [String: Any] = ["token": token]
             switch action {
+            case "demo-still":
+                let window = app.windows.matching(identifier: "SceneWindow").firstMatch
+                let image = window.screenshot().pngRepresentation
+                let file = channel.appendingPathComponent("still.png")
+                try image.write(to: file, options: .atomic)
+                response["path"] = file.path
+            case "demo-scroll-to-slider":
+                let window = app.windows.matching(identifier: "SceneWindow").firstMatch
+                let pointer = window.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.68))
+                if !element.isHittable { pointer.hover(); window.scroll(byDeltaX: 0, deltaY: -310) }
             case "demo-start-recording":
                 let r = app.windows.matching(identifier: id).firstMatch.frame.integral
                 let recorder = Process()

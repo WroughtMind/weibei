@@ -1299,11 +1299,44 @@ enum CatalystBusinessCheck {
             }
         }
         defer { capture.cancel() }
+        func still(_ name: String) async throws {
+            let result = try await ui("demo-still", "SceneWindow")
+            let path = try unwrap(result["path"] as? String, "screenshot")
+            try Data(contentsOf: URL(fileURLWithPath: path)).write(to: LabMetrics.directory.appendingPathComponent("demo-" + name + ".png"))
+        }
+        let id = store.courses[0].id
+        let button = "edit-material-card-" + id.uuidString
         _ = try await ui("demo-start-recording", "SceneWindow")
         try await sleep(400)
         try await drag(to: 0.34)
         try await drag(to: 0.75)
         try await sleep(450)
+        _ = try await ui("press", button)
+        try await until("card editor ready") { isReady(try await el("card-editor-name", ready: true)) }
+        _ = try await ui("fill", "card-editor-name", value: "Platform Studio")
+        _ = try await ui("press", "card-editor-color-2")
+        try await sleep(450)
+        try await still("editor")
+        _ = try await ui("press", "card-editor-save")
+        try await until("saved course title and color") { store.course(withID: id)?.title == "Platform Studio" && store.course(withID: id)?.colorIndex == 2 }
+        try await sleep(600)
+        try await still("saved")
+        _ = try await ui("press", "edit-note-card-" + id.uuidString)
+        try await until("Write opens the same card editor") { isReady(try await el("card-editor-name", ready: true)) }
+        _ = try await ui("press", "card-editor-save")
+        try await clickToolbar("gearshape")
+        _ = try await ui("press", "settings-section-interface")
+        _ = try await ui("demo-scroll-to-slider", "settings-course-card-saturation")
+        try await sleep(300)
+        _ = try await ui("drag-slider", "settings-course-card-saturation", value: "0.68,0.20")
+        try await until("persistent user saturation changes") {
+            guard let n = UserDefaults.standard.object(forKey: CourseCardPalette.preferenceKey) as? Double else { return false }
+            return n < 0.55
+        }
+        try await sleep(400)
+        try await still("settings")
+        _ = try await ui("press", "settings-panel-close")
+        try await sleep(650)
         let response = try await ui("demo-end-recording", "SceneWindow")
         if let path = response["movie"] as? String, FileManager.default.fileExists(atPath: path) {
             try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: LabMetrics.directory.appendingPathComponent("demo-drag.mov"))
