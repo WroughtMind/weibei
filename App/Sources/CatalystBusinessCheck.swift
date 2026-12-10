@@ -541,6 +541,166 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "picker" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.setInterfaceLanguage(.chinese)
+                store.appearancePreference = .light
+                store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
+                try await until("workspace") { allScenes().contains { $0.titlebar?.toolbar?.identifier == "weibei.workspace" && $0.keyWindow != nil } }
+                let scene = try unwrap(allScenes().first { $0.titlebar?.toolbar?.identifier == "weibei.workspace" }, "scene")
+                let window = try unwrap(scene.keyWindow, "window")
+                let path = LabMetrics.directory
+                let chapters = ["中国山水画史", "视觉文化导论", "书法与碑刻", "设计史专题"]
+                let garden = root.appendingPathComponent("MenuPreview", isDirectory: true)
+                try mkdir(garden)
+                _ = try await store.placeLibrary(at: garden)
+                var courses: [Course] = []
+                for title in chapters {
+                    let id = try await store.createCourseInLibraryAsync(title: title)
+                    courses.append(try unwrap(store.course(withID: id), "course"))
+                }
+                let titles = ["山水画中的观看方式", "如何理解留白", "碑帖与字形"]
+                store.studySessions = titles.enumerated().map { index, title in
+                    StudySession(title: title, messages: [AgentMessage(role: .user, text: title, source: nil)], courseID: courses[index].id)
+                }
+                try Data().write(to: path.appendingPathComponent("demo-start"))
+                try? await until("video", seconds: 6) { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                var failures: [String: String] = [:], shots: [String] = []
+                func shot(_ name: String) async throws {
+                    try await sleep(400)
+                    _ = try await ui("preview-shot", name)
+                    let driver = try unwrap(ProcessInfo.processInfo.environment["WEIBEI_ONBOARDING_UI_DIRECTORY"], "driver channel")
+                    let file = "menu-" + name + ".png"
+                    try Data(contentsOf: URL(fileURLWithPath: driver).appendingPathComponent(file)).write(to: path.appendingPathComponent(file))
+                    shots.append(name)
+                }
+                func press(_ id: String) async throws {
+                    try await until(id, seconds: 4) { isReady(try await el(id, ready: true)) }
+                    _ = try await ui("press", id)
+                }
+                func escape() async throws { _ = try await ui("escape-choice", "escape"); try await sleep(250) }
+                func opened(_ id: String, _ name: String) async throws {
+                    try await press(id)
+                    try await until("visible panel", seconds: 5) { try await el("workspace-choice-panel") != nil }
+                    try await shot(name)
+                    try await escape()
+                }
+                func attempt(_ name: String, _ action: () async throws -> Void) async {
+                    do { try await action() }
+                    catch { failures[name] = error.localizedDescription; try? await escape() }
+                }
+                store.presentCourseWorkspace(.hub, courseID: courses[0].id)
+                await attempt("courses") { try await opened("course-switcher", "06-course") }
+                store.dismissCourseWorkspace()
+                store.openConnectionSettings(at: .credentials)
+                await attempt("providers") { try await opened("connection-setup-provider", "02-providers") }
+                if let provider = AgentProviderID.allCases.first(where: { AgentAccountService.shared.authTypes(for: $0).count == 2 }) {
+                    store.settingsPresented = false
+                    try await sleep(220)
+                    store.setAgentProviderID(provider)
+                    store.openConnectionSettings(at: .credentials)
+                    await attempt("authentication") {
+                        try await until("two methods", seconds: 4) { try await el("connection-auth-method") != nil }
+                        try await shot("08-auth")
+                    }
+                }
+                store.settingsPresented = false
+                try await sleep(250)
+                store.setAgentProviderID(.azureOpenAI)
+                store.setAgentAuthMethod(.apiKey)
+                store.updateAgentBaseURL(endpoint)
+                store.updateModelName("catalyst-local-check")
+                _ = AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .azureOpenAI, baseURL: store.agentBaseURL)
+                store.openConnectionSettings(at: .model)
+                await attempt("models") { try await opened("connection-setup-model", "01-models") }
+                store.settingsPresented = false
+                try await sleep(200)
+                store.settingsPresented = true
+                await attempt("translation") { try await opened("translation-connection", "09-translation") }
+                await attempt("text-size") {
+                    try await press("settings-section-interface")
+                    try await press("settings-text-larger")
+                    try await shot("10-text-size")
+                    store.setInterfaceTextScale(.standard)
+                }
+                store.settingsPresented = false
+                try await sleep(220)
+                store.presentAllConversationsSearch()
+                try await shot("03-chat")
+                store.commandPalettePresented = false
+                let sample = root.appendingPathComponent("山水与观看.md")
+                try "# 山水与观看\n\n留白给观看者留下空间。\n\n> [!note] 读画笔记\n>\n> 远山与近水相映。".write(to: sample, atomically: true, encoding: .utf8)
+                store.prepareConfirmedFileImport([sample], courseID: courses.first?.id)
+                await attempt("import") { try await opened("import-destination", "07-import") }
+                store.dismissConfirmedFileImport()
+                let item = try await importHoverMaterial(sample, into: store)
+                store.selectionRemarkRecords = titles.enumerated().map { index, title in
+                    SelectionRemarkRecord(selectionText: ["山水以形写神。", "留白构成空间。", "碑帖保存字形。"][index], remarkText: title, source: .document, ownerTitle: title)
+                }
+                store.openExcerptBook(courseID: nil)
+                await attempt("excerpts") { try await opened("excerpt-directory", "11-excerpts") }
+                store.excerptBookPresented = false
+                try await sleep(240)
+                store.selectionAskThreads = titles.map { SelectionAskThread(selectionText: $0, source: .document, ownerTitle: "山水与观看", itemID: item.id, messageIDs: [UUID()]) }
+                await attempt("asked") {
+                    if let probe = first(HoverPassThroughRegion.Probe.self, in: window, where: { $0.accessibilityIdentifier == "READ-title-hover" }) {
+                        let bounds = rect(probe, in: window)
+                        try await sendWorkspacePointer(to: CGPoint(x: bounds.midX, y: bounds.midY))
+                    }
+                    try await opened("reader-asked-selections", "04-asked")
+                }
+                await attempt("sources") {
+                    let sources = titles.enumerated().map { index, title in
+                        AgentReplySource(itemID: item.id, kind: .material, title: title, label: "【\(index + 1)】", excerpt: "研究笔记中关于「\(title)」的摘录。", pageIndex: index)
+                    }
+                    let answer = AgentMessage(role: .assistant, text: "相关文献提供了三种视角。"+sources.map(\.label).joined(separator: "、"), source: nil, sources: sources)
+                    let pres = AgentReplySourceInlinePresentation(text: answer.text, sources: sources, language: .chinese)
+                    guard let range = pres.markdown.range(of: #"weibei-source-group://[^ )]+"#, options: .regularExpression),
+                          let url = URL(string: String(pres.markdown[range])), let chat = conversation() else { throw Failure("group URL unavailable") }
+                    chat.messageLink?(url, answer)
+                    try await until("citation choices", seconds: 4) { try await el("workspace-choice-panel") != nil }
+                    try await shot("05-citations")
+                    try await escape()
+                }
+                store.showContextualBrowser(.material)
+                await attempt("card") { try await opened("course-card-edit", "15-card") }
+                store.materialPickerPresented = false
+                if let note = await store.createCourseNotebookNote(courseID: courses[0].id, title: "山水读画手记") {
+                    store.openCourseNote(note)
+                    if let web = try? await waitEditorReady(store, noteID: note) {
+                        _ = try? await web.evaluateJavaScript("window.WeiBeiEditor.setMarkdown('# 山水读画手记\\n\\n留白给观看者留下空间。\\n\\n> [!note] 读画札记\\n>\\n> 远山与近水相映。');")
+                        await attempt("callout") {
+                            let clicked = try await web.evaluateJavaScript("(() => {const b=document.querySelector('.weibei-callout-type');b?.click();return !!document.querySelector('.weibei-callout-picker')})()")
+                            try require(clicked as? Bool == true, "callout panel")
+                            try await shot("14-callout")
+                            _ = try await web.evaluateJavaScript("document.querySelector('.weibei-callout-picker input')?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); true")
+                        }
+                        await attempt("font") {
+                            _ = try await web.evaluateJavaScript("window.WeiBeiEditor.selectFirstTextForCheck('留白')")
+                            store.updateSelection("留白", source: .note, anchor: SelectionPopoverAnchor(x: window.bounds.midX, y: window.bounds.midY))
+                            store.interaction.noteSelectionFormatting = NoteSelectionFormatting(activeMarks: [], blockType: "paragraph", canConvertToMath: false, linkTarget: "")
+                            try await opened("selection-writing-font", "12-font")
+                        }
+                        await attempt("link") {
+                            _ = try await web.evaluateJavaScript("window.WeiBeiEditor.selectFirstTextForCheck('留白')")
+                            store.interaction.noteLinkEditorRequest += 1
+                            try await until("link editor", seconds: 4) { try await el("workspace-choice-panel") != nil }
+                            try await shot("16-link")
+                            try await escape()
+                        }
+                    }
+                    store.notePDFExportRequest = NotePDFExportRequest(itemID: note)
+                    await attempt("pdf") { try await press("note-pdf-theme-xuan"); try await shot("13-pdf") }
+                    store.notePDFExportRequest = nil
+                }
+                result["screenshots"] = shots
+                result["capture_misses"] = failures
+                try Data().write(to: path.appendingPathComponent("demo-stop"))
+                try? await until("recorded", seconds: 7) { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try check("menu_capture", !shots.isEmpty)
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "toolbar" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 try await until("the workspace owns its document window") {
