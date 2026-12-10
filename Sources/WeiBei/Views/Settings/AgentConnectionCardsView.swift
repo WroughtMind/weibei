@@ -105,14 +105,14 @@ struct AgentConnectionCardsView: View {
 
     private func connectionCard(_ profile: AgentCredentialProfile) -> some View {
         let selected = profile.id == store.activeAgentProfileID
-        let ring: ConnProbeRing = !selected ? .none
+        let ring: ConnectionProbeGlow.Phase? = !selected ? nil
             : probingProfileID == profile.id ? .running
-            : (ui.probeState.marks[profile.id].map { $0.ok ? .alive : .dead } ?? .none)
+            : ui.probeState.marks[profile.id].map { $0.ok ? .success : .failure }
         return ConnCardShell(selected: selected, ring: ring) {
             store.selectAgentCredentialProfile(profile.id)
             (ui.keyEditProfileID, ui.subscriptionDetailProfileID) = (nil, nil)
         } content: {
-            if selected { selectedBody(profile) } else { briefBody(profile) }
+            if selected { selectedBody(profile, ring: ring) } else { briefBody(profile) }
         }
         .contextMenu {
             if selected, profile.provider.showsBaseURLField || !profile.baseURL.isEmpty {
@@ -127,7 +127,7 @@ struct AgentConnectionCardsView: View {
         }
     }
 
-    private func selectedBody(_ profile: AgentCredentialProfile) -> some View {
+    private func selectedBody(_ profile: AgentCredentialProfile, ring: ConnectionProbeGlow.Phase?) -> some View {
         let showSub = (oauthService.isLoggingIn && oauthService.loginTargetProfileID == profile.id)
             || (method(for: profile) == .subscription && (ui.subscriptionDetailProfileID == profile.id || (oauthService.isLoggingIn && profile.id == store.activeAgentProfileID)))
         let note: String? = if let mark = ui.probeState.marks[profile.id], !mark.ok { mark.text }
@@ -146,7 +146,7 @@ struct AgentConnectionCardsView: View {
                         credentialStatusControl(profile)
                         HStack(spacing: 0) {
                             webSearchBadge(profile)
-                            probeButton(profile)
+                            probeButton(profile, ring: ring)
                         }
                     }
                 }
@@ -267,7 +267,7 @@ struct AgentConnectionCardsView: View {
         .padding(.top, 2)
     }
 
-    private func probeButton(_ profile: AgentCredentialProfile) -> some View {
+    private func probeButton(_ profile: AgentCredentialProfile, ring: ConnectionProbeGlow.Phase?) -> some View {
         let status = probingProfileID == profile.id
             ? store.ui("正在确认这组凭据", "Checking this credential")
             : ui.probeState.marks[profile.id]?.text
@@ -290,8 +290,10 @@ struct AgentConnectionCardsView: View {
                 }
             }
         } label: {
-            Image(systemName: "waveform.path.ecg").font(.system(size: 12)).symbolRenderingMode(.monochrome)
-                .foregroundStyle(WeiBeiTheme.secondaryInk).frame(width: 22, height: 22).contentShape(Rectangle())
+            Image(systemName: ring?.symbol ?? "waveform.path.ecg").font(.system(size: 12)).symbolRenderingMode(.monochrome)
+                .foregroundStyle(ring?.symbolColor ?? WeiBeiTheme.secondaryInk)
+                .contentTransition(.opacity).animation(WeiBeiMotion.appearance, value: ring)
+                .frame(width: 22, height: 22).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(status ?? store.ui("确认这组凭据是否还能连通", "Check whether this credential still connects"))
@@ -386,92 +388,32 @@ struct AgentConnectionCardsView: View {
     }
 
     private static let warnColor = Color(red: 0.788, green: 0.561, blue: 0.176)
-    private enum ConnProbeRing {
-        case none, running, alive, dead
-        var isSettled: Bool { self == .alive || self == .dead }
-    }
-
     private struct ConnCardShell<Content: View>: View {
         @Environment(\.weibeiReduceMotion) private var reduceMotion
-        var selected: Bool, ring: ConnProbeRing
+        var selected: Bool, ring: ConnectionProbeGlow.Phase?
         var onSelect: () -> Void
         @ViewBuilder var content: () -> Content
         @State private var hovered = false
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-            let borderOpacity: Double = ring.isSettled ? 0 : (selected ? 0.42 : (hovered ? 0.62 : 0.28))
+            let shape = RoundedRectangle(cornerRadius: ConnectionProbeGlow.cornerRadius, style: .continuous)
+            let borderOpacity: Double = ring == .success || ring == .failure ? 0 : (selected ? 0.42 : (hovered ? 0.62 : 0.28))
             let face = content().frame(maxWidth: .infinity, alignment: .leading)
                 .background(shape.fill(selected ? WeiBeiTheme.paperRaised : Color.clear))
                 .overlay(shape.strokeBorder(WeiBeiTheme.hairline.opacity(borderOpacity), lineWidth: 1)
                     .animation(borderOpacity == 0 ? WeiBeiMotion.visibility(false) : (selected ? WeiBeiMotion.feedback : WeiBeiMotion.hover), value: borderOpacity))
                 .clipShape(shape)
-                .overlay { probeRingOverlay(shape: shape) }
+                .overlay {
+                    if let ring {
+                        ConnectionProbeGlow(phase: ring, reduceMotion: reduceMotion)
+                            .padding(-ConnectionProbeGlow.haloInset)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .animation(WeiBeiMotion.feedback, value: selected)
                 .shadow(color: Color.black.opacity(hovered && !selected ? 0.28 : 0), radius: 22, y: 10)
                 .onHover { hovered = $0 }.animation(WeiBeiMotion.hover, value: hovered)
             if selected { face } else { face.contentShape(shape).onTapGesture(perform: onSelect) }
-        }
-
-        private func probeRingOverlay(shape: RoundedRectangle) -> some View {
-            ZStack {
-                if ring == .running {
-                    ConnectionProbeGlow(shape: shape, reduceMotion: reduceMotion)
-                        .id(reduceMotion)
-                        .transition(.opacity)
-                }
-                if ring.isSettled {
-                    let color = ring == .alive ? Color(red: 0.20, green: 0.64, blue: 0.42) : WeiBeiTheme.failure
-                    shape.strokeBorder(color.opacity(0.92), lineWidth: 1.6).shadow(color: color.opacity(0.55), radius: 5).transition(.opacity)
-                }
-            }
-            .allowsHitTesting(false).accessibilityHidden(true)
-            .animation(WeiBeiMotion.visibility(true), value: ring).weiBeiFadeWhenReducingMotion(ring)
-        }
-    }
-
-    private struct ConnectionProbeGlow: View {
-        let shape: RoundedRectangle
-        let reduceMotion: Bool
-        @State private var turning = false
-
-        private static let spectrum = Gradient(stops: [
-            .init(color: .clear, location: 0.05),
-            .init(color: Color(red: 0.59, green: 0.36, blue: 0.89).opacity(0.55), location: 0.19),
-            .init(color: Color(red: 0.93, green: 0.42, blue: 0.55), location: 0.29),
-            .init(color: Color(red: 0.98, green: 0.73, blue: 0.28), location: 0.38),
-            .init(color: Color(red: 0.22, green: 0.77, blue: 0.53), location: 0.48),
-            .init(color: Color(red: 0.22, green: 0.70, blue: 0.93), location: 0.58),
-            .init(color: Color(red: 0.29, green: 0.53, blue: 0.99), location: 0.68),
-            .init(color: .clear, location: 0.86)
-        ])
-
-        var body: some View {
-            let haloMargin: CGFloat = 8
-            GeometryReader { geometry in
-                let size = geometry.size
-                let side = max(1, min(size.width, size.height))
-                // Rotate in a square, then stretch to the card so the color spans its long edges.
-                AngularGradient(gradient: Self.spectrum, center: .center)
-                    .frame(width: side * 2, height: side * 2)
-                    .rotationEffect(.degrees(turning ? 360 : 0))
-                    .scaleEffect(x: size.width / side, y: size.height / side)
-                    .position(x: size.width / 2, y: size.height / 2)
-            }
-            .mask {
-                ZStack {
-                    shape.stroke(.white.opacity(0.72), lineWidth: 7).blur(radius: 4)
-                    shape.strokeBorder(.white, lineWidth: 1.8)
-                }
-                .padding(haloMargin)
-            }
-            .padding(-haloMargin)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.linear(duration: 3.4).repeatForever(autoreverses: false)) {
-                    turning = true
-                }
-            }
         }
     }
 }
