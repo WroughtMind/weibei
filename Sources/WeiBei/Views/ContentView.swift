@@ -131,7 +131,7 @@ struct ContentView: View {
         .sheet(item: $store.notePDFExportRequest) { NotePDFExportView(request: $0, theme: store.appearanceMode, textScale: textScale).environmentObject(store) }
         .sheet(isPresented: $store.excerptBookPresented) { ExcerptBookView(courseID: store.excerptBookCourseID).weiBeiChoicePanelHost().environmentObject(store) }
         .sheet(isPresented: Binding(get: { store.confirmedFileImport != nil }, set: { if !$0 { store.dismissConfirmedFileImport() } })) {
-            ConfirmedFileImportView().weiBeiChoicePanelHost().environmentObject(store)
+            ConfirmedFileImportView().environmentObject(store)
         }
         .modifier(UserOperationRiskPresenter(choices: store.userOperationRisks))
         .background(WindowFullScreenReader(isFullScreen: $windowIsFullScreen))

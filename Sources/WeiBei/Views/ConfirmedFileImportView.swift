@@ -445,7 +445,9 @@ struct ConfirmedFileImportView: View {
     var body: some View {
         let batch = store.confirmedFileImport
         VStack(alignment: .leading, spacing: 0) {
-            if let batch {
+            if let batch, batch.stage == .reviewing, showsDestinations {
+                destinationChoices(batch)
+            } else if let batch {
                 ScrollView {
                     stageContent(batch).frame(width: Self.bodyWidth, alignment: .leading)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredBodyHeight = $0 }
@@ -566,32 +568,46 @@ struct ConfirmedFileImportView: View {
         }
     }
 
+    private func commonDestination(_ batch: ConfirmedFileImportBatch) -> String {
+        batch.importsMarkdownAsNotes ? store.ui("通用笔记", "Common Notes") : store.ui("通用资料", "Common Materials")
+    }
+
     private func destinationPicker(_ batch: ConfirmedFileImportBatch) -> some View {
-        let commonTitle = batch.importsMarkdownAsNotes ? store.ui("通用笔记", "Common Notes") : store.ui("通用资料", "Common Materials")
-        let destTitle = batch.courseID.map { id in store.courses.first(where: { $0.id == id })?.title ?? store.ui("选择课程", "Choose Course") } ?? commonTitle
+        let destTitle = batch.courseID.map { id in store.courses.first(where: { $0.id == id })?.title ?? store.ui("选择课程", "Choose Course") } ?? commonDestination(batch)
         return HStack(spacing: 12) {
             Text(store.ui("导入到", "Import to")).weiBeiText(12, weight: .semibold)
             Spacer(minLength: 0)
-            Button { showsDestinations.toggle() } label: {
+            Button { showsDestinations = true } label: {
                 HStack(spacing: 6) {
                     Text(destTitle).weiBeiText(13).lineLimit(1).truncationMode(.tail)
-                    Image(systemName: "chevron.down").weiBeiText(12, weight: .semibold)
+                    Image(systemName: "chevron.forward").weiBeiText(12, weight: .semibold)
                 }
                 .foregroundStyle(WeiBeiTheme.ink).padding(.horizontal, 10).frame(height: 30)
                 .weibeiEtchedBackground(fill: WeiBeiTheme.paperRaised.opacity(0.52), stroke: WeiBeiTheme.hairline.opacity(0.3), cornerRadius: 8)
             }.buttonStyle(.plain).accessibilityIdentifier("import-destination")
-            .weiBeiChoicePanel(isPresented: $showsDestinations) {
-                VStack(alignment: .leading, spacing: 0) {
-                    CourseChoiceList(selected: batch.courseID, common: commonTitle) { id in
-                        showsDestinations = false
-                        store.setConfirmedFileImportDestination(courseID: id)
-                    }
-                    Divider()
-                    Button { showsDestinations = false; creatingCourse = true } label: { Label(store.ui("新建课程…", "Create Course…"), systemImage: "plus") }
-                        .buttonStyle(WeiBeiTextActionButtonStyle()).padding(8)
+        }
+    }
+
+    private func destinationChoices(_ batch: ConfirmedFileImportBatch) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(store.ui("导入到", "Import to")).weiBeiText(15, weight: .semibold)
+            CourseChoiceList(selected: batch.courseID, common: commonDestination(batch)) { id in
+                showsDestinations = false
+                store.setConfirmedFileImportDestination(courseID: id)
+            }
+            Divider()
+            HStack {
+                Button { showsDestinations = false; creatingCourse = true } label: {
+                    Label(store.ui("新建课程…", "Create Course…"), systemImage: "plus")
                 }
+                .buttonStyle(WeiBeiTextActionButtonStyle())
+                .accessibilityIdentifier("import-create-course")
+                Spacer()
+                dialogButton(store.ui("返回", "Back"), shortcut: .cancelAction) { showsDestinations = false }
+                    .accessibilityIdentifier("import-destination-back")
             }
         }
+        .padding(22)
     }
 
     private func result(_ batch: ConfirmedFileImportBatch) -> some View {
