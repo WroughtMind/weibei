@@ -150,21 +150,40 @@ final class WorkspaceStore: ObservableObject {
     var noteEditorConflictProbeDocumentID: String?, latestNoteEditorSnapshot: (documentID: String, digest: String, baseDigest: String, revision: UInt64)?, noteEditorRecoveryRequestIDs: [String: UUID] = [:], noteEditorSnapshotPersistenceTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     let noteRecoveryStore = NoteRecoveryStore()
     lazy var noteEditingSession = NoteEditingSession(documentID: "") { [weak self] in self?.acceptNoteEditorSnapshot($0) }
-    @Published var agentReasoningModes: [String: String] = UserDefaults.standard.dictionary(forKey: "agentReasoningModes") as? [String: String] ?? [:] { didSet { UserDefaults.standard.set(agentReasoningModes, forKey: "agentReasoningModes") } }
-    @Published var agentReasoningMappings: [String: String] = UserDefaults.standard.dictionary(forKey: "agentReasoningMappings") as? [String: String] ?? [:] { didSet { UserDefaults.standard.set(agentReasoningMappings, forKey: "agentReasoningMappings") } }
+    @Published private var reasoningEfforts = loadReasoningEfforts() {
+        didSet { UserDefaults.standard.set(reasoningEfforts, forKey: "agentReasoningEfforts") }
+    }
+
+    private static func loadReasoningEfforts() -> [String: String] {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.dictionary(forKey: "agentReasoningEfforts") as? [String: String] { return saved }
+        let modes = defaults.dictionary(forKey: "agentReasoningModes") as? [String: String] ?? [:]
+        let mappings = defaults.dictionary(forKey: "agentReasoningMappings") as? [String: String] ?? [:]
+        var efforts: [String: String] = [:]
+        for (key, effort) in mappings where key.hasSuffix(":flash") {
+            efforts[String(key.dropLast(":flash".count))] = effort
+        }
+        for (key, mode) in modes where mode == "think" {
+            efforts[key] = mappings[key + ":think"] ?? "high"
+        }
+        defaults.set(efforts, forKey: "agentReasoningEfforts")
+        defaults.removeObject(forKey: "agentReasoningModes")
+        defaults.removeObject(forKey: "agentReasoningMappings")
+        return efforts
+    }
     @Published var composerPredictionsEnabled = UserDefaults.standard.object(forKey: "agentComposerPredictionsEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(composerPredictionsEnabled, forKey: "agentComposerPredictionsEnabled")
             if !composerPredictionsEnabled { for id in agentRuns.keys { discardComposerPrediction(in: id) } }
         }
     }
-    var agentReasoningMode: AgentReasoningMode { get { AgentReasoningMode(rawValue: agentReasoningModes[agentReasoningModelKey] ?? "") ?? .flash } set { agentReasoningModes[agentReasoningModelKey] = newValue.rawValue } }
-    func agentReasoningMappingKey(_ mode: AgentReasoningMode) -> String { agentReasoningModelKey + ":" + mode.rawValue }
-    func agentReasoningEffort(for mode: AgentReasoningMode) -> String? { mode.effort(saved: agentReasoningMappings[agentReasoningMappingKey(mode)], levels: agentReasoningLevels) }
-    var agentReasoningModelName: String { modelName.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var agentReasoningModelKey: String { activeAgentProfileID.uuidString + ":" + agentReasoningModelName }
+    private var agentReasoningModelName: String { modelName.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var agentReasoningModelKey: String { activeAgentProfileID.uuidString + ":" + agentReasoningModelName }
     var agentReasoningLevels: [String] { AgentAccountService.shared.reasoningLevels(provider: agentProviderID, model: agentReasoningModelName) }
-    var agentReasoningEffort: String? { agentReasoningEffort(for: agentReasoningMode) }
+    var agentReasoningEffort: String? {
+        get { AgentReasoningEffort.selected(reasoningEfforts[agentReasoningModelKey], levels: agentReasoningLevels) }
+        set { reasoningEfforts[agentReasoningModelKey] = newValue }
+    }
     @Published var agentDraft = ""
     @Published var messages: [AgentMessage] = []
     var agentNoteActionWaiters: [String: [CheckedContinuation<Void, Never>]] = [:], agentRuns: [UUID: AgentConversationRun] = [:], agentStreamingUsesReducedMotion = false
@@ -3637,10 +3656,10 @@ final class WorkspaceStore: ObservableObject {
     private func prepareAgentRequest(target: AgentConversationTarget, reusingLastUserMessage: Bool = false, replayingSelections: [SelectionContext]? = nil, visibleQuestionOverride: String? = nil, questionOverride: String? = nil, submittedQuestion: String) -> Task<Void, Never>? {
         let question = submittedQuestion
         guard !Task.isCancelled, !question.isEmpty, !isAskingAgent else { return nil }
-        let isFloating = selectionAskThread(withID: target.sessionID) != nil, reasoningMode = isFloating ? AgentReasoningMode.flash : agentReasoningMode
+        let isFloating = selectionAskThread(withID: target.sessionID) != nil
         let reasoningEffort = isFloating
             ? (agentProviderID == .openaiCodex ? "low" : AgentReasoningEffort.selected(nil, levels: agentReasoningLevels, floating: true))
-            : (agentProviderID == .openaiCodex ? (agentReasoningEffort ?? agentReasoningMappings[agentReasoningMappingKey(reasoningMode)] ?? reasoningMode.defaultEffort) : agentReasoningEffort)
+            : (agentProviderID == .openaiCodex ? (agentReasoningEffort ?? reasoningEfforts[agentReasoningModelKey] ?? "low") : agentReasoningEffort)
         let (requestProvider, requestAuthMethod, sessionHistory) = (agentProviderID, agentAuthMethod, conversationMessages(in: target.sessionID))
         let previousReply = reusingLastUserMessage ? sessionHistory.last.flatMap { $0.role == .assistant ? $0 : nil } : nil, replayContext = previousReply?.requestContext
         if reusingLastUserMessage {
@@ -3766,7 +3785,7 @@ final class WorkspaceStore: ObservableObject {
                 let hostToolHandler = makeAgentHostToolHandler(target: target, focusItemIDs: Set([sentMaterialItemID, sentNoteItemID].compactMap { $0 }), conflictMemoryOverrides: conflictMemoryOverrides)
                 let sourceReference = SourceReferenceTitle.parse(sentMaterialTitle), sessionMessages = studySession(withID: target.sessionID)?.messages ?? []
                 let focus = replayContext != nil ? replayContext?.focus : StudyAgentFocus(chatID: target.sessionID.uuidString.lowercased(), courseID: target.courseID?.uuidString.lowercased(), materialItemID: sentMaterialItemID, materialTitle: sentMaterialItem.map(displayTitle), pageIndex: sourceReference.pageIndex, sectionTitle: sourceReference.sectionTitle, sectionLocationID: sourceReference.sectionLocationID, sectionOrdinal: sourceReference.sectionOrdinal, selectionText: sentSelectionText, actionSource: sentSelectionText == nil ? (sentMaterialItem == nil ? "chat" : "reader") : "selection")
-                let request = StudyAgentRequest(id: requestID, reusingLastUserMessage: reusingLastUserMessage && (previousReply?.requestContext != nil || previousReply?.completionState == .completed), question: question, materialTitle: sentMaterialTitle, materialText: "", materialIsTruncated: false, noteTitle: sentNoteTitle, noteText: "", noteItemID: sentNoteItemID, noteBaselineContentDigest: Self.textDigest(sentNoteText), selectionTitle: sentSelectionTitle, selectionText: sentSelectionText, selectionSources: sentSelectionSources, knownSources: sessionMessages.flatMap(\.sources), userEvidence: Dictionary(uniqueKeysWithValues: sessionMessages.filter { $0.role == .user }.map { ("[用户：\($0.id.uuidString.lowercased())]", $0.text) }), courseContext: courseContext, projectScope: projectAccess.scope, focus: focus, visualAssets: sentVisualAssets, learningContext: sentLearningContext, courseProfile: sentCourseProfile, language: sentLanguage, contextRevision: "\(requestWorkspaceRevision):\(requestID.uuidString.lowercased())", confirmedNotes: confirmedAgentNotes(in: target), reasoningEffort: reasoningEffort, reasoningMode: reasoningMode)
+                let request = StudyAgentRequest(id: requestID, reusingLastUserMessage: reusingLastUserMessage && (previousReply?.requestContext != nil || previousReply?.completionState == .completed), question: question, materialTitle: sentMaterialTitle, materialText: "", materialIsTruncated: false, noteTitle: sentNoteTitle, noteText: "", noteItemID: sentNoteItemID, noteBaselineContentDigest: Self.textDigest(sentNoteText), selectionTitle: sentSelectionTitle, selectionText: sentSelectionText, selectionSources: sentSelectionSources, knownSources: sessionMessages.flatMap(\.sources), userEvidence: Dictionary(uniqueKeysWithValues: sessionMessages.filter { $0.role == .user }.map { ("[用户：\($0.id.uuidString.lowercased())]", $0.text) }), courseContext: courseContext, projectScope: projectAccess.scope, focus: focus, visualAssets: sentVisualAssets, learningContext: sentLearningContext, courseProfile: sentCourseProfile, language: sentLanguage, contextRevision: "\(requestWorkspaceRevision):\(requestID.uuidString.lowercased())", confirmedNotes: confirmedAgentNotes(in: target), reasoningEffort: reasoningEffort)
                 _ = updateAgentMessage(assistantMessage.id, in: target.sessionID) { $0.requestContext = AgentRequestContext(request) }
                 (agentStreaming.activityText, didStartModelRequest) = (ui("正在思考", "Thinking"), true)
                 let reply: StudyAgentReply

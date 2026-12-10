@@ -358,13 +358,9 @@ final class SelectionExperienceTests: XCTestCase {
 
     func testAutomaticSelectionAndIndependentQuestionUseTheirOwnDraftsAndHistory() throws {
         let (root, store) = makeStore(configureOpenAI: true)
-        let reasoningKeys = ["agentReasoningModes", "agentReasoningMappings"]
-        let savedReasoning = reasoningKeys.map { UserDefaults.standard.object(forKey: $0) }
-        defer { for (key, value) in zip(reasoningKeys, savedReasoning) { UserDefaults.standard.set(value, forKey: key) } }
-
-        store.agentReasoningMode = .think
-        store.agentReasoningMappings[store.agentReasoningMappingKey(.think)] = "max"
-        store.agentReasoningMappings[store.agentReasoningMappingKey(.flash)] = "medium"
+        let saved = UserDefaults.standard.object(forKey: "agentReasoningEfforts")
+        defer { UserDefaults.standard.set(saved, forKey: "agentReasoningEfforts") }
+        store.agentReasoningEffort = "max"
         let mainID = try XCTUnwrap(store.createStudySession(courseID: nil)?.id)
         store.showAgent = true
         store.selectedItemID = "document-a"

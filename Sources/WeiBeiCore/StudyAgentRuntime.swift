@@ -251,7 +251,6 @@ public struct AgentRequestContext: Codable, Hashable, Sendable {
 }
 
 public struct StudyAgentRequest: Sendable {
-    public var reasoningMode: AgentReasoningMode
     public var reasoningEffort: String?
     public var id: UUID
     public var reusingLastUserMessage, materialIsTruncated: Bool
@@ -278,10 +277,9 @@ public struct StudyAgentRequest: Sendable {
         focus: StudyAgentFocus? = nil, visualAssets: [StudyAgentVisualAsset] = [],
         learningContext: StudyAgentLearningContext = .empty, courseProfile: StudyAgentCourseProfileContext = .empty,
         language: WeiBeiInterfaceLanguage = .chinese, contextRevision: String,
-        confirmedNotes: [StudyAgentPersistedNoteRef] = [], reasoningEffort: String? = nil,
-        reasoningMode: AgentReasoningMode = .flash
+        confirmedNotes: [StudyAgentPersistedNoteRef] = [], reasoningEffort: String? = nil
     ) {
-        (self.reasoningMode, self.reasoningEffort, self.id, self.reusingLastUserMessage) = (reasoningMode, reasoningEffort, id, reusingLastUserMessage)
+        (self.reasoningEffort, self.id, self.reusingLastUserMessage) = (reasoningEffort, id, reusingLastUserMessage)
         (self.question, self.materialTitle, self.materialText, self.materialIsTruncated) = (question, materialTitle, materialText, materialIsTruncated)
         (self.noteTitle, self.noteText, self.noteItemID, self.noteBaselineContentDigest) = (noteTitle, noteText, noteItemID, noteBaselineContentDigest)
         (self.selectionTitle, self.selectionText, self.selectionSources, self.knownSources) = (selectionTitle, selectionText, selectionSources, knownSources)

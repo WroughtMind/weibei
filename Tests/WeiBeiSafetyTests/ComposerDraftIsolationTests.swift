@@ -13,30 +13,26 @@ final class ComposerDraftIsolationTests: XCTestCase {
     @MainActor
     func testReasoningPreferenceIsRememberedPerModel() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let keys = ["agentReasoningModes", "agentReasoningMappings"]
-        let saved = keys.map { UserDefaults.standard.object(forKey: $0) }
-        let store = WorkspaceStore(workspaceDirectory: root, startsAtBlankEntries: true)
+        let keys = ["agentReasoningModes", "agentReasoningMappings", "agentReasoningEfforts"]
+        let defaults = UserDefaults.standard
+        let saved = keys.map { defaults.object(forKey: $0) }
         defer {
-            for (key, value) in zip(keys, saved) { UserDefaults.standard.set(value, forKey: key) }
+            for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
             try? FileManager.default.removeItem(at: root)
         }
+        let profile = UUID(), modelKey = profile.uuidString + ":gpt-5.6-sol"
+        defaults.set([modelKey: "think"], forKey: "agentReasoningModes")
+        defaults.set([modelKey + ":think": "high", modelKey + ":flash": "medium",
+                      profile.uuidString + ":gpt-5.1:flash": "medium"], forKey: "agentReasoningMappings")
+        defaults.removeObject(forKey: "agentReasoningEfforts")
+        let store = WorkspaceStore(workspaceDirectory: root, startsAtBlankEntries: true, startsCourseFileMaintenance: false)
         store.agentProviderID = .openai
-        let profile = UUID()
         store.activeAgentProfileID = profile
         store.modelName = "gpt-5.6-sol"
-        XCTAssertEqual(store.agentReasoningMode, .flash)
-        XCTAssertEqual(store.agentReasoningEffort, "low")
-        store.agentReasoningMode = .think
         XCTAssertEqual(store.agentReasoningEffort, "high")
-        store.agentReasoningMappings[store.agentReasoningMappingKey(.think)] = "max"
-        store.agentReasoningMappings[store.agentReasoningMappingKey(.flash)] = "medium"
-        XCTAssertEqual(store.agentReasoningEffort, "max")
-        store.agentReasoningMode = .flash
-        XCTAssertEqual(store.agentReasoningEffort, "medium")
-        store.agentReasoningMode = .think
+        store.agentReasoningEffort = "max"
         store.modelName = "gpt-5.1"
-        XCTAssertEqual(store.agentReasoningMode, .flash)
-        XCTAssertEqual(store.agentReasoningEffort, "low")
+        XCTAssertEqual(store.agentReasoningEffort, "medium")
         store.modelName = "gpt-5.6-sol"
         XCTAssertEqual(store.agentReasoningEffort, "max")
         store.activeAgentProfileID = UUID()
@@ -46,7 +42,6 @@ final class ComposerDraftIsolationTests: XCTestCase {
         reopened.agentProviderID = .openai
         reopened.activeAgentProfileID = profile
         reopened.modelName = "gpt-5.6-sol"
-        XCTAssertEqual(reopened.agentReasoningMode, .think)
         XCTAssertEqual(reopened.agentReasoningEffort, "max")
         store.modelName = "gpt-4.1"
         XCTAssertNil(store.agentReasoningEffort)

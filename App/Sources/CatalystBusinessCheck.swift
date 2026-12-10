@@ -1606,16 +1606,8 @@ enum CatalystBusinessCheck {
         store.updateModelName("gpt-5.4")
         AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .azureOpenAI, baseURL: store.agentBaseURL)
         try await until("reasoning composer configured") { AgentProviderReadiness.isConfigured(for: store) && store.agentReasoningEffort == "low" }
-        for (mode, mapping, expected, err) in [
-            (AgentReasoningMode.think, nil as String?, "high", "Think default is not high"),
-            (.think, "medium", "medium", "Think mapping did not apply"),
-            (.flash, nil, "low", "Flash default is not low")
-        ] {
-            store.agentReasoningMode = mode
-            let key = store.agentReasoningMappingKey(.think)
-            if let mapping { store.agentReasoningMappings[key] = mapping } else { store.agentReasoningMappings.removeValue(forKey: key) }
-            try require(store.agentReasoningEffort == expected, err)
-        }
+        store.agentReasoningEffort = "medium"
+        try require(store.agentReasoningEffort == "medium", "Selected effort did not apply")
         setComposer(mainComposer, text: "第一行\n第二行\n第三行")
         try await until("reasoning composer grows for multiple lines") { mainComposer.bounds.height >= (mainComposer.font?.lineHeight ?? 20) * 3 - 2 }
         setComposer(mainComposer, text: "解释这段内容。")
