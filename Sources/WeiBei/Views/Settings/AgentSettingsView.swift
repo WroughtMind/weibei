@@ -14,7 +14,7 @@ extension SettingsView {
                 )
                 .frame(maxWidth: 460, alignment: .leading)
             } else {
-                AgentConnectionCardsView()
+                AgentConnectionCardsView(showsModelChoices: $showsModelChoices)
             }
             settingsRow(
                 title: store.ui("预测下一条消息", "Predict next message"),

@@ -4,7 +4,12 @@ import WeiBeiCore
 struct ContextualContentPicker: View {
     @EnvironmentObject private var store: WorkspaceStore
     @Environment(\.weibeiReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let kind: ContextualContentKind
+    @AppStorage("weibei.commonMaterialCardTitle") private var commonMaterialTitle = ""
+    @AppStorage("weibei.commonNoteCardTitle") private var commonNoteTitle = ""
+    @AppStorage("weibei.commonCardColor") private var commonColor = -1
+    @AppStorage(CourseCardPalette.preferenceKey) private var cardSaturation = CourseCardPalette.defaultSaturation
     @State private var search: String
     @State private var ui = (courseEntry: nil as CourseProjectEntryPresentation?, searchFocused: false, focusRequest: 0)
 
@@ -30,13 +35,25 @@ struct ContextualContentPicker: View {
     }
 
     var body: some View {
+        let groups = self.groups
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mode = store.appearanceMode
+        let glass = mode.isGlass
+        let searchFill = Color(white: mode.isDark ? 0.13 : 0.96)
+            .opacity(reduceTransparency ? 1 : 0.78)
+        let filtering = !query.isEmpty
+        let hasAny = store.allItems.contains { courseContextItemMatches($0, kind: kind) }
+        let groupCount = store.courses.count + 1
+        let coursesOnlyEmpty = !filtering && !hasAny && groupCount > 1
+        let cards = ForEach(groups, id: \.id) { group in
+            courseBlock(course: group.course, items: group.items, showsEmptyMessage: !coursesOnlyEmpty)
+        }
         GeometryReader { geo in
-            let (groups, query) = (groups, search.trimmingCharacters(in: .whitespacesAndNewlines))
-            let (filtering, hasAny, available) = (!query.isEmpty, store.allItems.contains { courseContextItemMatches($0, kind: kind) }, max(1, geo.size.width - 40))
-            let columns = max(1, min(store.courses.count + 1, Int((min(available, 1140) + 16) / 200)))
-            let width = min(available, CGFloat(columns) * 220 + CGFloat(columns - 1) * 16)
+            let available = max(1, geo.size.width - 40)
+            let width = min(available, 1140, CGFloat(groupCount) * 236 - 16)
+            let columns = max(1, min(groupCount, Int((width + 16) / 200)))
             ScrollView {
-                if !filtering && !hasAny && store.courses.isEmpty {
+                if !filtering && !hasAny && groupCount == 1 {
                     let layout = available < 260 ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
                     VStack(spacing: 0) {
                         Spacer(minLength: 56)
@@ -56,13 +73,12 @@ struct ContextualContentPicker: View {
                         Spacer(minLength: 112)
                     }.frame(maxWidth: .infinity, minHeight: max(1, geo.size.height))
                 } else {
-                    let coursesOnlyEmpty = !filtering && !hasAny && !store.courses.isEmpty
                     VStack(alignment: .leading, spacing: 16) {
                         HStack(spacing: 7) {
-                            Image(systemName: "magnifyingglass").weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk)
+                            Image(systemName: "magnifyingglass").weiBeiText(12).foregroundStyle(glass ? WeiBeiTheme.secondaryInk : WeiBeiTheme.tertiaryInk)
                             WeiBeiSearchField(text: $search, prompt: store.ui("搜索名称、文件名或标签", "Search titles, filenames or tags"),
                                               isFocused: $ui.searchFocused, fontSize: 12, focusRequest: ui.focusRequest,
-                                              focusesOnAppear: isNote && store.notePickerPresented, drawsChrome: false, chromeHeight: 28,
+                                              focusesOnAppear: isNote && store.notePickerPresented, drawsChrome: false, chromeHeight: 28, prominentPlaceholder: glass,
                                               onEscape: { if !search.isEmpty { clearSearchAndRefocus() } })
                             if !search.isEmpty {
                                 Button(action: clearSearchAndRefocus) { Image(systemName: "xmark.circle.fill").weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk) }
@@ -70,7 +86,7 @@ struct ContextualContentPicker: View {
                             }
                         }
                         .padding(.horizontal, 9).frame(width: min(width, 320), height: 30)
-                        .background(WeiBeiTheme.paperInset.opacity(0.22), in: RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius))
+                        .background(glass ? searchFill : WeiBeiTheme.paperInset.opacity(0.22), in: RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius))
                         .accessibilityIdentifier("contextual-content-filter")
 
                         if filtering && groups.isEmpty {
@@ -83,16 +99,17 @@ struct ContextualContentPicker: View {
                             HStack(spacing: 12) {
                                 Button(store.ui("新建课程", "New Course")) { ui.courseEntry = CourseProjectEntryPresentation() }.buttonStyle(style)
                                 Button(copy("导入笔记…", "Import Notes…", "导入资料…", "Import Materials…")) { importFiles(into: nil) }.buttonStyle(style)
-                            }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                            }.fixedSize(horizontal: false, vertical: true)
+                            .background(glass ? WeiBeiTheme.searchPanelFill : Color.clear, in: RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius))
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             if coursesOnlyEmpty {
                                 Text(copy("还没有笔记", "No notes yet", "还没有文稿", "No documents yet")).weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk).fixedSize(horizontal: false, vertical: true)
                             }
-                            CoursePickerColumns(columns: columns, spacing: 16) {
-                                ForEach(groups, id: \.id) { courseBlock(course: $0.course, items: $0.items, showsEmptyMessage: !coursesOnlyEmpty) }
-                            }
+                            CoursePickerColumns(columns: columns, spacing: 16) { cards }
+                                .animation(reduceMotion ? nil : WeiBeiMotion.layout, value: columns)
                         }
                     }
-                    .frame(width: width).animation(reduceMotion ? nil : WeiBeiMotion.layout, value: columns).padding(.top, 48).padding(.bottom, 32).frame(maxWidth: .infinity)
+                    .frame(width: width).padding(.top, 48).padding(.bottom, 32).frame(maxWidth: .infinity)
                 }
             }
         }
@@ -111,13 +128,29 @@ struct ContextualContentPicker: View {
     }
 
     private func courseBlock(course: Course?, items: [StudyItem], showsEmptyMessage: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(course?.title ?? copy("通用笔记", "Common Notes", "通用资料", "Common Materials")).weiBeiText(14, weight: .semibold).lineLimit(2)
+        let defaultTitle = copy("通用笔记", "Common Notes", "通用资料", "Common Materials")
+        let commonTitle = isNote ? commonNoteTitle : commonMaterialTitle
+        let title = course?.title ?? (commonTitle.isEmpty ? defaultTitle : commonTitle)
+        let color = course.map { CourseCardPalette.index(for: $0.colorIndex) } ?? commonColor
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(title).weiBeiText(14, weight: .semibold).lineLimit(2)
                 Button { if isNote { store.createBlankNotebookNote(in: course?.id) } else { importFiles(into: course?.id) } } label: {
                     Image(systemName: "plus").weiBeiText(12, weight: .medium).frame(width: 24, height: 24)
-                }.buttonStyle(.plain).foregroundStyle(WeiBeiTheme.secondaryInk).accessibilityLabel(copy("新建笔记", "New Note", "导入资料", "Import Materials"))
+                }.buttonStyle(.plain).foregroundStyle(WeiBeiTheme.ink).accessibilityLabel(copy("新建笔记", "New Note", "导入资料", "Import Materials"))
                 Spacer(minLength: 0)
+                CourseCardEditButton(title: title, color: color, isCommon: course == nil) { name, index in
+                    if let course {
+                        store.editCourseCard(course.id, title: name, colorIndex: index)
+                    } else {
+                        if let name {
+                            let custom = name == defaultTitle ? "" : name
+                            if isNote { commonNoteTitle = custom } else { commonMaterialTitle = custom }
+                        }
+                        if let index { commonColor = index }
+                    }
+                }
+                .accessibilityIdentifier("edit-\(kind == .note ? "note" : "material")-card-\(course?.id.uuidString ?? "common")")
             }
             if isNote {
                 Button {
@@ -125,9 +158,9 @@ struct ContextualContentPicker: View {
                     store.openExcerptBook(courseID: course?.id)
                 } label: {
                     Label(store.ui("摘抄本", "Excerpts"), systemImage: "text.book.closed").weiBeiText(13).frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(WeiBeiTheme.accent)
+                }.buttonStyle(.plain).foregroundStyle(WeiBeiTheme.ink)
             }
-            if showsEmptyMessage && items.isEmpty { Text(copy("还没有笔记", "No notes yet", "还没有资料", "No materials yet")).weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk) }
+            if showsEmptyMessage && items.isEmpty { Text(copy("还没有笔记", "No notes yet", "还没有资料", "No materials yet")).weiBeiText(12).foregroundStyle(WeiBeiTheme.ink) }
             ForEach(items) { item in
                 Button { store.openContextualItem(item.id, kind: kind) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -145,32 +178,172 @@ struct ContextualContentPicker: View {
             }
         }
         .foregroundStyle(WeiBeiTheme.ink).padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(courseWorkspaceAccent(colorIndex: course?.colorIndex ?? 3).opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
+        .background { CourseCardSurface(color: color, mode: store.appearanceMode, saturation: cardSaturation, cornerRadius: 8) }
+        .geometryGroup()
+    }
+}
+
+enum CourseCardPalette {
+    static let preferenceKey = "weibei.courseCardSaturation"
+    static let defaultSaturation = 0.68
+    static let colors: [(zh: String, en: String, light: UInt32, dark: UInt32, glass: UInt32)] = [
+        ("陶红", "Clay", 0xEAB5A2, 0x683C32, 0xC46A43), ("松绿", "Pine", 0xACCCA3, 0x36563B, 0x3B8052),
+        ("雾蓝", "Blue", 0xAAC5E7, 0x344D6F, 0x538ECF), ("藤紫", "Violet", 0xCFB6E1, 0x584267, 0x8062C0),
+        ("琥珀", "Amber", 0xEACA91, 0x66502D, 0xE7AD49), ("青碧", "Teal", 0x9ACFC6, 0x285956, 0x2FA9B0),
+        ("豆沙", "Rose", 0xE9B2C7, 0x693E52, 0xCA648D), ("橄榄", "Olive", 0xCCCE94, 0x51582F, 0x9CA83E)
+    ]
+
+    static func index(for stored: Int) -> Int { (stored % colors.count + colors.count) % colors.count }
+
+    static func tint(_ index: Int, mode: WeiBeiAppearanceMode, saturation: Double) -> Color {
+        let base = WeiBeiAccentColor(platformColor: WeiBeiNativePalette.paperRaised(for: mode).withAlphaComponent(1))!
+        let neutral = !colors.indices.contains(index)
+        let rgb: UInt32
+        if neutral {
+            rgb = WeiBeiAccentColor(platformColor: WeiBeiNativePalette.ink(for: mode))!.rawValue
+        } else if mode.isGlass {
+            rgb = colors[index].glass
+        } else {
+            rgb = mode.isDark ? colors[index].dark : colors[index].light
+        }
+        func channel(_ value: UInt32, _ shift: Int) -> Double { Double((value >> shift) & 255) / 255 }
+        let gray = 0.2126 * channel(rgb, 16) + 0.7152 * channel(rgb, 8) + 0.0722 * channel(rgb, 0)
+        let strength = neutral ? 1 : pow(min(1, max(0, saturation)), mode.isDark && !mode.isGlass ? 1.5 : 1)
+        let tintWeight: Double
+        switch mode {
+        case .glassLight: tintWeight = 0.55
+        case .glassDark: tintWeight = 0.48
+        case .glassMist: tintWeight = 0.44
+        case .glassSlate: tintWeight = 0.38
+        default: tintWeight = 0.80
+        }
+        let opacity = neutral ? (mode.isDark ? 0.12 : 0.09) : tintWeight
+        func blended(_ shift: Int) -> Double {
+            let tint = gray + (channel(rgb, shift) - gray) * strength
+            return channel(base.rawValue, shift) * (1 - opacity) + tint * opacity
+        }
+        return Color(.sRGB, red: blended(16), green: blended(8), blue: blended(0))
+    }
+}
+
+struct CourseCardSurface: View {
+    let color: Int
+    let mode: WeiBeiAppearanceMode
+    let saturation: Double
+    let cornerRadius: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let tint = CourseCardPalette.tint(color, mode: mode, saturation: saturation)
+        if mode.isGlass && !reduceTransparency {
+            let frosted = mode == .glassMist || mode == .glassSlate
+            shape.fill(frosted ? Material.regular : Material.thin)
+                .overlay { shape.fill(tint.opacity(frosted ? 0.76 : 0.64)) }
+        } else {
+            shape.fill(tint)
+        }
+    }
+}
+
+private struct CourseCardEditButton: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    let title: String, color: Int, isCommon: Bool
+    let save: (String?, Int?) -> Void
+    @AppStorage(CourseCardPalette.preferenceKey) private var saturation = CourseCardPalette.defaultSaturation
+    @State private var presented = false
+    @State private var name = ""
+    @State private var selected = 0
+    @State private var initialName = ""
+    @State private var initialColor = 0
+
+    var body: some View {
+        let edit = store.ui("编辑卡片", "Edit Card")
+        Button {
+            (initialName, name, initialColor, selected) = (title, title, color, color)
+            presented = true
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(edit).accessibilityLabel(edit + " " + title)
+        .popover(isPresented: $presented) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(store.ui("名称", "Name")).weiBeiText(12, weight: .semibold)
+                TextField(store.ui("名称", "Name"), text: $name)
+                    .textFieldStyle(.roundedBorder).onSubmit(commit).accessibilityIdentifier("card-editor-name")
+                Text(store.ui("卡片颜色", "Card Color")).weiBeiText(12, weight: .semibold)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 5) {
+                    ForEach(isCommon ? [-1] + Array(CourseCardPalette.colors.indices) : Array(CourseCardPalette.colors.indices), id: \.self) { i in
+                        let tint = i >= 0 ? CourseCardPalette.colors[i] : nil
+                        let label = tint.map { store.ui($0.zh, $0.en) } ?? store.ui("中性", "Neutral")
+                        Button { selected = i } label: {
+                            CourseCardSurface(color: i, mode: store.appearanceMode, saturation: saturation, cornerRadius: 5)
+                                .frame(height: 24)
+                                .overlay { if selected == i { Image(systemName: "checkmark").weiBeiText(12, weight: .bold).foregroundStyle(WeiBeiTheme.ink) } }
+                        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+                            .accessibilityAddTraits(selected == i ? .isSelected : []).accessibilityIdentifier("card-editor-color-\(i)")
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button(store.ui("取消", "Cancel")) { presented = false }.keyboardShortcut(.cancelAction)
+                    Button(store.ui("保存", "Save"), action: commit)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("card-editor-save")
+                }
+            }
+            .padding(16).frame(width: 236).foregroundStyle(WeiBeiTheme.ink)
+            .background(WeiBeiTheme.paperRaised).preferredColorScheme(store.appearanceMode.colorScheme)
+        }
+    }
+
+    private func commit() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        save(trimmed == initialName ? nil : trimmed, selected == initialColor ? nil : selected)
+        presented = false
     }
 }
 
 private struct CoursePickerColumns: Layout {
     let columns: Int, spacing: CGFloat
 
-    private func frames(width: CGFloat, subviews: Subviews) -> [CGRect] {
-        let colW = max(1, (width - CGFloat(columns - 1) * spacing) / CGFloat(columns))
+    struct Cache {
+        var width: CGFloat?
+        var columns = 0
+        var frames: [CGRect] = []
+        var height: CGFloat = 0
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    private func measure(width: CGFloat, subviews: Subviews, cache: inout Cache) {
+        guard cache.width != width || cache.columns != columns else { return }
+        let columnWidth = max(1, (width - CGFloat(columns - 1) * spacing) / CGFloat(columns))
         var heights = Array(repeating: CGFloat.zero, count: columns)
-        return subviews.map { subview in
-            let (col, size) = (heights.indices.min { heights[$0] < heights[$1] }!, subview.sizeThatFits(ProposedViewSize(width: colW, height: nil)))
-            let rect = CGRect(x: CGFloat(col) * (colW + spacing), y: heights[col], width: colW, height: size.height)
-            heights[col] += size.height + spacing
+        cache.width = width
+        cache.columns = columns
+        cache.frames = subviews.enumerated().map { index, subview in
+            let column = index % columns
+            let size = subview.sizeThatFits(ProposedViewSize(width: columnWidth, height: nil))
+            let rect = CGRect(x: CGFloat(column) * (columnWidth + spacing), y: heights[column], width: columnWidth, height: size.height)
+            heights[column] = rect.maxY + spacing
             return rect
         }
+        cache.height = max(0, (heights.max() ?? 0) - spacing)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? 220
-        return CGSize(width: width, height: frames(width: width, subviews: subviews).map(\.maxY).max() ?? 0)
+        measure(width: width, subviews: subviews, cache: &cache)
+        return CGSize(width: width, height: cache.height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, r) in zip(subviews, frames(width: bounds.width, subviews: subviews)) {
-            view.place(at: CGPoint(x: bounds.minX + r.minX, y: bounds.minY + r.minY), anchor: .topLeading, proposal: ProposedViewSize(width: r.width, height: r.height))
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        measure(width: bounds.width, subviews: subviews, cache: &cache)
+        for (view, rect) in zip(subviews, cache.frames) {
+            view.place(at: CGPoint(x: bounds.minX + rect.minX, y: bounds.minY + rect.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(rect.size))
         }
     }
 }

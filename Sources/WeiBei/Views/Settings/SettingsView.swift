@@ -14,6 +14,7 @@ enum WeiBeiSettingsLayout {
 struct SettingsPanel: View {
     @EnvironmentObject private var store: WorkspaceStore
     let availableSize: CGSize
+    @State private var showsModelChoices = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -24,12 +25,12 @@ struct SettingsPanel: View {
                 Button { store.settingsPresented = false } label: {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 24, height: 24).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                .buttonStyle(.plain).keyboardShortcut(showsModelChoices ? nil : .cancelAction)
                 .accessibilityLabel(store.ui("关闭设置", "Close Settings")).accessibilityIdentifier("settings-panel-close")
             }
             .padding(.horizontal, 18).padding(.vertical, 8)
             Divider().overlay(WeiBeiTheme.hairline.opacity(0.55))
-            SettingsView()
+            SettingsView(showsModelChoices: $showsModelChoices)
         }
         .frame(width: min(WeiBeiSettingsLayout.initialSize.width, availableSize.width - 32),
                height: min(WeiBeiSettingsLayout.initialSize.height, availableSize.height - 32))
@@ -42,11 +43,29 @@ struct SettingsPanel: View {
         .clipShape(shape)
         .overlay { shape.stroke(WeiBeiTheme.hairline.opacity(0.65), lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.2), radius: 24, y: 8)
-        .preferredColorScheme(store.appearanceMode.colorScheme)
-        .weiBeiOnExitCommand { store.settingsPresented = false }
 #if targetEnvironment(macCatalyst) && WEIBEI_ACCEPTANCE_CHECKS
         .background(SettingsPanelViewportProbe())
 #endif
+        .accessibilityHidden(showsModelChoices)
+        .frame(width: availableSize.width, height: availableSize.height)
+        .overlayPreferenceValue(ModelChoiceAnchor.self) { source in
+            if showsModelChoices, let source {
+                GeometryReader { geometry in
+                    Button { showsModelChoices = false } label: {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(store.ui("关闭模型选择", "Close model choices"))
+                    .accessibilitySortPriority(-1)
+                    ConnectionModelPanel(anchor: geometry[source.bounds], viewport: geometry.size, refresh: source.refresh)
+                        .accessibilityAddTraits(.isModal)
+                }
+            }
+        }
+        .preferredColorScheme(store.appearanceMode.colorScheme)
+        .weiBeiOnExitCommand {
+            if showsModelChoices { showsModelChoices = false } else { store.settingsPresented = false }
+        }
     }
 }
 
@@ -63,6 +82,7 @@ private struct SettingsPanelViewportProbe: UIViewRepresentable {
 #endif
 
 struct SettingsView: View {
+    @Binding var showsModelChoices: Bool
     @EnvironmentObject var store: WorkspaceStore
     @EnvironmentObject private var updateService: WeiBeiUpdateService
     var translationPreferences = ReaderTranslationPreferences()
@@ -82,6 +102,7 @@ struct SettingsView: View {
         var recordingID: AppShortcutID? = nil, monitor: Any? = nil, status: (text: String, isWarning: Bool)? = nil
     }
 
+    @AppStorage(CourseCardPalette.preferenceKey) private var courseCardSaturation = CourseCardPalette.defaultSaturation
     @State private var selectedSection: SettingsSection = .agent
     @State private var showsAccentPalette = false
     @State private var shortcut = ShortcutState()
@@ -178,7 +199,7 @@ struct SettingsView: View {
                             Rectangle().fill(active ? WeiBeiTheme.accent.opacity(0.82) : .clear).frame(width: 2, height: 16).padding(.leading, 1)
                         }
                     }
-                    .buttonStyle(.plain).accessibilityLabel(Text(meta.title))
+                    .buttonStyle(.plain).accessibilityLabel(Text(meta.title)).accessibilityIdentifier("settings-section-\(section.rawValue)")
                 }
             }
             .padding(.horizontal, 12).padding(.top, 10)
@@ -228,6 +249,7 @@ struct SettingsView: View {
                         }
                     }
                     accentSettings
+                    courseCardAppearance
                 }
                 .frame(maxWidth: 428)
             }
@@ -254,6 +276,28 @@ struct SettingsView: View {
             }
             libraryLocationSettings
         }
+    }
+
+    private var courseCardAppearance: some View {
+        let label = store.ui("课程卡片饱和度", "Course Card Saturation")
+        return VStack(spacing: 8) {
+            settingsRow(title: label, showsBottomDivider: false) {
+                HStack {
+                    Button(store.ui("恢复默认", "Restore Default")) { courseCardSaturation = CourseCardPalette.defaultSaturation }
+                        .buttonStyle(WeiBeiTextActionButtonStyle(neutralHoverWhenInactive: true))
+                        .disabled(courseCardSaturation == CourseCardPalette.defaultSaturation)
+                    Slider(value: $courseCardSaturation, in: 0...1)
+                        .tint(WeiBeiTheme.accent).frame(width: 120)
+                        .accessibilityLabel(label).accessibilityIdentifier("settings-course-card-saturation")
+                }
+            }
+            HStack(spacing: 5) {
+                ForEach(CourseCardPalette.colors.indices, id: \.self) { index in
+                    CourseCardSurface(color: index, mode: store.appearanceMode, saturation: courseCardSaturation, cornerRadius: 4)
+                        .frame(height: 17)
+                }
+            }.accessibilityHidden(true)
+        }.padding(.bottom, 10)
     }
 
     private var accentSettings: some View {
