@@ -138,6 +138,7 @@ final class OnboardingUITests: XCTestCase {
                 demoStart = Double(request["value"] ?? "")
                 try FileManager.default.createDirectory(at: editorFrames, withIntermediateDirectories: true)
                 let r = app.windows.matching(identifier: id).firstMatch.frame.integral
+                response["region"] = [Double(r.minX), Double(r.minY), Double(r.width), Double(r.height)]
                 let recorder = Process()
                 recorder.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
                 recorder.arguments = ["-x", "-v", "-C", "-R" + [r.minX, r.minY, r.width, r.height].map { String(Int($0)) }.joined(separator: ","), demoMovie.path]

@@ -1306,7 +1306,8 @@ enum CatalystBusinessCheck {
         }
         let id = store.courses[0].id
         let button = "edit-material-card-" + id.uuidString
-        _ = try await ui("demo-start-recording", "SceneWindow", value: String(started))
+        let opening = try await ui("demo-start-recording", "SceneWindow", value: String(started))
+        if let region = opening["region"] { try writeJSON(region, to: LabMetrics.directory.appendingPathComponent("demo-request.json")) }
         try await sleep(400)
         try await drag(to: 0.34)
         try await drag(to: 0.75)
@@ -1339,6 +1340,7 @@ enum CatalystBusinessCheck {
         try await still("settings")
         _ = try await ui("press", "settings-panel-close")
         try await sleep(650)
+        try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-stop"))
         let response = try await ui("demo-end-recording", "SceneWindow")
         if let directory = response["editorFrames"] as? String {
             try FileManager.default.copyItem(at: URL(fileURLWithPath: directory), to: LabMetrics.directory.appendingPathComponent("demo-editor-frames"))
