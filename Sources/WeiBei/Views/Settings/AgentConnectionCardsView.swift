@@ -48,6 +48,7 @@ struct AgentConnectionCardsView: View {
             .frame(maxWidth: 460, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
+        .weiBeiMotionScoped(preference: store.motionPreference)
         .task(id: activeModelRequestID) { refreshActiveModels() }
         .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentOAuthDidSucceed)) { _ in resetProbeAndModels() }
         .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentCredentialsDidChange)) { _ in resetProbeAndModels() }
