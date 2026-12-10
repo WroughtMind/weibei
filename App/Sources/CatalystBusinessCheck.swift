@@ -560,14 +560,12 @@ enum CatalystBusinessCheck {
                 try await sleep(650)
                 try snap(window, "demo-composer.png")
                 try await clickToolbar("gearshape")
-                try await waitForControl("agent-settings-reasoning-mode")
+                try await waitForControl("agent-settings-reasoning-effort")
                 try await sleep(400)
-                try snap(window, "demo-settings.png")
-                _ = try await ui("pick-mode", "agent-settings-reasoning-mode", value: "Think")
-                try await until("Think selected in settings") { store.agentReasoningMode == .think }
                 _ = try await ui("pick-mode", "agent-settings-reasoning-effort", value: "中")
                 try await until("medium effort selected") { store.agentReasoningEffort == "medium" }
                 try await sleep(700)
+                try snap(window, "demo-settings.png")
                 try await run([.press("settings-panel-close")])
                 try await until("draft preserved") { !store.settingsPresented && store.pendingComposerDraft == "How do tides work?" }
                 try await sleep(500)
