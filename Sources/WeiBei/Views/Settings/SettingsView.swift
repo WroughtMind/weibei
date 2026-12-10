@@ -15,6 +15,7 @@ struct SettingsPanel: View {
     @EnvironmentObject private var store: WorkspaceStore
     let availableSize: CGSize
     @State private var showsModelChoices = false
+    @State private var addingConnection = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -25,12 +26,12 @@ struct SettingsPanel: View {
                 Button { store.settingsPresented = false } label: {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 24, height: 24).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).keyboardShortcut(showsModelChoices ? nil : .cancelAction)
+                .buttonStyle(.plain).keyboardShortcut(showsModelChoices || addingConnection ? nil : .cancelAction)
                 .accessibilityLabel(store.ui("关闭设置", "Close Settings")).accessibilityIdentifier("settings-panel-close")
             }
             .padding(.horizontal, 18).padding(.vertical, 8)
             Divider().overlay(WeiBeiTheme.hairline.opacity(0.55))
-            SettingsView(showsModelChoices: $showsModelChoices)
+            SettingsView(showsModelChoices: $showsModelChoices, addingConnection: $addingConnection)
         }
         .frame(width: min(WeiBeiSettingsLayout.initialSize.width, availableSize.width - 32),
                height: min(WeiBeiSettingsLayout.initialSize.height, availableSize.height - 32))
@@ -46,8 +47,22 @@ struct SettingsPanel: View {
 #if targetEnvironment(macCatalyst) && WEIBEI_ACCEPTANCE_CHECKS
         .background(SettingsPanelViewportProbe())
 #endif
-        .accessibilityHidden(showsModelChoices)
+        .disabled(addingConnection)
+        .accessibilityHidden(showsModelChoices || addingConnection)
         .frame(width: availableSize.width, height: availableSize.height)
+        .overlay {
+            if addingConnection {
+                ZStack {
+                    Color.black.opacity(0.16).ignoresSafeArea().onTapGesture { addingConnection = false }.accessibilityHidden(true)
+                    AgentConnectionSetupView(isAdding: true, onConnected: { addingConnection = false }, onCancel: { addingConnection = false })
+                        .frame(maxWidth: 400)
+                        .frame(height: min(360, max(1, availableSize.height - 32)), alignment: .top)
+                        .padding(16)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(WeiBeiMotion.visibility(addingConnection, size: .small), value: addingConnection)
         .overlayPreferenceValue(ModelChoiceAnchor.self) { source in
             if showsModelChoices, let source {
                 GeometryReader { geometry in
@@ -65,7 +80,8 @@ struct SettingsPanel: View {
         .weiBeiChoicePanelHost()
         .preferredColorScheme(store.appearanceMode.colorScheme)
         .weiBeiOnExitCommand {
-            if showsModelChoices { showsModelChoices = false } else { store.settingsPresented = false }
+            if addingConnection { addingConnection = false }
+            else if showsModelChoices { showsModelChoices = false } else { store.settingsPresented = false }
         }
     }
 }
@@ -84,6 +100,7 @@ private struct SettingsPanelViewportProbe: UIViewRepresentable {
 
 struct SettingsView: View {
     @Binding var showsModelChoices: Bool
+    @Binding var addingConnection: Bool
     @EnvironmentObject var store: WorkspaceStore
     @EnvironmentObject private var updateService: WeiBeiUpdateService
     var translationPreferences = ReaderTranslationPreferences()
