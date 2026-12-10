@@ -80,6 +80,14 @@ final class OnboardingUITests: XCTestCase {
         var deadline = Date().addingTimeInterval(inactivityLimit)
         var handled: String?
         var demoRecording: Process?
+        var demoStart: Double?
+        let editorFrames = channel.appendingPathComponent("editor-frames")
+        func captureEditorFrame() throws {
+            guard let demoStart else { return }
+            let ms = Int((ProcessInfo.processInfo.systemUptime - demoStart) * 1000)
+            let shot = app.windows.matching(identifier: "SceneWindow").firstMatch.screenshot()
+            try shot.pngRepresentation.write(to: editorFrames.appendingPathComponent(String(format: "%08d.png", ms)))
+        }
         let demoMovie = channel.appendingPathComponent("demo.mov")
         var recordedUnreachable = Set<String>()
         while app.state != .notRunning, Date() < deadline {
@@ -127,6 +135,8 @@ final class OnboardingUITests: XCTestCase {
                 }
                 print("Saturation slider after scrolling: " + String(describing: element.frame))
             case "demo-start-recording":
+                demoStart = Double(request["value"] ?? "")
+                try FileManager.default.createDirectory(at: editorFrames, withIntermediateDirectories: true)
                 let r = app.windows.matching(identifier: id).firstMatch.frame.integral
                 let recorder = Process()
                 recorder.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -139,6 +149,7 @@ final class OnboardingUITests: XCTestCase {
                     for _ in 0..<30 where recorder.isRunning { try await Task.sleep(for: .milliseconds(100)) }
                 }
                 response["movie"] = demoMovie.path
+                response["editorFrames"] = editorFrames.path
             case "screenshot":
                 let attachment = XCTAttachment(screenshot: app.screenshot())
                 attachment.name = id
@@ -303,10 +314,19 @@ final class OnboardingUITests: XCTestCase {
                         XCTAssertFalse(autoFill.exists, "Password AutoFill stayed open before text entry")
                     }
                     element.typeKey("a", modifierFlags: .command)
-                    element.typeText(value)
+                    if id == "card-editor-name" {
+                        for group in ["Platform", " Studio"] {
+                            element.typeText(group)
+                            try captureEditorFrame()
+                        }
+                    } else { element.typeText(value) }
                 }
             default:
                 throw DriverFailure(errorDescription: "Unknown UI operation: \(action)")
+            }
+            if demoStart != nil && action == "press" && (id.hasPrefix("edit-") || id.hasPrefix("card-editor-")) {
+                try await Task.sleep(for: .milliseconds(260))
+                try captureEditorFrame()
             }
             try JSONSerialization.data(withJSONObject: response).write(to: responseURL, options: .atomic)
             // A complete UI round can exceed the launch bound on Intel. Keep

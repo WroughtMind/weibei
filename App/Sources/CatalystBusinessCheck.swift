@@ -1287,10 +1287,10 @@ enum CatalystBusinessCheck {
         format.scale = 1
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: window.bounds.size, format: format)
-        let started = CACurrentMediaTime()
+        let started = ProcessInfo.processInfo.systemUptime
         let capture = Task { @MainActor in
             while !Task.isCancelled {
-                let time = Int((CACurrentMediaTime() - started) * 1000)
+                let time = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
                 let frame = renderer.jpegData(withCompressionQuality: 0.84) { _ in
                     window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
                 }
@@ -1306,7 +1306,7 @@ enum CatalystBusinessCheck {
         }
         let id = store.courses[0].id
         let button = "edit-material-card-" + id.uuidString
-        _ = try await ui("demo-start-recording", "SceneWindow")
+        _ = try await ui("demo-start-recording", "SceneWindow", value: String(started))
         try await sleep(400)
         try await drag(to: 0.34)
         try await drag(to: 0.75)
@@ -1340,6 +1340,9 @@ enum CatalystBusinessCheck {
         _ = try await ui("press", "settings-panel-close")
         try await sleep(650)
         let response = try await ui("demo-end-recording", "SceneWindow")
+        if let directory = response["editorFrames"] as? String {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: directory), to: LabMetrics.directory.appendingPathComponent("demo-editor-frames"))
+        }
         if let path = response["movie"] as? String, FileManager.default.fileExists(atPath: path) {
             try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: LabMetrics.directory.appendingPathComponent("demo-drag.mov"))
         }
