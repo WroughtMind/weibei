@@ -4,6 +4,7 @@ import WeiBeiCore
 import UIKit
 #endif
 
+#if !targetEnvironment(macCatalyst)
 private struct ChoiceAnchor: PreferenceKey {
     struct Source {
         let bounds: Anchor<CGRect>
@@ -16,6 +17,7 @@ private struct ChoiceAnchor: PreferenceKey {
         if let next = nextValue() { value = next }
     }
 }
+#endif
 
 extension View {
     func weiBeiChoicePanel<Panel: View>(isPresented: Binding<Bool>, width: CGFloat = 300,
@@ -171,9 +173,11 @@ struct WeiBeiChoiceList: View {
     var search: String? = nil
     var delete: ((String) -> Void)? = nil
     let select: (String) -> Void
+    @Environment(\.weiBeiTextScale) private var textScale
     @State private var query = ""
     @State private var highlighted: String?
     @FocusState private var focused: Bool
+    @FocusState private var listFocused: Bool
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -204,13 +208,22 @@ struct WeiBeiChoiceList: View {
             }
         }
         .padding(7)
-        .onAppear { highlighted = selected; focused = search != nil }
+        .focusable(search == nil).focused($listFocused)
+        .onAppear {
+            highlighted = selected
+            if search != nil { focused = true } else { listFocused = true }
+        }
+        .onKeyPress(.return) {
+            guard listFocused else { return .ignored }
+            activate(in: visible)
+            return .handled
+        }
         .onChange(of: query) { _, _ in highlighted = visible.first?.id }
         .onKeyPress(.upArrow) { move(-1, in: visible); return .handled }
         .onKeyPress(.downArrow) { move(1, in: visible); return .handled }
     }
 
-    private var rowHeight: CGFloat { choices.contains { !$0.detail.isEmpty } ? 48 : 34 }
+    private var rowHeight: CGFloat { ((choices.contains { !$0.detail.isEmpty } ? 48 : 34) * textScale).rounded(.up) }
 
     private func row(_ item: WeiBeiChoice) -> some View {
         HStack(spacing: 2) {
@@ -224,8 +237,8 @@ struct WeiBeiChoiceList: View {
                         Image(systemName: icon).foregroundStyle(WeiBeiTheme.secondaryInk).frame(width: 18)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title).font(item.sampleFont ?? .system(size: 13, weight: .medium)).lineLimit(1)
-                        if !item.detail.isEmpty { Text(item.detail).font(item.sampleFont ?? .system(size: 11)).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(1) }
+                        Text(item.title).font(item.sampleFont ?? .system(size: 13 * textScale, weight: .medium)).lineLimit(1)
+                        if !item.detail.isEmpty { Text(item.detail).font(item.sampleFont ?? .system(size: 11 * textScale)).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(1) }
                     }
                     Spacer(minLength: 6)
                     if item.id == selected { Image(systemName: "checkmark").weiBeiText(11, weight: .semibold).foregroundStyle(WeiBeiTheme.accent) }

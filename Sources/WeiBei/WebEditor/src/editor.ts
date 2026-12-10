@@ -205,7 +205,10 @@ const calloutLabels = {
     todo: 'Todo',
   },
 };
-const calloutLabel = (type: any) => (calloutLabels[currentLanguage] as Record<string, string>)?.[type] || (calloutLabels['zh-Hans'] as Record<string, string>)[type] || type;
+const calloutLabel = (type: string) => {
+  const labels: Record<string, string> = calloutLabels[currentLanguage];
+  return Object.prototype.hasOwnProperty.call(labels, type) ? labels[type] : type;
+};
 const editorLabels = {
   'zh-Hans': {
     properties: '属性',
@@ -2165,7 +2168,8 @@ const openCalloutTypePicker = (trigger: HTMLButtonElement, select: (type: string
       row.setAttribute('role', 'option');
       row.setAttribute('aria-selected', String(id === selected));
       row.dataset.type = id;
-      const mark = document.createElement('span'), [symbol, color] = calloutSymbols[id] || ['◇', 'ink'];
+      const mark = document.createElement('span');
+      const [symbol, color] = Object.prototype.hasOwnProperty.call(calloutSymbols, id) ? calloutSymbols[id] : ['◇', 'ink'];
       mark.textContent = symbol;
       mark.style.color = 'var(--' + color + ')';
       mark.setAttribute('aria-hidden', 'true');

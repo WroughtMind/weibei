@@ -142,14 +142,24 @@ struct AgentConnectionSetupView: View {
                 .accessibilityIdentifier("connection-setup-model")
                 .weiBeiChoicePanel(isPresented: $showsModels, width: 320) {
                     VStack(alignment: .leading, spacing: 0) {
-                        WeiBeiChoiceList(choices: models.map { WeiBeiChoice(id: $0, title: $0) },
-                                         selected: profile.modelName, search: store.ui("搜索模型", "Search models")) { model in
-                            showsModels = false
-                            finish(profile, model: model)
+                        if models.isEmpty {
+                            if modelCatalog.isRefreshingModels {
+                                ProgressView(store.ui("正在获取模型…", "Loading models…")).controlSize(.small).padding(12)
+                            } else {
+                                Text(modelListMessage ?? store.ui("暂无可选模型，可手动输入模型 ID。", "No models listed. Enter a model ID to continue."))
+                                    .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).padding(12)
+                            }
+                        } else {
+                            WeiBeiChoiceList(choices: models.map { WeiBeiChoice(id: $0, title: $0) },
+                                             selected: profile.modelName, search: store.ui("搜索模型", "Search models")) { model in
+                                showsModels = false
+                                finish(profile, model: model)
+                            }
                         }
                         Divider()
                         HStack {
                             Button(store.ui("手动输入模型 ID", "Enter model ID")) { showsModels = false; showsManualModel = true }
+                                .accessibilityIdentifier("connection-setup-enter-model")
                             Spacer()
                             Button { refreshModels(profile) } label: {
                                 if modelCatalog.isRefreshingModels { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
@@ -172,10 +182,6 @@ struct AgentConnectionSetupView: View {
                 }
             }
             HStack {
-                Button(store.ui("刷新名单", "Refresh models")) { refreshModels(profile) }.disabled(modelCatalog.isRefreshingModels)
-                if !showsManualModel {
-                    Button(store.ui("手动输入模型 ID", "Enter model ID")) { showsManualModel = true }.accessibilityIdentifier("connection-setup-enter-model")
-                }
                 Spacer()
                 Button(store.ui("更改连接", "Change connection")) {
                     (selectedProvider, usesAccount, endpointDraft, profileID, pendingProfile, loginAttemptID, manualModel, showsManualModel, errorText) =

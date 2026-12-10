@@ -2042,7 +2042,7 @@ enum CatalystBusinessCheck {
         try await run([.snap("onboarding-chat-models"), .press("connection-setup-close"), .awaitEl("agent-open-connection-settings", "cancelling model selection closes setup")], in: window)
         try require(try noCredsCommitted(), "cancelling model choice saved a partial connection")
         try await submitCreds("catalyst-test-only", await: "connection-setup-model", "model list reloads")
-        try await run([.press("connection-setup-enter-model"), .awaitEl("connection-setup-manual-model", "manual model field"),
+        try await run([.press("connection-setup-model"), .press("connection-setup-enter-model"), .awaitEl("connection-setup-manual-model", "manual model field"),
                        .fill("connection-setup-manual-model", "catalyst-local-check")], in: window)
         try require(descendants(UITextField.self, in: window).contains { $0.text == "catalyst-local-check" }, "model ID input changed spelling")
         var (committedProvider, committedType): (String?, String?) = (nil, nil)
