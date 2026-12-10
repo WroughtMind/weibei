@@ -2,6 +2,7 @@ import SwiftUI
 import WeiBeiCore
 
 struct AgentConnectionCardsView: View {
+    @Binding var showsModelChoices: Bool
     @EnvironmentObject private var store: WorkspaceStore
     @ObservedObject private var oauthService = AgentAccountService.shared
 
@@ -126,7 +127,7 @@ struct AgentConnectionCardsView: View {
             HStack(spacing: 18) {
                 ProviderLogo(provider: profile.provider)
                 VStack(alignment: .leading, spacing: 9) {
-                    ConnectionModelPicker(refresh: {
+                    ConnectionModelPicker(isPresented: $showsModelChoices, refresh: {
                         ui.probeState.invalidate(profile.id)
                         refreshActiveModels()
                     })
@@ -412,7 +413,7 @@ struct AgentConnectionCardsView: View {
 
 private struct ConnectionModelPicker: View {
     @EnvironmentObject private var store: WorkspaceStore
-    @State private var isPresented = false
+    @Binding var isPresented: Bool
     let refresh: () -> Void
 
     var body: some View {
@@ -427,13 +428,41 @@ private struct ConnectionModelPicker: View {
         .buttonStyle(.plain)
         .help(store.agentReasoningEffort == nil ? store.ui("更换模型", "Change model") : store.ui("更换模型或调整推理强度", "Change model or reasoning effort"))
         .accessibilityIdentifier("connection-model-menu")
-        .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-            ConnectionModelChoices(refresh: refresh)
-                .environmentObject(store)
-                .presentationCompactAdaptation(.popover)
-                .presentationBackground(WeiBeiTheme.paperRaised)
-                .weiBeiOnExitCommand { isPresented = false }
+        .anchorPreference(key: ModelChoiceAnchor.self, value: .bounds) { bounds in
+            isPresented ? ModelChoiceAnchor.Source(bounds: bounds, refresh: refresh) : nil
         }
+        .onDisappear { isPresented = false }
+    }
+}
+
+struct ModelChoiceAnchor: PreferenceKey {
+    struct Source {
+        let bounds: Anchor<CGRect>
+        let refresh: () -> Void
+    }
+    static let defaultValue: Source? = nil
+    static func reduce(value: inout Source?, nextValue: () -> Source?) {
+        if let source = nextValue() { value = source }
+    }
+}
+
+struct ConnectionModelPanel: View {
+    let anchor: CGRect
+    let viewport: CGSize
+    let refresh: () -> Void
+    @State private var size = CGSize.zero
+
+    var body: some View {
+        let gap: CGFloat = 6
+        let below = anchor.maxY + gap
+        let above = anchor.minY - gap - size.height
+        let y = below + size.height <= viewport.height - gap ? below : max(gap, min(above, viewport.height - size.height - gap))
+        ConnectionModelChoices(refresh: refresh)
+            .fixedSize()
+            .weibeiFloatingPanel(cornerRadius: 16, shadowOpacity: 0.16)
+            .onGeometryChange(for: CGSize.self, of: \.size) { size = $0 }
+            .offset(x: max(gap, min(anchor.midX - size.width / 2, viewport.width - size.width - gap)), y: y)
+            .opacity(size == .zero ? 0 : 1)
     }
 }
 
