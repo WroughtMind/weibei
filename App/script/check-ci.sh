@@ -25,7 +25,7 @@ save_evidence() {
   done
   if [[ -n "${record_pid:-}" ]]; then kill "$record_pid" 2>/dev/null || true; fi
   kill "$server_pid" 2>/dev/null || true
-  for file in "$CHECK_DIR/server.log" "$CHECK_DIR/requests.jsonl" \
+  for file in "${CHECK_SUPPORT:-$CHECK_DIR}/Results/"theme-*.png "$CHECK_DIR/server.log" "$CHECK_DIR/requests.jsonl" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/latest.json" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/window.png" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/selection-probe-failure.png" \
@@ -73,11 +73,6 @@ export WEIBEI_ACCEPTANCE_CHECKS=1
 export CHECK_APP="$ROOT/dist/acceptance/魏碑.app"
 export CHECK_SUPPORT="$HOME/Library/Application Support/$WEIBEI_BUNDLE_IDENTIFIER"
 export CHECK_SOURCE="$(git rev-parse HEAD)"
-if [[ "$SCENARIO" == picker ]]; then
-  swiftc -parse-as-library App/script/capture-picker-screen.swift -o "$CHECK_DIR/window-record"
-  "$CHECK_DIR/window-record" "$CHECK_SUPPORT/Results" > "$CHECK_DIR/record.log" 2>&1 &
-  record_pid=$!
-fi
 mkdir -p App/Evidence
 python3 - <<'PY'
 import json, os, shutil, subprocess, sys, tempfile, time
