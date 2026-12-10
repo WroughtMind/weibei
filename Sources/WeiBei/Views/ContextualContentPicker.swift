@@ -1,6 +1,15 @@
 import SwiftUI
 import WeiBeiCore
 
+// Capture-only environment fixture for both accessibility presentations.
+struct CapturePicker: View {
+    let kind: ContextualContentKind
+    @AppStorage("captureReduce") private var reduce = false
+    var body: some View {
+        ContextualContentPicker(kind: kind).environment(\._accessibilityReduceTransparency, reduce)
+    }
+}
+
 struct ContextualContentPicker: View {
     @EnvironmentObject private var store: WorkspaceStore
     @Environment(\.weibeiReduceMotion) private var reduceMotion

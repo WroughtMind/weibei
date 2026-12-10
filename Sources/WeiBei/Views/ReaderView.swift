@@ -606,7 +606,7 @@ struct ReaderView: View {
             .readerLayerVisible(!store.materialPickerPresented)
             .overlay {
                 if store.materialPickerPresented {
-                    ContextualContentPicker(kind: .material).overlay(alignment: .topTrailing) {
+                    CapturePicker(kind: .material).overlay(alignment: .topTrailing) {
                         Button(store.ui("返回当前文稿", "Back to current document")) {
                             store.materialPickerPresented = false
                             store.focus(.reader)
@@ -1126,7 +1126,7 @@ struct ReaderView: View {
                 systemImage: "square.and.pencil"
             )
         } else {
-            ContextualContentPicker(kind: .material)
+            CapturePicker(kind: .material)
         }
     }
 

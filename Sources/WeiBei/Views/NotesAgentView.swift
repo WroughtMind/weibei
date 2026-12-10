@@ -230,7 +230,7 @@ struct NotePaneView: View {
         .opacity(store.notePickerPresented ? 0 : 1).allowsHitTesting(!store.notePickerPresented).accessibilityHidden(store.notePickerPresented)
         .overlay {
             if store.notePickerPresented {
-                ContextualContentPicker(kind: .note).overlay(alignment: .topTrailing) {
+                CapturePicker(kind: .note).overlay(alignment: .topTrailing) {
                     Button(store.ui("返回当前笔记", "Back to current note")) {
                         store.notePickerPresented = false
                         store.focus(.notes)
@@ -296,7 +296,7 @@ struct NotePaneView: View {
 
     @ViewBuilder private var noteBody: some View {
         if !hasNoteContent {
-            ContextualContentPicker(kind: .note)
+            CapturePicker(kind: .note)
         } else if store.activeNoteIsLoading {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel(Text(store.ui("正在载入笔记", "Loading note")))
         } else if ui.recoveryState == .stopped {

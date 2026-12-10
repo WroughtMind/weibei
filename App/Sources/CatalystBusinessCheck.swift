@@ -1292,13 +1292,15 @@ enum CatalystBusinessCheck {
                 let path = try unwrap(result["path"] as? String, "theme screenshot")
                 try Data(contentsOf: URL(fileURLWithPath: path)).write(to: LabMetrics.directory.appendingPathComponent("theme-" + mode.rawValue + ".png"))
                 if mode.isGlass {
-                    for background in ["bright", "dim", "texture"] {
-                        let name = mode.rawValue + "-" + background
+                    for variant in ["bright", "dim", "texture", "reduced-texture"] {
+                        UserDefaults.standard.set(variant.hasPrefix("reduced"), forKey: "captureReduce")
+                        let name = mode.rawValue + "-" + variant
                         try Data(name.utf8).write(to: LabMetrics.directory.appendingPathComponent("backdrop-request"), options: .atomic)
                         try await until("composited desktop screenshot " + name) {
                             FileManager.default.fileExists(atPath: LabMetrics.directory.appendingPathComponent("theme-" + name + ".png").path)
                         }
                     }
+                    UserDefaults.standard.set(false, forKey: "captureReduce")
                 }
                 if mode == .glassLight {
                     try await drag(to: 0.50)
