@@ -570,13 +570,14 @@ enum CatalystBusinessCheck {
                     ("reduced", .dark, .reduce, "success")
                 ] {
                     store.appearancePreference = appearance
-                    store.motionPreference = motion
+                    store.setMotionPreference(motion)
                     try await sleep(750)
                     let url = try unwrap(URL(string: endpoint + "/probe-sample/" + mode), "fixture URL")
                     let (_, response) = try await URLSession.shared.data(from: url)
                     try require((response as? HTTPURLResponse)?.statusCode == 204, "fixture response control")
                     let before = Date().timeIntervalSince1970 - start
                     try await run([.press("connection-probe")])
+                    try await until("test service answered") { !AgentAccountService.shared.isRefreshingModels }
                     let expected = mode == "rejected" ? "服务商拒绝了这组凭据" : "凭据可用，1 个模型"
                     try await until("probe result in " + name) { try await el("connection-probe")?["value"] == expected }
                     let geometry = try await el("connection-probe")?["frame"] ?? ""
