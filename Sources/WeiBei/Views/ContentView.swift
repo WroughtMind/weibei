@@ -474,7 +474,7 @@ private struct CatalystSearchFieldBridge: UIViewRepresentable {
         if field.text != spec.text { field.text = spec.text }
         let font = Self.font(size: spec.fontSize, brandLanguage: spec.brandLanguage)
         (field.font, field.textColor, field.tintColor) = (font, WeiBeiNativePalette.ink(), WeiBeiNativePalette.accent())
-        field.attributedPlaceholder = NSAttributedString(string: spec.prompt, attributes: [.foregroundColor: WeiBeiNativePalette.placeholderInk(), .font: font])
+        field.attributedPlaceholder = NSAttributedString(string: spec.prompt, attributes: [.foregroundColor: spec.prominentPlaceholder ? WeiBeiNativePalette.ink().withAlphaComponent(0.82) : WeiBeiNativePalette.placeholderInk(), .font: font])
         (field.accessibilityLabel, field.onEscape, field.onMove) = (spec.prompt, spec.onEscape, spec.onMove)
         field.stripSystemChrome()
         let focused = spec.isFocused.wrappedValue
@@ -611,7 +611,7 @@ private struct MacSearchField: View {
     let spec: WeiBeiSearchField
     @FocusState private var focused: Bool
     var body: some View {
-        let promptBase = Text(spec.prompt).foregroundStyle(WeiBeiTheme.placeholderInk)
+        let promptBase = Text(spec.prompt).foregroundStyle(spec.prominentPlaceholder ? WeiBeiTheme.ink.opacity(0.82) : WeiBeiTheme.placeholderInk)
         let promptText = spec.brandLanguage.map { promptBase.font(WeiBeiTypography.brandFont(language: $0, size: spec.fontSize, weight: .semibold)) } ?? promptBase
         let raw = TextField("", text: spec.$text, prompt: promptText).textFieldStyle(.plain).focusEffectDisabled().focused($focused)
             .foregroundStyle(WeiBeiTheme.ink).tint(WeiBeiTheme.accent)
@@ -643,6 +643,7 @@ struct WeiBeiSearchField: View {
     var focusesOnAppear: Bool = false
     var drawsChrome: Bool = true
     var chromeHeight: CGFloat = 28
+    var prominentPlaceholder = false
     var horizontalPadding: CGFloat = 10
     var brandLanguage: WeiBeiInterfaceLanguage? = nil
     var onSubmit: (() -> Void)? = nil
