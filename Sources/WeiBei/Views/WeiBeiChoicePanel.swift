@@ -171,6 +171,7 @@ struct WeiBeiChoiceList: View {
     let choices: [WeiBeiChoice]
     var selected: String? = nil
     var search: String? = nil
+    var fitsAvailableHeight = false
     var delete: ((String) -> Void)? = nil
     let select: (String) -> Void
     @Environment(\.weiBeiTextScale) private var textScale
@@ -182,6 +183,7 @@ struct WeiBeiChoiceList: View {
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let visible = choices.filter { term.isEmpty || ($0.title + " " + $0.detail).localizedCaseInsensitiveContains(term) }
+        let listHeight = min(CGFloat(visible.count) * rowHeight, max(216, 5 * rowHeight))
         VStack(alignment: .leading, spacing: 4) {
             if let search {
                 HStack(spacing: 8) {
@@ -201,7 +203,7 @@ struct WeiBeiChoiceList: View {
                             ForEach(visible) { item in row(item) }
                         }
                     }
-                    .frame(height: min(CGFloat(visible.count) * rowHeight, max(216, 5 * rowHeight)))
+                    .frame(minHeight: fitsAvailableHeight ? 0 : listHeight, idealHeight: listHeight, maxHeight: listHeight)
                     .scrollBounceBehavior(.basedOnSize)
                     .onChange(of: highlighted) { _, id in if let id { proxy.scrollTo(id) } }
                 }

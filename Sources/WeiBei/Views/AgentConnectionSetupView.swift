@@ -23,7 +23,7 @@ struct AgentConnectionSetupView: View {
     @State private var showsManualModel = false
     @State private var showsProviders = false
     @State private var showsModels = false
-    private enum Input { case key, model }
+    private enum Input { case back, endpoint, key, model }
     @FocusState private var input: Input?
     let isAdding: Bool
     let replacementProfileID: UUID?
@@ -62,9 +62,13 @@ struct AgentConnectionSetupView: View {
             if isAdding {
                 VStack(alignment: .leading, spacing: 8) {
                     header
-                    ViewThatFits(in: .vertical) {
-                        fields.fixedSize(horizontal: false, vertical: true)
-                        ScrollView { fields }
+                    if choosingProvider || (profile != nil && !showsManualModel) {
+                        fields
+                    } else {
+                        ViewThatFits(in: .vertical) {
+                            fields.fixedSize(horizontal: false, vertical: true)
+                            ScrollView { fields }
+                        }
                     }
                 }
                 .padding(16).weibeiFloatingPanel(cornerRadius: 16, shadowOpacity: 0.22)
@@ -97,7 +101,7 @@ struct AgentConnectionSetupView: View {
                     else if let profile { changeConnection(profile) }
                     else { showsProviders = true }
                 } label: { Image(systemName: "chevron.left") }
-                .buttonStyle(WeiBeiIconButtonStyle(size: 28)).disabled(ownsLogin)
+                .buttonStyle(WeiBeiIconButtonStyle(size: 28)).focused($input, equals: .back).disabled(ownsLogin)
                 .accessibilityLabel(store.ui("返回", "Back")).accessibilityIdentifier("connection-setup-back")
                 ProviderLogo(provider: selectedProvider, dimmed: true).scaleEffect(0.64).frame(width: 23, height: 23)
                 Text(selectedProvider.label(language: store.interfaceLanguage)).weiBeiText(15, weight: .semibold)
@@ -125,7 +129,7 @@ struct AgentConnectionSetupView: View {
                            types.contains(.apiKey) ? store.ui("API 密钥", "API key") : nil]
             return WeiBeiChoice(id: item.rawValue, title: item.label(language: store.interfaceLanguage),
                                 detail: methods.compactMap { $0 }.joined(separator: " · "), provider: item)
-        }, selected: isAdding ? selectedProvider?.rawValue : provider?.rawValue, search: store.ui("搜索服务商", "Search providers")) { id in
+        }, selected: isAdding ? selectedProvider?.rawValue : provider?.rawValue, search: store.ui("搜索服务商", "Search providers"), fitsAvailableHeight: isAdding) { id in
             showsProviders = false
             guard let item = AgentProviderID(rawValue: id), item != selectedProvider else { return }
             (selectedProvider, keyDraft, endpointDraft, errorText, loginAttemptID, usesAccount) = (item, "", "", nil, nil, true)
@@ -151,14 +155,15 @@ struct AgentConnectionSetupView: View {
                     }
                 }.accessibilityElement(children: .contain).accessibilityIdentifier("connection-auth-method").padding(3).background { WeiBeiToolbarGroupBackground() }.disabled(accounts.isLoggingIn)
             }
+            if isAdding, provider?.showsBaseURLField == true { endpointField }
             if !subscription {
-                SecureField(store.ui("粘贴 API Key", "Paste API key"), text: $keyDraft)
-                    .focused($input, equals: .key).onAppear { if isAdding { input = .key } }
-                    .accessibilityIdentifier("connection-setup-key").onSubmit(connect)
+                credentialInput(store.ui("API 密钥", "API key"), focus: .key) {
+                    SecureField(store.ui("粘贴密钥", "Paste API key"), text: $keyDraft)
+                        .focused($input, equals: .key)
+                        .accessibilityIdentifier("connection-setup-key").onSubmit(connect)
+                }
             }
-            if provider?.showsBaseURLField == true {
-                TextField(store.ui("服务地址", "Service URL"), text: $endpointDraft).disabled(accounts.isLoggingIn).accessibilityIdentifier("connection-setup-endpoint")
-            }
+            if !isAdding, provider?.showsBaseURLField == true { endpointField }
             if let text = errorText ?? (loginAttemptID != nil && !accounts.isLoggingIn ? accounts.lastError.map { store.ui($0.chinese, $0.english) } : nil) {
                 failureText(text)
             }
@@ -180,6 +185,25 @@ struct AgentConnectionSetupView: View {
                 }
             }
         }
+        .onAppear { if isAdding { input = provider?.showsBaseURLField == true ? .endpoint : .back } }
+    }
+
+    private var endpointField: some View {
+        let title = store.ui("服务地址", "Service URL")
+        return credentialInput(title, focus: .endpoint) {
+            TextField(isAdding ? "https://…" : title, text: $endpointDraft).focused($input, equals: .endpoint)
+                .disabled(accounts.isLoggingIn).accessibilityLabel(title).accessibilityIdentifier("connection-setup-endpoint")
+                .onSubmit { if isAdding && !subscription { input = .key } }
+        }
+    }
+
+    @ViewBuilder private func credentialInput<Content: View>(_ label: String, focus: Input, @ViewBuilder field: () -> Content) -> some View {
+        if isAdding {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(label).weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.secondaryInk)
+                field().textFieldStyle(.plain).weibeiInputSurface(active: input == focus, height: 34)
+            }
+        } else { field() }
     }
 
     private func modelChoice(_ profile: AgentCredentialProfile) -> some View {
@@ -232,7 +256,7 @@ struct AgentConnectionSetupView: View {
                 }
             } else {
                 WeiBeiChoiceList(choices: models.map { WeiBeiChoice(id: $0, title: $0) },
-                                 selected: profile.modelName, search: store.ui("搜索模型", "Search models")) { model in
+                                 selected: profile.modelName, search: store.ui("搜索模型", "Search models"), fitsAvailableHeight: isAdding) { model in
                     showsModels = false
                     finish(profile, model: model)
                 }
