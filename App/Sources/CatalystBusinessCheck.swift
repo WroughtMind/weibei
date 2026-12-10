@@ -572,7 +572,7 @@ enum CatalystBusinessCheck {
                 try await run([.press("connection-setup-back"), .wait("capture-search")])
                 try await chooseCustom()
                 try await shot("04-api")
-                _ = try await ui("escape-choice", "escape")
+                try await run([.press("connection-setup-close")])
                 try await waitForControl("connection-add")
                 let restoredFrame = try await el("connection-add")?["frame"]
                 try check("cancel_keeps_settings_card_order_and_frame", store.settingsPresented && store.activeAgentProfileID == original && ids == store.agentCredentialProfiles.map(\.id) && frame != nil && frame == restoredFrame)
@@ -588,6 +588,16 @@ enum CatalystBusinessCheck {
                 try check("new_card_active_in_original_settings", store.settingsPresented && ids.allSatisfy { id in store.agentCredentialProfiles.contains { $0.id == id } })
                 try Data().write(to: path.appendingPathComponent("demo-stop"))
                 try await until("video saved", seconds: 14) { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                let savedID = store.activeAgentProfileID
+                try await run([.press("connection-add"), .wait("capture-search")])
+                _ = try await ui("escape-choice", "escape")
+                try await waitForControl("connection-add")
+                try check("escape_closes_provider_list_only", store.settingsPresented && store.activeAgentProfileID == savedID)
+                try await run([.press("connection-add")])
+                try await chooseCustom()
+                _ = try await ui("escape-choice", "escape")
+                try await waitForControl("connection-add")
+                try check("escape_closes_credentials_only", store.settingsPresented && store.activeAgentProfileID == savedID && store.agentCredentialProfiles.count == ids.count + 1)
                 try check("menu_capture", true)
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
