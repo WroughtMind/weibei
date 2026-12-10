@@ -541,6 +541,42 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "picker" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.interfaceLanguage = .chinese
+                store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+                store.focus(.agent)
+                _ = store.createStudySession(courseID: nil)
+                store.setAgentProviderID(.azureOpenAI)
+                store.updateAgentBaseURL(endpoint)
+                store.updateModelName("gpt-5.4")
+                _ = AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .azureOpenAI, baseURL: store.agentBaseURL)
+                try await until("main chat composer") { conversation()?.view.window != nil && AgentProviderReadiness.isReadyToChat(for: store) }
+                let window = try unwrap(conversation()?.view.window, "chat window")
+                let path = LabMetrics.directory
+                try Data().write(to: path.appendingPathComponent("demo-start"))
+                try await until("recording started") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                try await run([.fill("agent-composer-compact", "How do tides work?")], in: window)
+                try await sleep(650)
+                try snap(window, "demo-composer.png")
+                try await clickToolbar("gearshape")
+                try await waitForControl("agent-settings-reasoning-mode")
+                try await sleep(400)
+                try snap(window, "demo-settings.png")
+                _ = try await ui("pick-mode", "agent-settings-reasoning-mode", value: "Think")
+                try await until("Think selected in settings") { store.agentReasoningMode == .think }
+                _ = try await ui("pick-mode", "agent-settings-reasoning-effort", value: "中")
+                try await until("medium effort selected") { store.agentReasoningEffort == "medium" }
+                try await sleep(700)
+                try await run([.press("settings-panel-close")])
+                try await until("draft preserved") { !store.settingsPresented && store.pendingComposerDraft == "How do tides work?" }
+                try await sleep(500)
+                try Data().write(to: path.appendingPathComponent("demo-stop"))
+                try await until("recording finished") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try check("settings_controls", true)
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "toolbar" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 try await until("the workspace owns its document window") {

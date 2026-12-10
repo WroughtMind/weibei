@@ -146,6 +146,14 @@ final class OnboardingUITests: XCTestCase {
                 } else {
                     response["visible_controls"] = identifiedControls(in: root).joined(separator: "\n")
                 }
+            case "pick-mode":
+                element.click()
+                let value = try XCTUnwrap(request["value"])
+                let option = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR title == %@ OR identifier == %@", value, value, value)).firstMatch
+                guard option.waitForExistence(timeout: 4), option.isHittable else {
+                    throw DriverFailure(errorDescription: "Missing menu option " + value + ": " + app.debugDescription)
+                }
+                option.click()
             case "drag-slider":
                 let positions = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
                 guard element.exists, element.elementType == .slider, element.isHittable,
