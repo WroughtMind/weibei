@@ -155,7 +155,7 @@ extension WorkspaceStore {
         if selectedProvider == .openaiCodex {
             do {
                 let levels = try await AgentAccountService.shared.reasoningLevelsForRequest(provider: selectedProvider, model: model)
-                resolvedRequest.reasoningEffort = agentRun.selectionThreadID != nil ? AgentReasoningEffort.selected(nil, levels: levels, floating: true) : request.reasoningMode.effort(saved: request.reasoningEffort, levels: levels)
+                resolvedRequest.reasoningEffort = AgentReasoningEffort.selected(request.reasoningEffort, levels: levels, floating: agentRun.selectionThreadID != nil)
             } catch {
                 try Task.checkCancellation()
                 WeiBeiLog.workspace.info("code=reasoning_catalog_unavailable request_continued underlying=\(WeiBeiLog.code(error), privacy: .public)")

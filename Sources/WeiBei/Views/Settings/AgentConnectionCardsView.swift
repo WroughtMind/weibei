@@ -139,7 +139,9 @@ struct AgentConnectionCardsView: View {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 8) {
                         modelMenuButton(profile)
-                        if let note { Text(note).font(.system(size: 12)).foregroundStyle(WeiBeiTheme.accent).lineLimit(1) }
+                        if let effort = store.agentReasoningEffort {
+                            effortMenu(effort)
+                        }
                     }
                     HStack(spacing: 8) {
                         credentialStatusControl(profile)
@@ -150,6 +152,7 @@ struct AgentConnectionCardsView: View {
                     }
                 }
             }
+            if let note { Text(note).font(.system(size: 12)).foregroundStyle(WeiBeiTheme.accent) }
             if ui.keyEditProfileID == profile.id { keyEditor(profile) }
             if showSub { subscriptionDetail(profile) }
             if let error = oauthService.lastError, profile.id == store.activeAgentProfileID {
@@ -350,6 +353,29 @@ struct AgentConnectionCardsView: View {
     private func method(for profile: AgentCredentialProfile) -> AgentAuthMethod {
         let types = oauthService.authTypes(for: profile.provider)
         return types.contains(.oauth) && types.contains(.apiKey) ? profile.authMethod : (types.contains(.oauth) ? .subscription : .apiKey)
+    }
+
+    private func effortMenu(_ effort: String) -> some View {
+        let title = store.ui("推理强度", "Reasoning effort")
+        let value = AgentReasoningEffort.label(effort, language: store.interfaceLanguage)
+        return Menu {
+            Picker(title, selection: Binding(get: { store.agentReasoningEffort ?? effort }, set: { store.agentReasoningEffort = $0 })) {
+                ForEach(store.agentReasoningLevels, id: \.self) { level in
+                    Text(AgentReasoningEffort.label(level, language: store.interfaceLanguage)).tag(level)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(store.ui("强度 \(value)", "\(value) effort"))
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .medium))
+            }
+            .font(.system(size: 12)).foregroundStyle(WeiBeiTheme.secondaryInk)
+            .fixedSize().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(title)
+        .accessibilityLabel(title).accessibilityValue(value)
+        .accessibilityIdentifier("agent-settings-reasoning-effort")
     }
 
     private func modelMenuButton(_ profile: AgentCredentialProfile) -> some View {

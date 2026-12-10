@@ -16,34 +16,9 @@ extension SettingsView {
             } else {
                 AgentConnectionCardsView()
             }
-            let levels = store.agentReasoningLevels
-            if !levels.isEmpty {
-                let modeTitle = store.ui("推理模式", "Reasoning mode")
-                settingsRow(title: modeTitle) {
-                    Picker(modeTitle, selection: $store.agentReasoningMode) {
-                        ForEach(AgentReasoningMode.allCases, id: \.self) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }.labelsHidden().pickerStyle(.menu)
-                    .accessibilityIdentifier("agent-settings-reasoning-mode")
-                }
-                let mode = store.agentReasoningMode
-                let effortTitle = store.ui("推理强度", "Reasoning effort")
-                settingsRow(title: effortTitle) {
-                    Picker(effortTitle, selection: Binding(
-                        get: { store.agentReasoningEffort(for: mode) ?? mode.defaultEffort },
-                        set: { store.agentReasoningMappings[store.agentReasoningMappingKey(mode)] = $0 }
-                    )) {
-                        ForEach(levels, id: \.self) { effort in
-                            Text(AgentReasoningEffort.label(effort, language: store.interfaceLanguage)).tag(effort)
-                        }
-                    }.labelsHidden().pickerStyle(.menu)
-                    .accessibilityIdentifier("agent-settings-reasoning-effort")
-                }
-            }
             settingsRow(
                 title: store.ui("预测下一条消息", "Predict next message"),
-                detail: store.ui("回复后在空输入框显示建议，按 Tab 填入草稿。", "Show a suggestion after a reply. Press Tab to add it to the draft.")
+                detail: store.ui("输入框内显示建议，按 Tab 填入", "Show suggestions in the input box. Press Tab to insert.")
             ) {
                 settingsSwitch(
                     isOn: $store.composerPredictionsEnabled,
