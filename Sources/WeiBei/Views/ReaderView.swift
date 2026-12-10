@@ -382,6 +382,7 @@ private final class ReaderMarksMemo {
 }
 
 struct ReaderView: View {
+    @State private var showsAskedSelections = false
     private struct TextMaterialLoadKey: Equatable { let itemID: String, revision: UInt64, url: URL, kind: StudyItemKind, reloadToken: Int }
     private struct TextMaterialSnapshot { let key: TextMaterialLoadKey, text: String?, passages: [CourseDocumentPassage] }
     private struct PDFTranslationRequest: Equatable { let context: ReaderTranslationContext, page: ReaderPDFTranslationPage }
@@ -905,7 +906,9 @@ struct ReaderView: View {
             }.fixedSize(horizontal: true, vertical: false)
             Menu {
                 Button { store.showContextualBrowser(.material) } label: { Label(store.ui("选择其他资料", "Choose another material"), systemImage: "list.bullet") }
-                selectionAskThreadsMenu(asked, transition: toolTransition)
+                if !asked.isEmpty {
+                    Button(store.ui("已问 · \(asked.count)", "Asked · \(asked.count)")) { showsAskedSelections = true }
+                }
                 if let excerpt {
                     Button { store.openExcerptBook(courseID: store.excerptCourseID(for: excerpt), at: excerpt.id) } label: {
                         Label(store.ui("本篇摘抄", "Document excerpts"), systemImage: "text.book.closed")
@@ -916,32 +919,31 @@ struct ReaderView: View {
                 .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WeiBeiIconButtonStyle(size: ReaderMaterialTabs.compactControlSize))
                 .accessibilityLabel(store.ui("阅读工具", "Reading tools")).help(store.ui("阅读工具", "Reading tools"))
         }
+        .weiBeiChoicePanel(isPresented: $showsAskedSelections, width: 320) {
+            WeiBeiChoiceList(choices: asked.map {
+                WeiBeiChoice(id: $0.id.uuidString, title: $0.selectionText.split(whereSeparator: \.isWhitespace).joined(separator: " "), detail: $0.ownerTitle)
+            }, search: store.ui("搜索已问选区", "Search asked selections"), delete: { id in
+                if let id = UUID(uuidString: id) {
+                    if asked.count == 1 { showsAskedSelections = false }
+                    store.deleteSelectionAskThread(id)
+                }
+            }) { id in
+                showsAskedSelections = false
+                if let id = UUID(uuidString: id) { store.openSelectionAskThread(id) }
+            }
+        }
     }
 
     @ViewBuilder
     private func selectionAskThreadsMenu(_ threads: [SelectionAskThread], transition: AnyTransition) -> some View {
         if !threads.isEmpty {
-            Menu {
-                ForEach(threads) { thread in
-                    Button { store.openSelectionAskThread(thread.id) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            let cleaned = thread.selectionText.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
-                            Text(cleaned.count > 28 ? String(cleaned.prefix(28)) + "…" : cleaned)
-                            if !thread.ownerTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Text(thread.ownerTitle).weiBeiText(9.5).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    Button(role: .destructive) { store.deleteSelectionAskThread(thread.id) } label: { Text(store.ui("删除", "Delete")) }
-                }
-            } label: {
+            Button { showsAskedSelections = true } label: {
                 Text(store.ui("已问 · \(threads.count)", "Asked · \(threads.count)")).weiBeiText(12, weight: .semibold)
-                    .foregroundStyle(WeiBeiTheme.accent.opacity(0.9)).padding(.horizontal, 8).frame(height: 22)
-                    .background(WeiBeiTheme.accentSoft.opacity(0.55), in: Capsule())
-            }
-            .menuStyle(.borderlessButton).fixedSize(horizontal: true, vertical: false)
-            .help(store.ui("打开已问选区列表", "Open asked-selection list"))
-            .accessibilityLabel(Text(store.ui("已问选区", "Asked selections"))).transition(transition)
+                    .foregroundStyle(WeiBeiTheme.accent).padding(.horizontal, 8).frame(height: 22)
+                    .background(WeiBeiTheme.accentSoft, in: Capsule())
+            }.buttonStyle(.plain).fixedSize(horizontal: true, vertical: false).accessibilityIdentifier("reader-asked-selections")
+                .help(store.ui("打开已问选区列表", "Open asked-selection list"))
+                .accessibilityLabel(store.ui("已问选区", "Asked selections")).transition(transition)
         }
     }
 

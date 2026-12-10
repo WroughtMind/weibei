@@ -10,6 +10,7 @@ enum CatalystInterfaceCopy {
 }
 
 final class ConversationController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
+    var tappedLinkPoint: CGPoint?
     let fixtureMode: Bool
     var usesWorkspaceChrome = false, isFloatingConversation = false, reduceMotion = false, reservesReplySpace = false
     var auxiliaryView: ((LabMessage) -> UIView)?, messageLink: ((URL, AgentMessage) -> Void)?

@@ -62,6 +62,7 @@ struct SettingsPanel: View {
                 }
             }
         }
+        .weiBeiChoicePanelHost()
         .preferredColorScheme(store.appearanceMode.colorScheme)
         .weiBeiOnExitCommand {
             if showsModelChoices { showsModelChoices = false } else { store.settingsPresented = false }
@@ -86,6 +87,7 @@ struct SettingsView: View {
     @EnvironmentObject var store: WorkspaceStore
     @EnvironmentObject private var updateService: WeiBeiUpdateService
     var translationPreferences = ReaderTranslationPreferences()
+    @State var showsTranslationConnections = false
     @StateObject var oauthService = AgentAccountService.shared
     private struct FeedbackState {
         var presented = false, dragOffset = CGSize.zero, title = "", body = ""
@@ -259,10 +261,19 @@ struct SettingsView: View {
                         options: WeiBeiMotionPreference.self, label: { $0.label(language: store.interfaceLanguage) }) { store.setMotionPreference($0) }
             }
             settingsGroup(store.ui("偏好", "Preferences")) {
-                menuRow(store.ui("界面文字大小", "Interface Text Size"), detail: store.ui("笔记正文同步缩放", "Note content follows"),
-                        divider: false, selected: store.interfaceTextScale.label(language: store.interfaceLanguage),
-                        options: WeiBeiTypography.TextScale.self,
-                        label: { "\($0.label(language: store.interfaceLanguage)) · \(Int(($0.multiplier * 100).rounded()))%" }) { store.setInterfaceTextScale($0) }
+                settingsRow(title: store.ui("界面文字大小", "Interface Text Size"), detail: store.ui("笔记正文同步缩放", "Note content follows"), showsBottomDivider: false) {
+                    let scale = store.interfaceTextScale
+                    HStack(spacing: 4) {
+                        Button { if let smaller = scale.nextSmaller { store.setInterfaceTextScale(smaller) } } label: { Image(systemName: "minus") }
+                            .buttonStyle(WeiBeiIconButtonStyle(size: 28)).disabled(scale.nextSmaller == nil).accessibilityLabel(store.ui("缩小字号", "Decrease text size"))
+                        Button { store.setInterfaceTextScale(.standard) } label: {
+                            Text("\(Int((scale.multiplier * 100).rounded()))%").monospacedDigit().frame(minWidth: 44)
+                        }.buttonStyle(.plain).help(store.ui("恢复标准字号", "Reset to standard size"))
+                            .accessibilityLabel(store.ui("恢复标准字号", "Reset to standard size")).accessibilityValue(scale.label(language: store.interfaceLanguage))
+                        Button { if let larger = scale.nextLarger { store.setInterfaceTextScale(larger) } } label: { Image(systemName: "plus") }
+                            .buttonStyle(WeiBeiIconButtonStyle(size: 28)).disabled(scale.nextLarger == nil).accessibilityLabel(store.ui("放大字号", "Increase text size")).accessibilityIdentifier("settings-text-larger")
+                    }.weiBeiText(13, weight: .medium)
+                }
                 switchRow(store.ui("今日一句", "Today's line"), divider: store.showDailyInspiration,
                           get: { store.showDailyInspiration }, set: { store.setDailyInspirationEnabled($0) },
                           a11y: store.ui("显示今日一句", "Show today's line"))

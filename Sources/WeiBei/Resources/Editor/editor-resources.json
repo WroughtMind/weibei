@@ -11,8 +11,8 @@
     },
     {
       "name": "editor-entry.js",
-      "bytes": 618762,
-      "sha256": "1c1c0df71a84e75084b4ffe8d0dc935c280dce74253a0f93bed6ba83f33e0d1c"
+      "bytes": 622354,
+      "sha256": "cab1fb28211dc0941ef0e37594e6d36cc1ba288ae19456ef4956b94b4198808b"
     },
     {
       "name": "editor.css",
@@ -21,8 +21,8 @@
     },
     {
       "name": "index.html",
-      "bytes": 61680,
-      "sha256": "61fb152288ae4b665d583850deb3f0ff9404f8f8e0dcca7a62c421e1b0a0ebce"
+      "bytes": 63007,
+      "sha256": "1ac36ba387dc4f177d39b7d585a2e100dd56c9c0a6e68935ba0211c29f6064d9"
     },
     {
       "name": "KaTeX_AMS-Regular.woff2",
@@ -182,7 +182,7 @@
     {
       "name": "viewer-entry.js",
       "bytes": 542718,
-      "sha256": "99a3d174add2fcb84e5f9041b265cf16518affe6a0676234de574dc5419d2d61"
+      "sha256": "db84bb31f545c65b1ed47128e497516ea6952f079eb25bab20d2d2e5bbf23ab2"
     }
   ]
 }

@@ -21,6 +21,8 @@ struct AgentConnectionSetupView: View {
     @State private var originatingConnectionKey: String?
     @State private var manualModel = ""
     @State private var showsManualModel = false
+    @State private var showsProviders = false
+    @State private var showsModels = false
     let replacementProfileID: UUID?
     let onConnected: () -> Void
     let onCancel: () -> Void
@@ -76,20 +78,31 @@ struct AgentConnectionSetupView: View {
 
     private var credentials: some View {
         VStack(alignment: .leading, spacing: 12) {
-            select(provider?.label(language: store.interfaceLanguage) ?? "—") {
-                ForEach(providers, id: \.self) { item in
-                    Button(item.label(language: store.interfaceLanguage)) {
+            choiceTrigger(provider?.label(language: store.interfaceLanguage) ?? "—") { showsProviders = true }
+                .disabled(accounts.isLoggingIn).accessibilityIdentifier("connection-setup-provider")
+                .weiBeiChoicePanel(isPresented: $showsProviders, width: 312) {
+                    WeiBeiChoiceList(choices: providers.map { item in
+                        let types = accounts.authTypes(for: item)
+                        let methods = [types.contains(.oauth) ? store.ui("账号登录", "Account sign-in") : nil, types.contains(.apiKey) ? store.ui("API 密钥", "API key") : nil]
+                        return WeiBeiChoice(id: item.rawValue, title: item.label(language: store.interfaceLanguage),
+                                            detail: methods.compactMap { $0 }.joined(separator: " · "), provider: item)
+                    }, selected: provider?.rawValue, search: store.ui("搜索服务商", "Search providers")) { id in
+                        showsProviders = false
+                        guard let item = AgentProviderID(rawValue: id), item != provider else { return }
                         (selectedProvider, keyDraft, endpointDraft, errorText, loginAttemptID, usesAccount) = (item, "", "", nil, nil, true)
                     }
                 }
-            }
-            .disabled(accounts.isLoggingIn).accessibilityIdentifier("connection-setup-provider")
             if authTypes.contains(.oauth), authTypes.contains(.apiKey) {
-                select(subscription ? store.ui("账号登录", "Account sign-in") : store.ui("API 密钥", "API key")) {
-                    Button(store.ui("账号登录", "Account sign-in")) { usesAccount = true }
-                    Button(store.ui("API 密钥", "API key")) { usesAccount = false }
-                }
-                .disabled(accounts.isLoggingIn)
+                HStack(spacing: 2) {
+                    ForEach([true, false], id: \.self) { account in
+                        Button { usesAccount = account } label: {
+                            Label(account ? store.ui("账号登录", "Account sign-in") : store.ui("API 密钥", "API key"), systemImage: account ? "person" : "key")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(WeiBeiTextActionButtonStyle(active: subscription == account, fontSize: 12, height: 30))
+                        .accessibilityAddTraits(subscription == account ? .isSelected : [])
+                    }
+                }.accessibilityElement(children: .contain).accessibilityIdentifier("connection-auth-method").padding(3).background { WeiBeiToolbarGroupBackground() }.disabled(accounts.isLoggingIn)
             }
             if !subscription {
                 SecureField(store.ui("粘贴 API Key", "Paste API key"), text: $keyDraft).accessibilityIdentifier("connection-setup-key").onSubmit(connect)
@@ -125,12 +138,25 @@ struct AgentConnectionSetupView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text(store.ui("选择模型后继续当前对话。", "Choose a model to continue your conversation.")).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
             if modelCatalog.isRefreshingModels { ProgressView(store.ui("正在获取模型…", "Loading models…")).controlSize(.small) }
-            if !models.isEmpty {
-                select(store.ui("选择模型…", "Choose a model…")) {
-                    ForEach(models, id: \.self) { model in Button(model) { finish(profile, model: model) } }
-                }
+            choiceTrigger(store.ui("选择模型…", "Choose a model…")) { showsModels = true }
                 .accessibilityIdentifier("connection-setup-model")
-            }
+                .weiBeiChoicePanel(isPresented: $showsModels, width: 320) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        WeiBeiChoiceList(choices: models.map { WeiBeiChoice(id: $0, title: $0) },
+                                         selected: profile.modelName, search: store.ui("搜索模型", "Search models")) { model in
+                            showsModels = false
+                            finish(profile, model: model)
+                        }
+                        Divider()
+                        HStack {
+                            Button(store.ui("手动输入模型 ID", "Enter model ID")) { showsModels = false; showsManualModel = true }
+                            Spacer()
+                            Button { refreshModels(profile) } label: {
+                                if modelCatalog.isRefreshingModels { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+                            }.disabled(modelCatalog.isRefreshingModels).accessibilityLabel(store.ui("刷新名单", "Refresh models"))
+                        }.buttonStyle(WeiBeiTextActionButtonStyle()).padding(8)
+                    }
+                }
             if let message = modelListMessage {
                 Text(message).weiBeiText(11.5).foregroundStyle(WeiBeiTheme.secondaryInk).accessibilityIdentifier("connection-setup-model-message")
             }
@@ -172,9 +198,9 @@ struct AgentConnectionSetupView: View {
     private func failureText(_ text: String) -> some View {
         Text(text).weiBeiText(11.5).foregroundStyle(WeiBeiTheme.failure).accessibilityIdentifier("connection-setup-error")
     }
-    private func select<MenuContent: View>(_ title: String, @ViewBuilder content: () -> MenuContent) -> some View {
+    private func choiceTrigger(_ title: String, action: @escaping () -> Void) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8)
-        return Menu(content: content) {
+        return Button(action: action) {
             HStack {
                 Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 8)

@@ -95,6 +95,7 @@ struct ContentView: View {
                         .padding([.horizontal, .bottom], 16).zIndex(120).transition(WeiBeiTransition.floating)
                 }
             }
+            .weiBeiChoicePanelHost()
             .contentShape(Rectangle()).allowsHitTesting(!store.settingsPresented).accessibilityHidden(store.settingsPresented)
 #if targetEnvironment(macCatalyst)
             .ignoresSafeArea(.container, edges: .top)
@@ -128,9 +129,9 @@ struct ContentView: View {
             .animation(WeiBeiMotion.feedback, value: store.lastPersistState)
         }
         .sheet(item: $store.notePDFExportRequest) { NotePDFExportView(request: $0, theme: store.appearanceMode, textScale: textScale).environmentObject(store) }
-        .sheet(isPresented: $store.excerptBookPresented) { ExcerptBookView(courseID: store.excerptBookCourseID).environmentObject(store) }
+        .sheet(isPresented: $store.excerptBookPresented) { ExcerptBookView(courseID: store.excerptBookCourseID).weiBeiChoicePanelHost().environmentObject(store) }
         .sheet(isPresented: Binding(get: { store.confirmedFileImport != nil }, set: { if !$0 { store.dismissConfirmedFileImport() } })) {
-            ConfirmedFileImportView().environmentObject(store)
+            ConfirmedFileImportView().weiBeiChoicePanelHost().environmentObject(store)
         }
         .modifier(UserOperationRiskPresenter(choices: store.userOperationRisks))
         .background(WindowFullScreenReader(isFullScreen: $windowIsFullScreen))
@@ -1176,7 +1177,7 @@ struct PersistentPaneRoot: View {
 #if targetEnvironment(macCatalyst)
             if #available(iOS 26.0, *) { pane.scrollEdgeEffectHidden(true, for: .top) } else { pane }
 #else
-            pane
+            pane.weiBeiChoicePanelHost()
 #endif
         }
 #if targetEnvironment(macCatalyst)

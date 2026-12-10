@@ -498,9 +498,8 @@ struct AgentPaneView: View {
     @FocusState private var draftFocused: Bool
     @State private var ui = (
         composerFocusTrigger: 0, transitionSeq: 0, visibleLimit: AgentHistoryRevealPolicy.pageSize,
-        activeRailID: nil as String?, followsLatest: true, isRenamingSession: false, widthMotionActive: false,
+        activeRailID: nil as String?, followsLatest: true, widthMotionActive: false,
         showsJumpToLatest: false, revealingHistory: false, historyHovered: false,
-        pendingDeletion: nil as StudySession?, renameDraft: "",
         measuredWidth: CGFloat(0), lastReadableWidth: CGFloat(360), heldWidth: nil as CGFloat?,
         turnReadingPositions: AgentTurnReadingPositionModel(), offscreenPlaceholderIDs: Set<UUID>()
     )
@@ -636,27 +635,6 @@ struct AgentPaneView: View {
         .onAppear {
             draftFocused = shouldFocusDraft
             if usesWideChatLayout, ui.measuredWidth < 700 { ui.measuredWidth = max(ui.measuredWidth, 1100) }
-        }
-        .alert(store.ui("重命名对话", "Rename chat"), isPresented: $ui.isRenamingSession) {
-            TextField(store.ui("对话名称", "Chat name"), text: $ui.renameDraft)
-            Button(store.ui("取消", "Cancel"), role: .cancel) {}
-            Button(store.ui("保存", "Save")) { if let id = store.activeStudySessionID { store.renameStudySession(id, title: ui.renameDraft) } }
-                .disabled(ui.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        .confirmationDialog(
-            store.ui("删除这条对话？", "Delete this Chat?"),
-            isPresented: Binding(get: { ui.pendingDeletion != nil }, set: { if !$0 { ui.pendingDeletion = nil } }),
-            titleVisibility: .visible, presenting: ui.pendingDeletion
-        ) { session in
-            Button(store.ui("删除对话", "Delete Chat"), role: .destructive) {
-                store.deleteStudySession(session.id)
-                ui.pendingDeletion = nil
-            }
-            Button(store.ui("取消", "Cancel"), role: .cancel) { ui.pendingDeletion = nil }
-        } message: { session in
-            let names = session.relatedCourseIDs.compactMap { store.course(withID: $0)?.title }
-            Text(names.isEmpty ? store.ui("消息和助手的运行记录都会删除。", "Messages and the local Agent run will be deleted.")
-                 : store.ui("这条对话也会从这些课程中消失：\(names.joined(separator: "、"))。", "This Chat will also disappear from: \(names.joined(separator: ", "))."))
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("stable-document-slot-agent").accessibilityLabel(Text(store.ui("对话窗格", "Chat pane")))
     }
@@ -819,38 +797,11 @@ struct AgentPaneView: View {
     }
 
     private var sessionMenu: some View {
-        Menu {
-            Button { store.createStudySession(courseID: nil) } label: { Label(store.ui("新建对话", "New Chat"), systemImage: "plus.bubble") }
-            Divider()
-            if let courseID = store.activeCourseID, let course = store.course(withID: courseID), !store.studySessions(in: courseID).isEmpty {
-                Menu(store.ui("当前课程 · \(course.title)", "Current Course · \(course.title)")) {
-                    let list = store.studySessions(in: courseID)
-                    ForEach(list.prefix(30)) { sessionMenuButton($0) }
-                    if list.count > 30 { Button(store.ui("查看全部 \(list.count) 个对话", "View all \(list.count) chats")) { store.presentAllConversationsSearch() } }
-                }
-            }
-            if !store.historicalStudySessions.isEmpty {
-                Section(store.ui("全部对话", "All Chats")) { ForEach(store.historicalStudySessions.prefix(30)) { sessionMenuButton($0) } }
-            }
-            Divider()
-            Button(store.ui("查看全部对话…", "View all chats…")) { store.presentAllConversationsSearch() }
-            if let active = store.activeStudySession, !active.messages.isEmpty {
-                Divider()
-                Button { (ui.renameDraft, ui.isRenamingSession) = (active.title, true) } label: { Label(store.ui("重命名当前对话", "Rename current chat"), systemImage: "pencil") }
-                Button(role: .destructive) { ui.pendingDeletion = active } label: { Label(store.ui("删除当前对话", "Delete current chat"), systemImage: "trash") }
-            }
-        } label: { Image(systemName: "list.bullet.rectangle") }
-            .buttonStyle(WeiBeiIconButtonStyle(size: 24)).accessibilityLabel(Text(store.ui("对话", "Chats"))).help(store.ui("新建或切换对话", "Create or switch Chats"))
+        Button { store.presentAllConversationsSearch() } label: { Image(systemName: "list.bullet.rectangle") }
+            .buttonStyle(WeiBeiIconButtonStyle(size: 24)).accessibilityLabel(store.ui("对话", "Chats")).accessibilityIdentifier("chat-switcher")
+            .help(store.ui("新建或切换对话", "Create or switch chats"))
     }
 
-    private func sessionMenuButton(_ session: StudySession) -> some View {
-        let running = store.isAgentRunning(in: session.id)
-        let title = running ? session.title + store.ui(" · 处理中", " · Working") : session.title
-        let icon: String? = running ? "ellipsis.circle" : session.id == store.activeStudySessionID ? "checkmark" : !session.relatedCourseIDs.isEmpty ? "folder" : nil
-        return Button { store.activateStudySession(session.id, expectedCourseID: nil, expectedScopeNeedsReview: false) } label: {
-            if let icon { Label(title, systemImage: icon) } else { Text(title) }
-        }
-    }
 }
 
 enum ComposerReferencePlacement {
@@ -1112,6 +1063,7 @@ struct FloatingSelectionAgentView: View {
     @State private var ui = PanelState()
     @State private var feedMeasure = FloatingFeedHeightMeasurement()
     @FocusState private var draftFocused: Bool
+    @State private var showsWritingFonts = false
     @FocusState private var linkFocused: Bool
 
     private var showsExpandedBody: Bool { expanded || interaction.keepFloatingSelectionForAnswer }
@@ -1232,10 +1184,10 @@ struct FloatingSelectionAgentView: View {
                     if action == "link" { openLink() } else { runSelectionCommand(action) }
                 }.disabled(!enabled)
                 if action == "link" {
-                    button.popover(isPresented: $ui.showsLinkEditor, arrowEdge: .bottom) {
+                    button.weiBeiChoicePanel(isPresented: $ui.showsLinkEditor, width: 288) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(store.ui("链接地址", "Link address")).weiBeiText(12, weight: .semibold)
-                            TextField("https://", text: $ui.linkDraft).textFieldStyle(.roundedBorder).frame(width: 260).focused($linkFocused).onSubmit(commitLink)
+                            TextField("https://", text: $ui.linkDraft).textFieldStyle(.roundedBorder).focused($linkFocused).onAppear { linkFocused = true }.onSubmit(commitLink)
                             HStack {
                                 if isFormattingActive("link") {
                                     Button(store.ui("移除链接", "Remove link")) {
@@ -1252,17 +1204,17 @@ struct FloatingSelectionAgentView: View {
                 } else { button }
             }
             sep
-            Menu {
-                ForEach(WeiBeiWritingFont.allCases) { font in
-                    Button { runSelectionCommand("font", value: font.rawValue) } label: {
-                        HStack {
-                            Text(font.displayName)
-                            if font == currentFont { Image(systemName: "checkmark") }
-                        }
+            Button { showsWritingFonts.toggle() } label: { Image(systemName: "textformat") }
+                .buttonStyle(WeiBeiIconButtonStyle(size: 30, cornerRadius: 4)).accessibilityIdentifier("selection-writing-font")
+                .weiBeiChoicePanel(isPresented: $showsWritingFonts, width: 250) {
+                    WeiBeiChoiceList(choices: WeiBeiWritingFont.allCases.map { font in
+                        WeiBeiChoice(id: font.rawValue, title: font.displayName, detail: store.ui("山间手记 · Abc", "Field notes · 山"),
+                                     sampleFont: font == .system ? .system(size: 14) : .custom(font == .serif ? "Songti SC" : "WeiBeiStele", size: 15))
+                    }, selected: currentFont?.rawValue) {
+                        showsWritingFonts = false
+                        runSelectionCommand("font", value: $0)
                     }
                 }
-            } label: { Image(systemName: "textformat") }
-                .buttonStyle(WeiBeiIconButtonStyle(size: 30, cornerRadius: 4))
                 .help(currentFont.map { store.ui("选中文字字体：\($0.displayName)", "Selected font: \($0.displayName)") } ?? store.ui("更改选中文字字体", "Change selected font"))
                 .accessibilityLabel(Text(store.ui("更改选中文字字体", "Change selected font")))
             sep
@@ -1833,13 +1785,13 @@ struct AgentBubble: View {
                     accessibilityLabel: store.ui("展开另外 \(extra) 个来源", "Expand \(extra) more sources"),
                     style: { _ in (WeiBeiTheme.secondaryInk, WeiBeiTheme.paperInset.opacity(0.48), WeiBeiTheme.hairline.opacity(0.42)) }
                 ) { ui.moreSources.toggle() }
-                    .popover(isPresented: $ui.moreSources, arrowEdge: .bottom) {
+                    .weiBeiChoicePanel(isPresented: $ui.moreSources, width: 286) {
                         ScrollView {
                             AgentReplySourceList(sources: Array(message.sources.dropFirst())) {
                                 ui.moreSources = false
                                 activateSource($0)
                             }
-                        }.frame(width: 276, height: min(CGFloat(extra) * 58, 320)).padding(.vertical, 4)
+                        }.frame(height: min(CGFloat(extra) * 58, 320)).padding(.vertical, 4)
                     }
             }
         }.padding(.top, 2)
@@ -2141,7 +2093,7 @@ private struct AgentTagChip: View {
     }
 }
 
-private struct AgentReplySourceList: View {
+struct AgentReplySourceList: View {
     @EnvironmentObject private var store: WorkspaceStore
     let sources: [AgentReplySource]
     let onActivate: (AgentReplySource) -> Void
@@ -2280,11 +2232,11 @@ private struct AgentMessageMarkdownText: View {
             } else { plain }
         }
         .frame(maxWidth: rendersRichMarkdown ? .infinity : nil, alignment: .leading)
-        .popover(isPresented: Binding(get: { expandedSourceURL != nil }, set: { if !$0 { expandedSourceURL = nil } }), arrowEdge: .bottom) {
+        .weiBeiChoicePanel(isPresented: Binding(get: { expandedSourceURL != nil }, set: { if !$0 { expandedSourceURL = nil } }), width: 286) {
             AgentReplySourceList(sources: expandedSourceURL.flatMap(sourcePresentation.additionalSources(for:)) ?? []) {
                 expandedSourceURL = nil
                 onActivateSource($0)
-            }.frame(width: 276).padding(.vertical, 4)
+            }.padding(.vertical, 4)
         }
 #else
         plain.frame(maxWidth: rendersRichMarkdown ? .infinity : nil, alignment: .leading)

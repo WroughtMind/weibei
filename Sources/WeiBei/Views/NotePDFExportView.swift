@@ -136,7 +136,25 @@ struct NotePDFExportView: View {
         let themes = (defaultOptions.theme.isGlass ? [defaultOptions.theme] : []) + [.paper, .xuan, .inkstone, .stele]
         return VStack(alignment: .leading, spacing: 16) {
             VStack(spacing: 5) {
-                menuRow(store.ui("主题", "Theme"), selection: $options.theme, choices: themes) { $0.label(language: store.interfaceLanguage) }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(store.ui("主题", "Theme")).weiBeiText(12, weight: .semibold)
+                    HStack(spacing: 5) {
+                        ForEach(themes, id: \.self) { theme in
+                            let name = theme.label(language: store.interfaceLanguage)
+                            let selected = options.theme == theme
+                            Button { options.theme = theme } label: {
+                                VStack(spacing: 3) {
+                                    Text(store.ui("山", "Aa")).font(.system(size: 16, design: .serif))
+                                        .foregroundStyle(Color(weiBeiNativeColor: WeiBeiNativePalette.ink(for: theme)))
+                                        .frame(maxWidth: .infinity).frame(height: 28)
+                                        .background(Color(weiBeiNativeColor: WeiBeiNativePalette.paper(for: theme)), in: RoundedRectangle(cornerRadius: 5))
+                                        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(selected ? WeiBeiTheme.accent : WeiBeiTheme.hairline, lineWidth: selected ? 2 : 0.6) }
+                                    Text(name).weiBeiText(10).lineLimit(1).minimumScaleFactor(0.7)
+                                }
+                            }.buttonStyle(.plain).help(name).accessibilityIdentifier("note-pdf-theme-" + theme.rawValue).accessibilityLabel(name).accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                }
                 choiceRow(store.ui("字体", "Font"), selection: $options.font, choices: NotePDFOptions.Font.allCases) { $0 == .note ? store.ui("沿用", "Note") : $0 == .sans ? store.ui("苹方", "Sans") : store.ui("宋体", "Songti") }
             }
             VStack(spacing: 12) {

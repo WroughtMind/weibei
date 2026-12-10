@@ -9,6 +9,10 @@ struct CommandPaletteView: View {
     @State private var searching = false
     @State private var selectedIndex = 0
     @State private var searchFocused = true
+    @State private var currentCourseOnly = false
+    @State private var renaming: StudySession?
+    @State private var renameDraft = ""
+    @State private var pendingDeletion: StudySession?
 
     private func buildCommands() -> [PaletteCommand] {
         let layout = WeiBeiMotion.layout
@@ -73,10 +77,17 @@ struct CommandPaletteView: View {
     private func computeFiltered() -> [PaletteCommand] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if store.commandPaletteChatsOnly {
-            let chats = store.historicalStudySessions.map { s in
-                PaletteCommand(title: s.title, detail: store.ui("对话", "Chat"), resultID: s.id.uuidString) { store.activateStudySession(s.id, expectedCourseID: nil, expectedScopeNeedsReview: false) }
+            let sessions = currentCourseOnly ? store.activeCourseID.map(store.studySessions(in:)) ?? [] : store.historicalStudySessions
+            let chats = sessions.map { session in
+                var context = session.relatedCourseIDs.compactMap { store.course(withID: $0)?.title }
+                if store.isAgentRunning(in: session.id) { context.insert(store.ui("处理中", "Working"), at: 0) }
+                if store.activeStudySessionID == session.id { context.insert(store.ui("当前对话", "Current chat"), at: 0) }
+                return PaletteCommand(title: session.title, detail: context.joined(separator: " · "), resultID: session.id.uuidString, sessionID: session.id) {
+                    store.activateStudySession(session.id, expectedCourseID: nil, expectedScopeNeedsReview: false)
+                }
             }
-            return trimmed.isEmpty ? chats : hits.filter { $0.result.kind == .chat }.map { hitCommand($0, query: trimmed) } + chats.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
+            let matches = hits.filter { $0.result.kind == .chat && (!currentCourseOnly || $0.courseID == store.activeCourseID) }
+            return trimmed.isEmpty ? chats : matches.map { hitCommand($0, query: trimmed) } + chats.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
         }
         let commands = buildCommands()
         return trimmed.isEmpty ? commands : hits.map { hitCommand($0, query: trimmed) } + commands.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
@@ -99,6 +110,25 @@ struct CommandPaletteView: View {
                 }
                 .weibeiInputSurface(active: searchFocused, height: 36).padding(.horizontal, 12).padding(.vertical, 8)
                 Rectangle().fill(WeiBeiTheme.hairline.opacity(0.72)).frame(height: 1)
+                if store.commandPaletteChatsOnly {
+                    HStack(spacing: 4) {
+                        if store.activeCourseID != nil {
+                            ForEach([false, true], id: \.self) { scoped in
+                                Button(scoped ? store.ui("当前课程", "This course") : store.ui("全部对话", "All chats")) {
+                                    currentCourseOnly = scoped
+                                    selectedIndex = 0
+                                }.buttonStyle(WeiBeiTextActionButtonStyle(active: currentCourseOnly == scoped))
+                                    .accessibilityAddTraits(currentCourseOnly == scoped ? .isSelected : [])
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            store.commandPalettePresented = false
+                            _ = store.createStudySession(courseID: nil)
+                        } label: { Label(store.ui("新建对话", "New Chat"), systemImage: "plus") }
+                            .buttonStyle(WeiBeiTextActionButtonStyle())
+                    }.padding(.horizontal, 12).padding(.top, 5)
+                }
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 3) {
@@ -121,6 +151,7 @@ struct CommandPaletteView: View {
             .frame(width: 500).weibeiFloatingPanel(cornerRadius: 8, shadowOpacity: 0.16)
             .background {
                 PaletteKeyboardBridge { keyCode in
+                    guard renaming == nil, pendingDeletion == nil else { return false }
                     switch keyCode {
                     case 126: moveSelection(-1, count: items.count)
                     case 125: moveSelection(1, count: items.count)
@@ -131,6 +162,27 @@ struct CommandPaletteView: View {
                     return true
                 }
             }
+        }
+        .alert(store.ui("重命名对话", "Rename chat"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { session in
+            TextField(store.ui("对话名称", "Chat name"), text: $renameDraft)
+            Button(store.ui("取消", "Cancel"), role: .cancel) {}
+            Button(store.ui("保存", "Save")) { store.renameStudySession(session.id, title: renameDraft) }
+                .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .confirmationDialog(
+            store.ui("删除这条对话？", "Delete this Chat?"),
+            isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
+            titleVisibility: .visible, presenting: pendingDeletion
+        ) { session in
+            Button(store.ui("删除对话", "Delete Chat"), role: .destructive) {
+                store.deleteStudySession(session.id)
+                pendingDeletion = nil
+            }
+            Button(store.ui("取消", "Cancel"), role: .cancel) { pendingDeletion = nil }
+        } message: { session in
+            let names = session.relatedCourseIDs.compactMap { store.course(withID: $0)?.title }
+            Text(names.isEmpty ? store.ui("消息和助手的运行记录都会删除。", "Messages and the local Agent run will be deleted.")
+                 : store.ui("这条对话也会从这些课程中消失：\(names.joined(separator: "、"))。", "This Chat will also disappear from: \(names.joined(separator: ", "))."))
         }
         .onAppear { (query, searchFocused) = (store.commandPaletteQuery, true) }
         .onChange(of: query) { _, _ in
@@ -153,11 +205,12 @@ struct CommandPaletteView: View {
 
     private func commandRow(_ command: PaletteCommand, index: Int) -> some View {
         let selected = index == selectedIndex
-        return Button { run(command) } label: {
+        return HStack(spacing: 1) {
+            Button { run(command) } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(command.title).weiBeiText(13, weight: .medium).lineLimit(1)
-                    if let detail = command.detail { Text(detail).weiBeiText(11).foregroundStyle(WeiBeiTheme.secondaryInk) }
+                    if let detail = command.detail, !detail.isEmpty { Text(detail).weiBeiText(11).foregroundStyle(WeiBeiTheme.secondaryInk) }
                     if let snippet = command.snippet { Text(snippet).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(2) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -168,7 +221,15 @@ struct CommandPaletteView: View {
             .background(selected ? WeiBeiTheme.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8))
             .scaleEffect(selected ? 1.006 : 1, anchor: .center)
         }
-        .id(command.id).buttonStyle(.plain)
+            .buttonStyle(.plain)
+            if let id = command.sessionID, let session = store.studySessions.first(where: { $0.id == id }) {
+                Button { renameDraft = session.title; renaming = session } label: { Image(systemName: "pencil") }
+                    .buttonStyle(WeiBeiIconButtonStyle(size: 26)).accessibilityLabel(store.ui("重命名", "Rename") + " " + session.title)
+                Button { pendingDeletion = session } label: { Image(systemName: "trash") }
+                    .buttonStyle(WeiBeiIconButtonStyle(size: 26)).accessibilityLabel(store.ui("删除", "Delete") + " " + session.title)
+            }
+        }
+        .id(command.id)
         .onHover { if $0 { withAnimation(WeiBeiMotion.hover) { selectedIndex = index } } }
     }
 
@@ -186,6 +247,7 @@ private struct PaletteCommand: Identifiable {
     var shortcut = ""
     var animation = WeiBeiMotion.visibility(true, size: .medium)
     var detail: String? = nil, snippet: String? = nil, resultID: String? = nil
+    var sessionID: UUID? = nil
     var action: () -> Void
     var id: String { resultID ?? title }
 }

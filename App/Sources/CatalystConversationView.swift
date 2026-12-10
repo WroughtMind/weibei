@@ -7,6 +7,10 @@ import MarkdownParser
 
 struct CatalystConversationView: View {
     @EnvironmentObject private var store: WorkspaceStore
+    private struct Citation {
+        let sources: [AgentReplySource], point: CGPoint
+    }
+    @State private var citation: Citation?
     var wideTypography = false
     var bodyWidth: CGFloat? = nil
     var displayedMessages: [AgentMessage]? = nil
@@ -18,6 +22,18 @@ struct CatalystConversationView: View {
     var body: some View {
         Bridge(parent: self, workspace: store, streaming: store.streaming(in: floatingThreadID ?? store.activeStudySessionID))
             .contentShape(Rectangle())
+            .overlay(alignment: .topLeading) {
+                if let citation {
+                    Color.clear.frame(width: 1, height: 1)
+                        .weiBeiChoicePanel(isPresented: Binding(get: { self.citation != nil }, set: { if !$0 { self.citation = nil } }), width: 296) {
+                            AgentReplySourceList(sources: citation.sources) { source in
+                                self.citation = nil
+                                _ = store.openAgentReplySource(source)
+                            }.padding(.vertical, 5)
+                        }
+                        .position(citation.point).allowsHitTesting(false)
+                }
+            }.onChange(of: floatingThreadID ?? store.activeStudySessionID) { _, _ in citation = nil }
     }
 
     private struct Bridge: UIViewControllerRepresentable {
@@ -44,6 +60,7 @@ struct CatalystConversationView: View {
         static let emptyID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
         struct SnapshotKey: Equatable { var revision: Int, sessionID: UUID?, streamingID: UUID?, streamingText: String }
 
+        var presentCitation: (([AgentReplySource], CGPoint) -> Void)?
         weak var workspace: WorkspaceStore?
         var displayedSessionID: UUID?, requestedMessageID: UUID?, floatingThreadID: UUID?, themeKey: ThemeKey?
         var previous: [UUID: AgentMessage] = [:], auxiliaryHosts: [String: CatalystHostingView] = [:]
@@ -69,6 +86,7 @@ struct CatalystConversationView: View {
 
         func sync(parent: CatalystConversationView, workspace: WorkspaceStore, streaming: AgentStreamingState,
                   controller: ConversationController, reduceMotion: Bool, customAccent: WeiBeiAccentColor?) {
+            presentCitation = { parent.citation = Citation(sources: $0, point: $1) }
             let floatingID = parent.floatingThreadID, targetID = floatingID ?? workspace.activeStudySessionID
             (controller.reduceMotion, controller.selectionActionTextScale, controller.isFloatingConversation, controller.reservesReplySpace,
              controller.workspaceBodyWidth, controller.readingMessageChanged, controller.contentHeightChanged, controller.interfaceLanguage,
@@ -166,19 +184,18 @@ struct CatalystConversationView: View {
                 let initial = workspace.studySessions.lazy.flatMap(\.messages).first { $0.id == mid }?.contentBlocks ?? []
                 return CatalystHostingView(AgentNativeContentAttachment(messageID: mid, identifier: identifier, initialBlocks: initial, onHeight: height).environmentObject(workspace))
             }
-            controller.messageLink = { [weak workspace, weak controller] url, message in
+            controller.messageLink = { [weak self, weak workspace, weak controller] url, message in
                 guard let workspace, let controller else { return }
                 let pres = AgentReplySourceInlinePresentation(text: message.text, sources: message.sources, language: workspace.interfaceLanguage)
                 if let source = pres.source(for: url) { return _ = workspace.openAgentReplySource(source) }
                 let extras = pres.additionalSources(for: url)
                 if !extras.isEmpty {
-                    let sheet = UIAlertController(title: workspace.ui("引用来源", "Sources"), message: nil, preferredStyle: .actionSheet)
-                    extras.forEach { src in sheet.addAction(UIAlertAction(title: src.label, style: .default) { _ in _ = workspace.openAgentReplySource(src) }) }
-                    sheet.addAction(UIAlertAction(title: workspace.ui("取消", "Cancel"), style: .cancel))
-                    if let pop = sheet.popoverPresentationController {
-                        (pop.sourceView, pop.sourceRect) = (controller.view, CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 1, height: 1))
-                    }
-                    return controller.present(sheet, animated: true)
+                    let index = controller.messages.firstIndex { $0.original?.id == message.id }
+                    let cell = index.flatMap { controller.collection.cellForItem(at: IndexPath(item: $0, section: 0)) }
+                    let frame = cell.map { $0.convert($0.bounds, to: controller.view).intersection(controller.view.bounds) } ?? .zero
+                    let point = controller.tappedLinkPoint ?? CGPoint(x: frame.midX, y: max(0, frame.minY))
+                    self?.presentCitation?(extras, point)
+                    return
                 }
                 let payload = url.scheme.map { String(url.absoluteString.dropFirst($0.count + 1)).removingPercentEncoding ?? url.path } ?? url.path
                 switch url.scheme?.lowercased() {

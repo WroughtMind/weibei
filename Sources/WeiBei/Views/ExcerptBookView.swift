@@ -24,6 +24,7 @@ struct ExcerptBookButton: View {
 struct ExcerptBookView: View {
     @EnvironmentObject private var store: WorkspaceStore
     @Environment(\.dismiss) private var dismiss
+    @State private var showsDocuments = false
     let courseID: UUID?
 
     private func sourceTitle(_ record: SelectionRemarkRecord?) -> String { record.map { $0.itemID.flatMap(store.item(withID:)).map(store.displayTitle(for:)) ?? $0.ownerTitle } ?? "" }
@@ -42,13 +43,20 @@ struct ExcerptBookView: View {
                     Text(courseID.flatMap(store.course(withID:))?.title ?? store.ui("通用资料", "Common materials")).weiBeiText(20, weight: .medium, design: .serif).lineLimit(1)
                     Spacer()
                     if !sections.isEmpty {
-                        excerptMenu("list.bullet", label: store.ui("文稿目录", "Documents")) {
-                            ForEach(sections, id: \.key) { section in
-                                Button(section.title) { if let record = section.records.first { withAnimation(WeiBeiMotion.layout) { proxy.scrollTo(record.id, anchor: .top) } } }
+                        excerptIconButton("list.bullet", label: store.ui("文稿目录", "Documents")) { showsDocuments.toggle() }
+                            .accessibilityIdentifier("excerpt-directory")
+                            .weiBeiChoicePanel(isPresented: $showsDocuments) {
+                                WeiBeiChoiceList(choices: sections.map {
+                                    WeiBeiChoice(id: $0.key, title: $0.title, detail: store.ui("\($0.records.count) 条摘抄", "\($0.records.count) excerpts"), icon: "doc.text")
+                                }, search: store.ui("搜索文稿", "Search documents")) { key in
+                                    showsDocuments = false
+                                    if let record = sections.first(where: { $0.key == key })?.records.first {
+                                        withAnimation(WeiBeiMotion.layout) { proxy.scrollTo(record.id, anchor: .top) }
+                                    }
+                                }
                             }
-                        }.help(store.ui("文稿目录", "Documents"))
                     }
-                    excerptIconButton("xmark", size: 30, label: store.ui("关闭摘抄本", "Close excerpts")) { dismiss() }.keyboardShortcut(.cancelAction)
+                    excerptIconButton("xmark", size: 30, label: store.ui("关闭摘抄本", "Close excerpts")) { dismiss() }.keyboardShortcut(showsDocuments ? nil : .cancelAction)
                 }.padding(.horizontal, 28).padding(.vertical, 18)
                 Divider().opacity(0.55)
                 if entries.isEmpty {
