@@ -137,12 +137,7 @@ struct AgentConnectionCardsView: View {
             HStack(spacing: 18) {
                 ProviderLogo(provider: profile.provider)
                 VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 8) {
-                        modelMenuButton(profile)
-                        if let effort = store.agentReasoningEffort {
-                            effortMenu(effort)
-                        }
-                    }
+                    modelMenuButton(profile)
                     HStack(spacing: 8) {
                         credentialStatusControl(profile)
                         HStack(spacing: 0) {
@@ -355,32 +350,20 @@ struct AgentConnectionCardsView: View {
         return types.contains(.oauth) && types.contains(.apiKey) ? profile.authMethod : (types.contains(.oauth) ? .subscription : .apiKey)
     }
 
-    private func effortMenu(_ effort: String) -> some View {
-        let title = store.ui("推理强度", "Reasoning effort")
-        let value = AgentReasoningEffort.label(effort, language: store.interfaceLanguage)
-        return Menu {
-            Picker(title, selection: Binding(get: { store.agentReasoningEffort ?? effort }, set: { store.agentReasoningEffort = $0 })) {
-                ForEach(store.agentReasoningLevels, id: \.self) { level in
-                    Text(AgentReasoningEffort.label(level, language: store.interfaceLanguage)).tag(level)
-                }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            HStack(spacing: 4) {
-                Text(store.ui("强度 \(value)", "\(value) effort"))
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .medium))
-            }
-            .font(.system(size: 12)).foregroundStyle(WeiBeiTheme.secondaryInk)
-            .fixedSize().contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).help(title)
-        .accessibilityLabel(title).accessibilityValue(value)
-        .accessibilityIdentifier("agent-settings-reasoning-effort")
-    }
-
     private func modelMenuButton(_ profile: AgentCredentialProfile) -> some View {
         Menu {
             let listed = oauthService.models(provider: profile.provider), current = trimmedModelName
+            if let effort = store.agentReasoningEffort {
+                let title = store.ui("推理强度", "Reasoning effort")
+                Section(title) {
+                    Picker(title, selection: Binding(get: { store.agentReasoningEffort ?? effort }, set: { store.agentReasoningEffort = $0 })) {
+                        ForEach(store.agentReasoningLevels, id: \.self) { level in
+                            Text(AgentReasoningEffort.label(level, language: store.interfaceLanguage)).tag(level)
+                        }
+                    }
+                    .pickerStyle(.inline).labelsHidden()
+                }
+            }
             Section(store.ui("可用模型", "Available models")) {
                 ForEach(listed, id: \.self) { m in Button(m == current ? "✓ " + m : "   " + m) { store.updateModelName(m) } }
             }
@@ -403,7 +386,9 @@ struct AgentConnectionCardsView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(store.ui("更换模型;菜单内可刷新名单", "Change model; refresh the list from the menu"))
+        .buttonStyle(.plain)
+        .help(store.agentReasoningEffort == nil ? store.ui("更换模型", "Change model") : store.ui("更换模型或调整推理强度", "Change model or reasoning effort"))
+        .accessibilityIdentifier("connection-model-menu")
     }
 
     private static let warnColor = Color(red: 0.788, green: 0.561, blue: 0.176)
