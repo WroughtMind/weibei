@@ -238,17 +238,25 @@ struct CourseCardSurface: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let tint = CourseCardPalette.tint(color, mode: mode, saturation: saturation)
-        if !mode.isGlass || reduceTransparency {
+        if !mode.isGlass {
             shape.fill(tint)
         } else if mode == .glassMist || mode == .glassSlate {
-            shape.fill(tint.opacity(0.94))
+            shape.fill(tint.opacity(reduceTransparency ? 1 : 0.94))
                 .overlay { shape.strokeBorder(WeiBeiTheme.hairline.opacity(0.45), lineWidth: 0.5) }
         } else {
             // Leave the trailing face open to the desktop. The leading face
             // carries more dye so adjacent course colors stay identifiable.
-            shape.fill(LinearGradient(colors: [tint.opacity(0.94), tint.opacity(mode.isDark ? 0.75 : 0.66),
-                                               tint.opacity(mode.isDark ? 0.66 : 0.49)],
+            // Under Reduce Transparency the bevel describes the same surface
+            // using opaque color, without letting the backdrop through.
+            shape.fill(LinearGradient(colors: [tint.opacity(reduceTransparency ? 1 : 0.94), tint.opacity(reduceTransparency ? 1 : (mode.isDark ? 0.75 : 0.66)),
+                                               tint.opacity(reduceTransparency ? 1 : (mode.isDark ? 0.66 : 0.49))],
                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay {
+                    if reduceTransparency {
+                        shape.fill(LinearGradient(colors: [.white.opacity(mode.isDark ? 0.10 : 0.14), .clear, .black.opacity(0.04)],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                }
                 .overlay {
                     shape.strokeBorder(LinearGradient(colors: [.white.opacity(mode.isDark ? 0.35 : 0.65),
                                                                .white.opacity(0.05), WeiBeiTheme.hairline],
