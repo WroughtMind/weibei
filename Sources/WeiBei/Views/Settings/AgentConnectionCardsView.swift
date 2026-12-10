@@ -267,9 +267,9 @@ struct AgentConnectionCardsView: View {
     }
 
     private func probeButton(_ profile: AgentCredentialProfile) -> some View {
-        let help = probingProfileID == profile.id
+        let status = probingProfileID == profile.id
             ? store.ui("正在确认这组凭据", "Checking this credential")
-            : (ui.probeState.marks[profile.id]?.text ?? store.ui("确认这组凭据是否还能连通", "Check whether this credential still connects"))
+            : ui.probeState.marks[profile.id]?.text
         return Button {
             guard probingProfileID == nil else { return }
             let requestID = ui.probeState.begin(profile.id), authMethod = method(for: profile)
@@ -292,7 +292,11 @@ struct AgentConnectionCardsView: View {
             Image(systemName: "waveform.path.ecg").font(.system(size: 12)).symbolRenderingMode(.monochrome)
                 .foregroundStyle(WeiBeiTheme.secondaryInk).frame(width: 22, height: 22).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(help)
+        .buttonStyle(.plain)
+        .help(status ?? store.ui("确认这组凭据是否还能连通", "Check whether this credential still connects"))
+        .accessibilityLabel(store.ui("测试连接", "Test connection"))
+        .accessibilityValue(status ?? "")
+        .accessibilityIdentifier("connection-probe")
     }
 
     private func modelListFailureText(_ failure: AgentAccountService.ModelListFailure) -> String {
@@ -411,38 +415,62 @@ struct AgentConnectionCardsView: View {
         private func probeRingOverlay(shape: RoundedRectangle) -> some View {
             ZStack {
                 if ring == .running {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { t in
-                        let c = reduceMotion ? 0 : t.date.timeIntervalSinceReferenceDate / 3.4
-                        ZStack {
-                            shape.strokeBorder(Color(red: 0.48, green: 0.58, blue: 0.96).opacity(0.24), lineWidth: 1.4)
-                            PerimeterComet(progress: c - floor(c), tail: 0.26, corner: 14)
-                                .stroke(Color(red: 0.62, green: 0.78, blue: 1).opacity(0.92), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
-                                .shadow(color: Color(red: 0.42, green: 0.64, blue: 1).opacity(0.75), radius: 5)
-                        }
-                    }
-                    .transaction { $0.animation = nil }
-                    .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(reduceMotion ? WeiBeiMotion.fade : WeiBeiMotion.visibility(false))))
+                    ConnectionProbeGlow(shape: shape, reduceMotion: reduceMotion)
+                        .id(reduceMotion)
+                        .transition(.opacity)
                 }
                 if ring.isSettled {
-                    let color = ring == .alive ? Color(red: 0.20, green: 0.64, blue: 0.42) : WeiBeiTheme.accent
+                    let color = ring == .alive ? Color(red: 0.20, green: 0.64, blue: 0.42) : WeiBeiTheme.failure
                     shape.strokeBorder(color.opacity(0.92), lineWidth: 1.6).shadow(color: color.opacity(0.55), radius: 5).transition(.opacity)
                 }
             }
-            .allowsHitTesting(false).animation(WeiBeiMotion.visibility(true), value: ring).weiBeiFadeWhenReducingMotion(ring)
+            .allowsHitTesting(false).accessibilityHidden(true)
+            .animation(WeiBeiMotion.visibility(true), value: ring).weiBeiFadeWhenReducingMotion(ring)
         }
     }
 
-    private struct PerimeterComet: Shape {
-        var progress, tail: Double
-        var corner: CGFloat
+    private struct ConnectionProbeGlow: View {
+        let shape: RoundedRectangle
+        let reduceMotion: Bool
+        @State private var turning = false
 
-        func path(in rect: CGRect) -> Path {
-            let base = RoundedRectangle(cornerRadius: max(0, corner - 0.6), style: .continuous).path(in: rect.insetBy(dx: 0.6, dy: 0.6))
-            let start = progress - floor(progress), end = start + tail
-            guard end > 1 else { return base.trimmedPath(from: start, to: end) }
-            var wrapped = base.trimmedPath(from: start, to: 1)
-            wrapped.addPath(base.trimmedPath(from: 0, to: end - 1))
-            return wrapped
+        private static let spectrum = Gradient(stops: [
+            .init(color: .clear, location: 0.05),
+            .init(color: Color(red: 0.59, green: 0.36, blue: 0.89).opacity(0.55), location: 0.19),
+            .init(color: Color(red: 0.93, green: 0.42, blue: 0.55), location: 0.29),
+            .init(color: Color(red: 0.98, green: 0.73, blue: 0.28), location: 0.38),
+            .init(color: Color(red: 0.22, green: 0.77, blue: 0.53), location: 0.48),
+            .init(color: Color(red: 0.22, green: 0.70, blue: 0.93), location: 0.58),
+            .init(color: Color(red: 0.29, green: 0.53, blue: 0.99), location: 0.68),
+            .init(color: .clear, location: 0.86)
+        ])
+
+        var body: some View {
+            let haloMargin: CGFloat = 8
+            GeometryReader { geometry in
+                let size = geometry.size
+                let side = max(1, min(size.width, size.height))
+                // Rotate in a square, then stretch to the card so the color spans its long edges.
+                AngularGradient(gradient: Self.spectrum, center: .center)
+                    .frame(width: side * 2, height: side * 2)
+                    .rotationEffect(.degrees(turning ? 360 : 0))
+                    .scaleEffect(x: size.width / side, y: size.height / side)
+                    .position(x: size.width / 2, y: size.height / 2)
+            }
+            .mask {
+                ZStack {
+                    shape.stroke(.white.opacity(0.72), lineWidth: 7).blur(radius: 4)
+                    shape.strokeBorder(.white, lineWidth: 1.8)
+                }
+                .padding(haloMargin)
+            }
+            .padding(-haloMargin)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.linear(duration: 3.4).repeatForever(autoreverses: false)) {
+                    turning = true
+                }
+            }
         }
     }
 }
