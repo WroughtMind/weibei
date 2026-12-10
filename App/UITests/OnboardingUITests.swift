@@ -172,6 +172,18 @@ final class OnboardingUITests: XCTestCase {
                 XCTAssertTrue(field.waitForExistence(timeout: 4))
                 field.click()
                 field.typeKey("a", modifierFlags: .command)
+                field.typeText("gpt-5-pro")
+                app.buttons["connection-manual-model-save"].click()
+                XCTAssertTrue(controls.matching(identifier: "connection-effort-high").firstMatch.waitForExistence(timeout: 4))
+                XCTAssertFalse(controls.matching(identifier: "connection-effort-medium").firstMatch.exists)
+                XCTAssertFalse(controls.matching(identifier: "connection-effort-low").firstMatch.exists)
+                let single = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                single.name = "Single supported effort"
+                single.lifetime = .keepAlways
+                add(single)
+                controls.matching(identifier: "connection-manual-model-menu").firstMatch.click()
+                field.click()
+                field.typeKey("a", modifierFlags: .command)
                 field.typeText("gpt-5.4")
                 app.buttons["connection-manual-model-save"].click()
                 XCTAssertTrue(controls.matching(identifier: "connection-effort-medium").firstMatch.waitForExistence(timeout: 4))
