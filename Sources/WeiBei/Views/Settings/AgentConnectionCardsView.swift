@@ -5,16 +5,11 @@ struct AgentConnectionCardsView: View {
     @EnvironmentObject private var store: WorkspaceStore
     @ObservedObject private var oauthService = AgentAccountService.shared
 
-    private enum SheetEditor: String, Identifiable {
-        case manualModel, endpoint
-        var id: String { rawValue }
-    }
-
     private struct UIState {
         var addingCard = false, webSearchHover = false
         var keyEditProfileID: UUID? = nil, subscriptionDetailProfileID: UUID? = nil
         var keyDraft = "", sheetDraft = "", sheetError: String? = nil
-        var activeSheet: SheetEditor? = nil
+        var editingEndpoint = false
         var probeState = AgentConnectionProbeState()
     }
 
@@ -51,7 +46,7 @@ struct AgentConnectionCardsView: View {
         .task(id: activeModelRequestID) { refreshActiveModels() }
         .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentOAuthDidSucceed)) { _ in resetProbeAndModels() }
         .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentCredentialsDidChange)) { _ in resetProbeAndModels() }
-        .sheet(item: $ui.activeSheet) { sheetEditorView($0) }
+        .sheet(isPresented: $ui.editingEndpoint) { endpointEditor }
         .onChange(of: store.activeAgentProfileID) { previous, _ in ui.probeState.invalidate(previous) }
     }
 
@@ -73,33 +68,27 @@ struct AgentConnectionCardsView: View {
         Button(title, action: action).buttonStyle(WeiBeiTextActionButtonStyle(active: active)).disabled(disabled)
     }
 
-    private func sheetEditorView(_ kind: SheetEditor) -> some View {
-        let isManual = kind == .manualModel
-        return VStack(alignment: .leading, spacing: 16) {
-            Text(isManual ? store.ui("手动输入模型 ID", "Enter model ID") : store.ui("服务地址", "Service URL")).font(.headline)
-            TextField(isManual ? store.ui("模型 ID", "Model ID") : "https://…", text: $ui.sheetDraft)
-                .textFieldStyle(.roundedBorder).accessibilityIdentifier(isManual ? "connection-manual-model-input" : "")
+    private var endpointEditor: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(store.ui("服务地址", "Service URL")).font(.headline)
+            TextField("https://…", text: $ui.sheetDraft).textFieldStyle(.roundedBorder)
             if let error = ui.sheetError { Text(error).foregroundStyle(WeiBeiTheme.failure) }
             HStack {
-                Button(store.ui("取消", "Cancel")) { ui.activeSheet = nil }
+                Button(store.ui("取消", "Cancel")) { ui.editingEndpoint = false }
                 Spacer()
                 Button(store.ui("保存", "Save")) {
-                    if isManual {
-                        if store.saveManualAgentModel(ui.sheetDraft) { ui.activeSheet = nil }
-                    } else if let endpoint = try? AgentProviderEndpoint(provider: store.agentProviderID, baseURL: ui.sheetDraft) {
+                    if let endpoint = try? AgentProviderEndpoint(provider: store.agentProviderID, baseURL: ui.sheetDraft) {
                         store.updateAgentBaseURL(endpoint.baseURL ?? "")
                         ui.probeState.invalidate(store.activeAgentProfileID)
-                        (ui.sheetError, ui.activeSheet) = (nil, nil)
+                        (ui.sheetError, ui.editingEndpoint) = (nil, false)
                         refreshActiveModels()
                     } else {
                         ui.sheetError = store.ui("请输入有效的服务地址", "Enter a valid service URL")
                     }
                 }
-                .disabled(isManual && ui.sheetDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier(isManual ? "connection-manual-model-save" : "")
             }
         }
-        .padding(24).frame(minWidth: isManual ? 320 : 360)
+        .padding(24).frame(minWidth: 360)
     }
 
     private func connectionCard(_ profile: AgentCredentialProfile) -> some View {
@@ -115,7 +104,7 @@ struct AgentConnectionCardsView: View {
         }
         .contextMenu {
             if selected, profile.provider.showsBaseURLField || !profile.baseURL.isEmpty {
-                Button(store.ui("编辑服务地址…", "Edit service URL…")) { (ui.sheetDraft, ui.sheetError, ui.activeSheet) = (profile.baseURL, nil, .endpoint) }
+                Button(store.ui("编辑服务地址…", "Edit service URL…")) { (ui.sheetDraft, ui.sheetError, ui.editingEndpoint) = (profile.baseURL, nil, true) }
             }
             if !selected { Button(store.ui("设为使用中", "Set as Active")) { store.selectAgentCredentialProfile(profile.id) } }
             Button(store.ui("删除连接", "Delete Connection"), role: .destructive) {
@@ -137,7 +126,11 @@ struct AgentConnectionCardsView: View {
             HStack(spacing: 18) {
                 ProviderLogo(provider: profile.provider)
                 VStack(alignment: .leading, spacing: 9) {
-                    modelMenuButton(profile)
+                    ConnectionModelPicker(refresh: {
+                        ui.probeState.invalidate(profile.id)
+                        refreshActiveModels()
+                    })
+                    .id(profile.id)
                     HStack(spacing: 8) {
                         credentialStatusControl(profile)
                         HStack(spacing: 0) {
@@ -350,47 +343,6 @@ struct AgentConnectionCardsView: View {
         return types.contains(.oauth) && types.contains(.apiKey) ? profile.authMethod : (types.contains(.oauth) ? .subscription : .apiKey)
     }
 
-    private func modelMenuButton(_ profile: AgentCredentialProfile) -> some View {
-        Menu {
-            let listed = oauthService.models(provider: profile.provider), current = trimmedModelName
-            if let effort = store.agentReasoningEffort {
-                let title = store.ui("推理强度", "Reasoning effort")
-                Section(title) {
-                    Picker(title, selection: Binding(get: { store.agentReasoningEffort ?? effort }, set: { store.agentReasoningEffort = $0 })) {
-                        ForEach(store.agentReasoningLevels, id: \.self) { level in
-                            Text(AgentReasoningEffort.label(level, language: store.interfaceLanguage)).tag(level)
-                        }
-                    }
-                    .pickerStyle(.inline).labelsHidden()
-                }
-            }
-            Section(store.ui("可用模型", "Available models")) {
-                ForEach(listed, id: \.self) { m in Button(m == current ? "✓ " + m : "   " + m) { store.updateModelName(m) } }
-            }
-            if !current.isEmpty, !listed.contains(current) {
-                Section(store.ui("当前选择", "Current choice")) { Button("✓ " + current) {}.disabled(true) }
-            }
-            Section {
-                Button(store.ui("手动输入模型 ID…", "Enter model ID…")) { (ui.sheetDraft, ui.sheetError, ui.activeSheet) = (store.modelName, nil, .manualModel) }
-                    .accessibilityIdentifier("connection-manual-model-menu")
-                Button {
-                    oauthService.refreshModels(provider: profile.provider, baseURL: profile.baseURL, authMethod: method(for: profile))
-                    ui.probeState.invalidate(profile.id)
-                } label: { Label(store.ui("刷新模型名单", "Refresh model list"), systemImage: "arrow.clockwise") }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Text(store.modelName.isEmpty ? store.ui("选择模型…", "Select model…") : store.modelName)
-                    .font(.system(size: 16.5, weight: .semibold)).foregroundStyle(WeiBeiTheme.ink).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(WeiBeiTheme.tertiaryInk)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(store.agentReasoningEffort == nil ? store.ui("更换模型", "Change model") : store.ui("更换模型或调整推理强度", "Change model or reasoning effort"))
-        .accessibilityIdentifier("connection-model-menu")
-    }
-
     private static let warnColor = Color(red: 0.788, green: 0.561, blue: 0.176)
     private enum ConnProbeRing {
         case none, running, alive, dead
@@ -455,5 +407,140 @@ struct AgentConnectionCardsView: View {
             wrapped.addPath(base.trimmedPath(from: 0, to: end - 1))
             return wrapped
         }
+    }
+}
+
+private struct ConnectionModelPicker: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    @State private var isPresented = false
+    let refresh: () -> Void
+
+    var body: some View {
+        Button { isPresented.toggle() } label: {
+            HStack(spacing: 6) {
+                Text(store.modelName.isEmpty ? store.ui("选择模型…", "Select model…") : store.modelName)
+                    .font(.system(size: 16.5, weight: .semibold)).foregroundStyle(WeiBeiTheme.ink).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(WeiBeiTheme.tertiaryInk)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(store.agentReasoningEffort == nil ? store.ui("更换模型", "Change model") : store.ui("更换模型或调整推理强度", "Change model or reasoning effort"))
+        .accessibilityIdentifier("connection-model-menu")
+        .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            ConnectionModelChoices(refresh: refresh)
+                .environmentObject(store)
+                .presentationCompactAdaptation(.popover)
+                .presentationBackground(WeiBeiTheme.paperRaised)
+                .weiBeiOnExitCommand { isPresented = false }
+        }
+    }
+}
+
+private struct ConnectionModelChoices: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    @ObservedObject private var account = AgentAccountService.shared
+    let refresh: () -> Void
+    @State private var editingID = false
+    @State private var draft = ""
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        let current = store.modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let listed = account.models(provider: store.agentProviderID)
+        let models = current.isEmpty ? listed : [current] + listed.filter { $0 != current }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                heading(store.ui("模型", "Model"))
+                Spacer()
+                Button {
+                    draft = current
+                    editingID.toggle()
+                } label: { Image(systemName: "pencil") }
+                .buttonStyle(WeiBeiIconButtonStyle(active: editingID, size: 26))
+                .help(store.ui("手动输入模型 ID", "Enter model ID"))
+                .accessibilityLabel(store.ui("手动输入模型 ID", "Enter model ID"))
+                .accessibilityIdentifier("connection-manual-model-menu")
+                Button(action: refresh) {
+                    if account.isRefreshingModels { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "arrow.clockwise") }
+                }
+                .buttonStyle(WeiBeiIconButtonStyle(size: 26))
+                .disabled(account.isRefreshingModels)
+                .help(store.ui("刷新模型名单", "Refresh model list"))
+                .accessibilityLabel(store.ui("刷新模型名单", "Refresh model list"))
+            }
+            if editingID {
+                HStack(spacing: 6) {
+                    TextField(store.ui("模型 ID", "Model ID"), text: $draft)
+                        .textFieldStyle(.plain).weiBeiText(13).weibeiInputSurface(active: true, height: 32)
+                        .focused($fieldFocused).onAppear { fieldFocused = true }.onSubmit(saveModel)
+                        .accessibilityIdentifier("connection-manual-model-input")
+                    Button(store.ui("保存", "Save"), action: saveModel)
+                        .buttonStyle(WeiBeiTextActionButtonStyle(active: true))
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("connection-manual-model-save")
+                }
+            }
+            if !models.isEmpty {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(models, id: \.self) { model in
+                            Button {
+                                store.updateModelName(model)
+                                editingID = false
+                            } label: {
+                                HStack {
+                                    Text(model).lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 8)
+                                    if model == current { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)) }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }
+                            .buttonStyle(WeiBeiTextActionButtonStyle(active: model == current, fontSize: 13, height: 32, neutralHoverWhenInactive: true, idleOpacity: 0))
+                            .help(model).accessibilityAddTraits(model == current ? .isSelected : [])
+                        }
+                    }
+                }
+                .frame(height: min(CGFloat(models.count) * 32, 224))
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            if let message = account.modelListMessage {
+                Text(store.ui(message.chinese, message.english)).weiBeiText(11.5)
+                    .foregroundStyle(WeiBeiTheme.secondaryInk).fixedSize(horizontal: false, vertical: true)
+            }
+            if let selected = store.agentReasoningEffort {
+                Divider().padding(.vertical, 3)
+                heading(store.ui("推理强度", "Reasoning effort"))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 2) { strengthButtons(selected) }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 60), spacing: 3)], spacing: 3) { strengthButtons(selected) }
+                }
+                .padding(3).background(WeiBeiTheme.paperInset.opacity(0.60), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .padding(16).frame(width: 300, alignment: .leading)
+        .foregroundStyle(WeiBeiTheme.ink).background(WeiBeiTheme.paperRaised)
+    }
+
+    private func heading(_ label: String) -> some View {
+        Text(label).weiBeiText(12, weight: .semibold).foregroundStyle(WeiBeiTheme.secondaryInk)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func strengthButtons(_ selected: String) -> some View {
+        ForEach(store.agentReasoningLevels, id: \.self) { level in
+            Button { store.agentReasoningEffort = level } label: {
+                Text(AgentReasoningEffort.label(level, language: store.interfaceLanguage))
+                    .fixedSize().frame(maxWidth: .infinity)
+            }
+                .buttonStyle(WeiBeiTextActionButtonStyle(active: level == selected, fontSize: 12, height: 28, horizontalPadding: 5, neutralHoverWhenInactive: true, idleOpacity: 0))
+                .accessibilityAddTraits(level == selected ? .isSelected : [])
+                .accessibilityIdentifier("connection-effort-" + level)
+        }
+    }
+
+    private func saveModel() {
+        if store.saveManualAgentModel(draft) { editingID = false }
     }
 }
