@@ -222,8 +222,10 @@ private struct CourseCardEditButton: View {
     let title: String, color: Int, isCommon: Bool
     let save: (String?, Int?) -> Void
     @State private var presented = false
-    @State private var name = "", selected = 0
-    @State private var initialName = "", initialColor = 0
+    @State private var name = ""
+    @State private var selected = 0
+    @State private var initialName = ""
+    @State private var initialColor = 0
 
     var body: some View {
         let edit = store.ui("编辑卡片", "Edit Card")
