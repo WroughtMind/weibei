@@ -571,6 +571,9 @@ enum CatalystBusinessCheck {
                 try await sleep(500)
                 try Data().write(to: path.appendingPathComponent("demo-stop"))
                 try await until("recording finished") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try await clickToolbar("gearshape")
+                _ = try await ui("test-model-entry", "connection-model-menu")
+                try require(store.modelName == "gpt-5.4" && store.agentReasoningEffort == "medium", "Selecting and manually restoring the model lost its effort")
                 try check("settings_controls", true)
                 try write("diagnostic_passed")
                 return exitIfRequested(0)

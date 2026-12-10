@@ -148,17 +148,34 @@ final class OnboardingUITests: XCTestCase {
                 }
             case "pick-mode":
                 element.click()
-                let value = try XCTUnwrap(request["value"])
-                let option = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR title == %@ OR identifier == %@", value, value, value)).firstMatch
-                guard option.waitForExistence(timeout: 4), option.isHittable else {
-                    throw DriverFailure(errorDescription: "Missing menu option " + value + ": " + app.debugDescription)
+                let medium = controls.matching(identifier: "connection-effort-medium").firstMatch
+                guard medium.waitForExistence(timeout: 6), medium.isHittable else {
+                    throw DriverFailure(errorDescription: "Missing effort button: " + app.debugDescription)
                 }
+                medium.click()
+                try await Task.sleep(for: .milliseconds(350))
                 let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-                shot.name = "Reasoning options in model menu"
+                shot.name = "Custom model choices"
                 shot.lifetime = .keepAlways
                 add(shot)
                 try await Task.sleep(for: .milliseconds(900))
-                option.click()
+                app.typeKey(.escape, modifierFlags: [])
+                XCTAssertTrue(medium.waitForNonExistence(timeout: 4))
+            case "test-model-entry":
+                element.click()
+                let model = app.buttons.matching(NSPredicate(format: "label == %@", "catalyst-local-check")).firstMatch
+                XCTAssertTrue(model.waitForExistence(timeout: 4))
+                model.click()
+                XCTAssertFalse(controls.matching(identifier: "connection-effort-medium").firstMatch.exists)
+                controls.matching(identifier: "connection-manual-model-menu").firstMatch.click()
+                let field = app.textFields["connection-manual-model-input"]
+                XCTAssertTrue(field.waitForExistence(timeout: 4))
+                field.click()
+                field.typeKey("a", modifierFlags: .command)
+                field.typeText("gpt-5.4")
+                app.buttons["connection-manual-model-save"].click()
+                XCTAssertTrue(controls.matching(identifier: "connection-effort-medium").firstMatch.waitForExistence(timeout: 4))
+                app.typeKey(.escape, modifierFlags: [])
             case "drag-slider":
                 let positions = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
                 guard element.exists, element.elementType == .slider, element.isHittable,
