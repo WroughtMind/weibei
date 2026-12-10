@@ -72,6 +72,11 @@ export WEIBEI_ACCEPTANCE_CHECKS=1
 ./script/build_and_run.sh package
 export CHECK_APP="$ROOT/dist/acceptance/魏碑.app"
 export CHECK_SUPPORT="$HOME/Library/Application Support/$WEIBEI_BUNDLE_IDENTIFIER"
+if [[ "$SCENARIO" == picker ]]; then
+  swiftc -parse-as-library App/script/capture-picker-screen.swift -o "$CHECK_DIR/window-record"
+  "$CHECK_DIR/window-record" "$CHECK_SUPPORT/Results" > "$CHECK_DIR/record.log" 2>&1 &
+  record_pid=$!
+fi
 export CHECK_SOURCE="$(git rev-parse HEAD)"
 mkdir -p App/Evidence
 python3 - <<'PY'

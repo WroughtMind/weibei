@@ -1277,6 +1277,10 @@ enum CatalystBusinessCheck {
         }
         try await drag(to: 0.75)
         for style in WeiBeiAppearanceStyle.allCases {
+            if style == .clearGlass {
+                let start = try await ui("demo-start-recording", "SceneWindow", value: String(ProcessInfo.processInfo.systemUptime))
+                if let region = start["region"] { try writeJSON(region, to: LabMetrics.directory.appendingPathComponent("demo-request.json")) }
+            }
             store.appearanceStyle = style
             for preference in [WeiBeiAppearancePreference.light, .dark] {
                 store.appearancePreference = preference
@@ -1287,7 +1291,23 @@ enum CatalystBusinessCheck {
                 let result = try await ui("demo-still", "SceneWindow")
                 let path = try unwrap(result["path"] as? String, "theme screenshot")
                 try Data(contentsOf: URL(fileURLWithPath: path)).write(to: LabMetrics.directory.appendingPathComponent("theme-" + mode.rawValue + ".png"))
+                if mode == .glassLight {
+                    try await drag(to: 0.50)
+                    try await drag(to: 0.75)
+                } else if mode == .glassDark {
+                    _ = try await ui("press", "edit-material-card-" + store.courses[0].id.uuidString)
+                    _ = try await ui("press", "card-editor-color-2")
+                    _ = try await ui("press", "cancel-color-demo", value: "取消")
+                }
             }
+        }
+        try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-stop"))
+        let response = try await ui("demo-end-recording", "SceneWindow")
+        if let directory = response["editorFrames"] as? String {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: directory), to: LabMetrics.directory.appendingPathComponent("demo-editor-frames"))
+        }
+        if let path = response["movie"] as? String, FileManager.default.fileExists(atPath: path) {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: LabMetrics.directory.appendingPathComponent("demo-drag.mov"))
         }
     }
 

@@ -95,6 +95,7 @@ final class OnboardingUITests: XCTestCase {
                   let request = try JSONSerialization.jsonObject(with: data) as? [String: String],
                   let token = request["token"], token != handled,
                   let action = request["action"], let id = request["id"] else {
+                if demoStart != nil { try captureEditorFrame() }
                 // Application state updates arrive asynchronously. Yield the
                 // main actor so a completed App cannot remain cached as running.
                 try await Task.sleep(for: .milliseconds(50))
@@ -145,6 +146,7 @@ final class OnboardingUITests: XCTestCase {
                 try? recorder.run()
                 demoRecording = recorder
             case "demo-end-recording":
+                demoStart = nil
                 if let recorder = demoRecording, recorder.isRunning {
                     recorder.interrupt()
                     for _ in 0..<30 where recorder.isRunning { try await Task.sleep(for: .milliseconds(100)) }
