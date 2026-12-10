@@ -226,8 +226,6 @@ enum CourseCardPalette {
     }
 }
 
-/// The window supplies the native blur once for the whole pane. Only the
-/// card's tint and reflection travel with it when the columns rearrange.
 struct CourseCardSurface: View {
     let color: Int
     let mode: WeiBeiAppearanceMode
@@ -238,29 +236,12 @@ struct CourseCardSurface: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let tint = CourseCardPalette.tint(color, mode: mode, saturation: saturation)
-        if !mode.isGlass {
-            shape.fill(tint)
-        } else if mode == .glassMist || mode == .glassSlate {
-            shape.fill(tint.opacity(reduceTransparency ? 1 : 0.94))
-                .overlay { shape.strokeBorder(WeiBeiTheme.hairline.opacity(0.45), lineWidth: 0.5) }
+        if mode.isGlass && !reduceTransparency {
+            let frosted = mode == .glassMist || mode == .glassSlate
+            shape.fill(frosted ? Material.regular : Material.thin)
+                .overlay { shape.fill(tint.opacity(frosted ? 0.76 : 0.64)) }
         } else {
-            // Keep a stable field of color behind the course name. Only the
-            // trailing face transmits the desktop, which may itself be colored.
-            let trailingOpacity: Double = mode.isDark ? 0.68 : 0.55
-            let trailing = reduceTransparency ? tint : tint.opacity(trailingOpacity)
-            shape.fill(LinearGradient(colors: [tint, trailing],
-                                      startPoint: UnitPoint(x: 0.43, y: 0.5), endPoint: .trailing))
-                .overlay {
-                    if reduceTransparency {
-                        shape.fill(LinearGradient(colors: [.white.opacity(mode.isDark ? 0.10 : 0.14), .clear, .black.opacity(0.04)],
-                                                  startPoint: .topLeading, endPoint: .bottomTrailing))
-                    }
-                }
-                .overlay {
-                    shape.strokeBorder(LinearGradient(colors: [.white.opacity(mode.isDark ? 0.35 : 0.65),
-                                                               .white.opacity(0.05), WeiBeiTheme.hairline],
-                                                      startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
-                }
+            shape.fill(tint)
         }
     }
 }
