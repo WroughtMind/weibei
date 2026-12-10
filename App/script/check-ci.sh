@@ -25,7 +25,7 @@ save_evidence() {
   done
   if [[ -n "${record_pid:-}" ]]; then kill "$record_pid" 2>/dev/null || true; fi
   kill "$server_pid" 2>/dev/null || true
-  for file in "${CHECK_SUPPORT:-$CHECK_DIR}/Results/"theme-*.png "$CHECK_DIR/server.log" "$CHECK_DIR/requests.jsonl" \
+  for file in "$CHECK_DIR/record.log" "${CHECK_SUPPORT:-$CHECK_DIR}/Results/"theme-*.png "$CHECK_DIR/server.log" "$CHECK_DIR/requests.jsonl" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/latest.json" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/window.png" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/selection-probe-failure.png" \
