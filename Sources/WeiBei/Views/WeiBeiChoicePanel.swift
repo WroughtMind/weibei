@@ -249,7 +249,7 @@ struct WeiBeiChoiceList: View {
                     Spacer(minLength: 6)
                     if item.id == selected { Image(systemName: "checkmark").weiBeiText(11, weight: .semibold).foregroundStyle(WeiBeiTheme.accent) }
                 }.padding(.horizontal, 8).frame(height: rowHeight).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityAddTraits(item.id == selected ? .isSelected : [])
+            }.buttonStyle(.plain).accessibilityAddTraits(item.id == selected ? .isSelected : []).accessibilityIdentifier("capture-provider-" + item.id)
             if let delete {
                 Button { delete(item.id) } label: { Image(systemName: "trash") }
                     .buttonStyle(WeiBeiIconButtonStyle(size: 26)).accessibilityLabel(store.ui("删除", "Delete") + " " + item.title)

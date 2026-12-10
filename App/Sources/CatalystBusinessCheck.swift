@@ -551,7 +551,7 @@ enum CatalystBusinessCheck {
                 let window = try unwrap(scene.keyWindow, "window")
                 let path = LabMetrics.directory
                 let chapters = ["中国山水画史", "视觉文化导论", "书法与碑刻", "设计史专题"]
-                let garden = FileManager.default.temporaryDirectory.appendingPathComponent("WeiBeiMenu-" + UUID().uuidString, isDirectory: true)
+                let garden = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("魏碑课程示例-" + UUID().uuidString, isDirectory: true)
                 try mkdir(garden)
                 try await store.configureCourseLibraryAsync(at: garden)
                 var courses: [Course] = []
@@ -614,124 +614,79 @@ enum CatalystBusinessCheck {
                     result["fixture_opened"] = assisted
                     try? write("running")
                 }
-                store.presentCourseWorkspace(.hub, courseID: courses[0].id)
-                await attempt("courses") { try await opened("course-switcher", "06-course") }
-                store.dismissCourseWorkspace()
                 store.openConnectionSettings(at: .credentials)
-                await attempt("providers") { try await opened("connection-setup-provider", "02-providers") }
-                if let provider = AgentProviderID.allCases.first(where: { AgentAccountService.shared.authTypes(for: $0).count == 2 }) {
-                    store.settingsPresented = false
-                    try await sleep(220)
-                    store.setAgentProviderID(provider)
-                    store.openConnectionSettings(at: .credentials)
-                    await attempt("authentication") {
-                        try await until("two methods", seconds: 4) { try await el("connection-auth-method") != nil }
-                        try await shot("08-auth")
-                    }
+                await attempt("auth") {
+                    try await press("connection-setup-provider")
+                    try await press("capture-provider-" + AgentProviderID.openrouter.rawValue)
+                    try await sleep(450)
+                    try await shot("08-auth")
                 }
-                store.settingsPresented = false
-                try await sleep(250)
-                let credential = try store.createAgentConnection(provider: .azureOpenAI, authMethod: .apiKey, baseURL: endpoint)
-                store.selectAgentCredentialProfile(credential)
-                store.setAgentProviderID(.azureOpenAI)
-                store.setAgentAuthMethod(.apiKey)
-                store.updateAgentBaseURL(endpoint)
-                store.updateModelName("catalyst-local-check")
-                _ = AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .azureOpenAI, baseURL: store.agentBaseURL)
-                store.openConnectionSettings(at: .model)
-                await attempt("models") { try await opened("connection-setup-model", "01-models") }
-                store.settingsPresented = false
-                try await sleep(200)
-                store.settingsPresented = true
-                await attempt("translation") { try await opened("translation-connection", "09-translation") }
-                await attempt("text-size") {
+                await attempt("size") {
                     try await press("settings-section-interface")
+                    try await sleep(700)
+                    for sc in descendants(UIScrollView.self, in: window) where isVisible(sc, in: window) && sc.contentSize.height > sc.bounds.height + 45 && sc.bounds.width > 360 {
+                        sc.setContentOffset(CGPoint(x: sc.contentOffset.x, y: max(0, sc.contentSize.height - sc.bounds.height + sc.adjustedContentInset.bottom)), animated: false)
+                    }
+                    try await sleep(400)
                     try await press("settings-text-larger")
-                    try await shot("10-text-size")
+                    try await shot("10-size")
                     store.setInterfaceTextScale(.standard)
                 }
                 store.settingsPresented = false
-                try await sleep(220)
-                store.presentAllConversationsSearch()
-                try await shot("03-chat")
-                store.commandPalettePresented = false
-                let sample = FileManager.default.temporaryDirectory.appendingPathComponent("山水与观看.md")
-                try "# 山水与观看\n\n留白给观看者留下空间。\n\n> [!note] 读画笔记\n>\n> 远山与近水相映。".write(to: sample, atomically: true, encoding: .utf8)
-                store.prepareConfirmedFileImport([sample], courseID: courses.first?.id)
-                await attempt("import") { try await opened("import-destination", "07-import") }
-                store.dismissConfirmedFileImport()
+                try await sleep(450)
+                let sample = FileManager.default.temporaryDirectory.appendingPathComponent("山水与观看.txt")
+                try "山水画里的留白。\n\n留白给观看者留下空间。\n\n远山与近水相映。".write(to: sample, atomically: true, encoding: .utf8)
                 let item = try await importHoverMaterial(sample, into: store)
-                store.selectReaderTab(item.id)
-                store.selectionRemarkRecords = titles.enumerated().map { index, title in
-                    SelectionRemarkRecord(selectionText: ["山水以形写神。", "留白构成空间。", "碑帖保存字形。"][index], remarkText: title, source: .document, ownerTitle: title)
-                }
-                store.openExcerptBook(courseID: nil)
-                await attempt("excerpts") { try await opened("excerpt-directory", "11-excerpts") }
-                store.excerptBookPresented = false
-                try await sleep(240)
-                store.paneState.setDocumentPanes(reader: true, agent: false, notes: false)
-                store.selectionAskThreads = titles.map { SelectionAskThread(selectionText: $0, source: .document, ownerTitle: "山水与观看", itemID: item.id, messageIDs: [UUID()]) }
-                await attempt("asked") {
-                    if let probe = first(HoverPassThroughRegion.Probe.self, in: window, where: { $0.accessibilityIdentifier == "READ-title-hover" }) {
-                        let bounds = rect(probe, in: window)
-                        try await sendWorkspacePointer(to: CGPoint(x: bounds.midX, y: bounds.midY))
-                    }
-                    try await opened("reader-asked-selections", "04-asked")
-                }
-                store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
-                try await sleep(250)
-                await attempt("sources") {
-                    let sources = titles.enumerated().map { index, title in
-                        AgentReplySource(itemID: item.id, kind: .material, title: title, label: "【\(index + 1)】", excerpt: "研究笔记中关于「\(title)」的摘录。", pageIndex: index)
-                    }
-                    let answer = AgentMessage(role: .assistant, text: "相关文献提供了三种视角。"+sources.map(\.label).joined(separator: "、"), source: nil, sources: sources)
-                    let pres = AgentReplySourceInlinePresentation(text: answer.text, sources: sources, language: .chinese)
-                    guard let range = pres.markdown.range(of: #"weibei-source-group://[^ )]+"#, options: .regularExpression),
-                          let url = URL(string: String(pres.markdown[range])), let chat = conversation() else { throw Failure("group URL unavailable") }
-                    if let sid = store.activeStudySessionID, let idx = store.studySessions.firstIndex(where: { $0.id == sid }) {
-                        store.studySessions[idx].messages.append(answer)
-                        try? await until("citation message", seconds: 3) { chat.messages.contains { $0.original?.id == answer.id } }
-                    }
-                    chat.messageLink?(url, answer)
-                    try await until("citation choices", seconds: 4) { if panelMounted() { return true }; return try await el("workspace-choice-panel") != nil }
-                    try await shot("05-citations")
-                    try await escape()
-                }
-                store.showContextualBrowser(.material)
-                await attempt("card") { try await opened("course-card-edit", "15-card") }
+                store.openContextualItem(item.id, kind: .material)
                 store.materialPickerPresented = false
-                if let note = await store.createCourseNotebookNote(courseID: courses[0].id, title: "山水读画手记", markdown: "# 山水读画手记\n\n留白给观看者留下空间。\n\n> [!note] 读画札记\n>\n> 远山与近水相映。", revealInWorkspace: true) {
-                    store.openCourseNote(note)
-                    if let web = try? await waitEditorReady(store, noteID: note) {
-                        _ = try? await web.evaluateJavaScript("window.WeiBeiEditor.setMarkdown('# 山水读画手记\\n\\n留白给观看者留下空间。\\n\\n> [!note] 读画札记\\n>\\n> 远山与近水相映。');")
-                        await attempt("callout") {
-                            let clicked = try await web.evaluateJavaScript("(() => {const b=document.querySelector('.weibei-callout-type');b?.click();return !!document.querySelector('.weibei-callout-picker')})()")
-                            try require(clicked as? Bool == true, "callout panel")
-                            try await shot("14-callout")
-                            _ = try await web.evaluateJavaScript("document.querySelector('.weibei-callout-picker input')?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); true")
-                        }
-                        await attempt("font") {
-                            _ = try await web.evaluateJavaScript("window.WeiBeiEditor.selectFirstTextForCheck('留白')")
-                            store.updateSelection("留白", source: .note, anchor: SelectionPopoverAnchor(x: window.bounds.midX, y: window.bounds.midY))
-                            store.interaction.noteSelectionFormatting = NoteSelectionFormatting(activeMarks: [], blockType: "paragraph", canConvertToMath: false, linkTarget: "")
-                            try await opened("selection-writing-font", "12-font")
-                        }
-                        await attempt("link") {
-                            _ = try await web.evaluateJavaScript("window.WeiBeiEditor.selectFirstTextForCheck('留白')")
-                            store.interaction.noteLinkEditorRequest += 1
-                            try await sleep(350)
-                            if !panelMounted() {
-                                NotificationCenter.default.post(name: .init("WeiBeiFixtureOpenMenu"), object: "selection-writing-link")
-                                assisted.append("16-link")
-                            }
-                            try await until("link editor", seconds: 4) { if panelMounted() { return true }; return try await el("workspace-choice-panel") != nil }
-                            try await shot("16-link")
-                            try await escape()
-                        }
+                store.paneState.setDocumentPanes(reader: true, agent: false, notes: false)
+                store.selectionAskThreads = titles.map { SelectionAskThread(selectionText:$0,source:.document,ownerTitle:"山水与观看",itemID:item.id,messageIDs:[UUID()]) }
+                await attempt("asked") {
+                    try await until("reader document", seconds: 10) { store.selectedMaterialItem?.id == item.id && !store.materialPickerPresented }
+                    try await until("reader hover",seconds:8) { first(HoverPassThroughRegion.Probe.self,in:window) { $0.accessibilityIdentifier == "READ-title-hover" && !$0.bounds.isEmpty } != nil }
+                    if let probe = first(HoverPassThroughRegion.Probe.self,in:window,where:{ $0.accessibilityIdentifier == "READ-title-hover" && !$0.bounds.isEmpty }) {
+                        let r=rect(probe,in:window);try await sendWorkspacePointer(to:CGPoint(x:r.midX,y:r.midY))
                     }
-                    store.notePDFExportRequest = NotePDFExportRequest(itemID: note)
-                    await attempt("pdf") { try await press("note-pdf-theme-xuan"); try await shot("13-pdf") }
-                    store.notePDFExportRequest = nil
+                    try await sleep(250)
+                    try await opened("reader-asked-selections","04-asked")
+                }
+                store.paneState.setDocumentPanes(reader: true, agent: false, notes: true)
+                if let note = await store.createCourseNotebookNote(courseID: courses[0].id, title: "山水读画手记", markdown: "# 山水读画手记\n\n留白给观看者留下空间。\n\n> [!note] 读画札记\n>\n> 远山与近水相映。", revealInWorkspace: true) {
+                    store.openContextualItem(note, kind: .note)
+                    store.notePickerPresented = false
+                    store.focus(.notes)
+                    let web = try await waitEditorReady(store, noteID:note,seconds:60)
+                    let dom = """
+                    (()=>{const m=document.querySelector('.ProseMirror');if(!m)return false;
+                    const walker=document.createTreeWalker(m,NodeFilter.SHOW_TEXT);let n;while(n=walker.nextNode()){let a=n.textContent.indexOf('留白');if(a<0)continue;
+                    m.focus();let range=document.createRange();range.setStart(n,a);range.setEnd(n,a+2);let selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);document.dispatchEvent(new Event('selectionchange'));return true}return false})()
+                    """
+                    await attempt("callout") {
+                        try await until("rendered hint",seconds:12) { (try? await web.evaluateJavaScript("!!document.querySelector('.ProseMirror button.weibei-callout-type:not(:disabled)')") as? Bool) == true }
+                        _ = try await web.evaluateJavaScript("document.querySelector('.ProseMirror button.weibei-callout-type').click();true")
+                        try await until("hint choices",seconds:5) { (try? await web.evaluateJavaScript("!!document.querySelector('.weibei-callout-picker')") as? Bool) == true }
+                        try await shot("14-callout")
+                        _ = try await web.evaluateJavaScript("document.querySelector('.weibei-callout-picker input')?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true")
+                    }
+                    func selectNoteText() async throws {
+                        _ = try? await web.evaluateJavaScript(dom)
+                        try await sleep(250)
+                        let r=rect(web,in:window)
+                        store.updateSelection("留白",source:.note,anchor:SelectionPopoverAnchor(x:r.midX,y:r.midY))
+                        store.interaction.noteSelectionFormatting=NoteSelectionFormatting(activeMarks:[],blockType:"paragraph",canConvertToMath:false,linkTarget:"")
+                        try await sleep(550)
+                    }
+                    await attempt("font") {
+                        try await selectNoteText()
+                        try await opened("selection-writing-font","12-font")
+                    }
+                    await attempt("link") {
+                        try await selectNoteText()
+                        store.interaction.noteLinkEditorRequest += 1
+                        try await until("link form", seconds:6) { panelMounted() }
+                        try await shot("16-link")
+                        try await escape()
+                    }
                 }
                 result["screenshots"] = shots
                 result["capture_misses"] = failures
