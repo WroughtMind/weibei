@@ -60,6 +60,10 @@ final class OnboardingUITests: XCTestCase {
             print("CI external Python network request declined: dismissed=\(dismissed), request=\(currentRequest)")
             return dismissed
         }
+        func isHittableAfterSystemPrompt(_ element: XCUIElement) -> Bool {
+            if element.isHittable { return true }
+            return dismissPythonLocalNetworkPromptIfPresent() && element.isHittable
+        }
         let autoFillMonitor = addUIInterruptionMonitor(withDescription: "Password AutoFill") { _ in
             // The window can arrive after the immediate post-click check below.
             let autoFill = app.windows["SafariPlatformSupportAutoCompleteWindow"]
@@ -100,10 +104,6 @@ final class OnboardingUITests: XCTestCase {
             }
             let element = matches.firstMatch
             currentRequest = action + " " + id + " " + token
-            if ["ready", "press", "fill", "hover", "drag-window-point"].contains(action),
-               element.exists, !element.isHittable {
-                _ = dismissPythonLocalNetworkPromptIfPresent()
-            }
             var response: [String: Any] = ["token": token]
             switch action {
             case "screenshot":
@@ -129,7 +129,7 @@ final class OnboardingUITests: XCTestCase {
                         state["value"] = String(describing: value)
                     }
                     if action == "ready" {
-                        let hittable = element.isHittable
+                        let hittable = isHittableAfterSystemPrompt(element)
                         state["hittable"] = String(hittable)
                         let waitingForPDF = id == "note-pdf-save" && !snapshot.isEnabled
                         if waitingForPDF {
@@ -187,6 +187,9 @@ final class OnboardingUITests: XCTestCase {
                 guard window.exists || window.waitForExistence(timeout: 20) else {
                     let snapshot = try app.snapshot()
                     throw DriverFailure(errorDescription: "Window \(id) unavailable for \(action): \(snapshot.children.map(\.identifier))")
+                }
+                if action == "drag-window-point", !window.isHittable {
+                    _ = dismissPythonLocalNetworkPromptIfPresent()
                 }
                 let frame = window.frame
                 let bounds = CGRect(origin: .zero, size: frame.size)
@@ -249,7 +252,7 @@ final class OnboardingUITests: XCTestCase {
             case "type-tab":
                 app.typeKey(.tab, modifierFlags: [])
             case "press", "fill", "hover":
-                guard element.exists, element.isEnabled, element.isHittable else {
+                guard element.exists, isHittableAfterSystemPrompt(element), element.isEnabled else {
                     let screenshot = XCTAttachment(screenshot: app.screenshot())
                     screenshot.name = "Unreachable control: " + id
                     screenshot.lifetime = .keepAlways
