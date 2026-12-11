@@ -8,15 +8,13 @@ struct ComposerView: View {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @State private var ui = (
         mainDraft: "", editorHeight: CGFloat(0), previewHeight: CGFloat(0),
-        suggestionHovered: false, editorActive: false, showsReasoningPicker: false, triggerHovered: false,
-        focusRequest: 0, hoveredMode: nil as AgentReasoningMode?
+        suggestionHovered: false, editorActive: false, focusRequest: 0
     )
 
-    @ObservedObject var agentAccount: AgentAccountService = .shared
     var prompt: String, focused: FocusState<Bool>.Binding, fontSize: CGFloat, lineLimit: ClosedRange<Int>?
     var height: CGFloat, compactMaxHeight: CGFloat? = nil, sendButtonSize: CGFloat, trailingPadding: CGFloat, sendTrailing: CGFloat
     var horizontalPadding: CGFloat = 10, verticalPadding: CGFloat = 0, isFloating = false, focusesOnAppear = false
-    var focusTrigger = 0, showsReasoningEffort = false, sessionID: UUID? = nil, attachedHeader: AnyView? = nil, submit: () -> Void
+    var focusTrigger = 0, sessionID: UUID? = nil, attachedHeader: AnyView? = nil, submit: () -> Void
 
     private var targetID: UUID? { isFloating ? sessionID : store.activeStudySessionID }
     private var isRunning: Bool { targetID.map { store.isAgentRunning(in: $0) } ?? false }
@@ -24,7 +22,6 @@ struct ComposerView: View {
     private var visibleDraft: String { isFloating ? store.composerDraft(for: sessionID) : ui.mainDraft }
     private var editorDraft: Binding<String> { isFloating ? Binding(get: { store.composerDraft(for: sessionID) }, set: { store.saveComposerDraft($0, for: sessionID) }) : $ui.mainDraft }
     private var canSend: Bool { !isStopping && !visibleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var hasReasoningControl: Bool { showsReasoningEffort && !agentAccount.reasoningLevels(provider: store.agentProviderID, model: store.agentReasoningModelName).isEmpty }
     private var showsControl: Bool { isRunning || canSend }
     private var suggestionInk: Color { Color(white: store.appearanceMode.isDark ? 0.68 : 0.42) }
 
@@ -36,7 +33,6 @@ struct ComposerView: View {
         let (btnH, reservedH) = (sendButtonSize * textScale, sendButtonSize * textScale + verticalPadding * 2)
         let (bottomInset, controlW) = (max(verticalPadding, (height - btnH) / 2), btnH + sendTrailing)
         let textTrailing = max(trailingPadding, controlW) - (suggestion == nil ? 0 : controlW)
-        let refreshID = store.activeAgentProfileID.uuidString + store.agentProviderID.rawValue + store.agentBaseURL + store.agentAuthMethod.rawValue
 
         VStack(spacing: 0) {
             if let attachedHeader { attachedHeader.transition(.opacity) }
@@ -55,18 +51,13 @@ struct ComposerView: View {
                             accessibilityLabel: prompt, acceptSuggestion: suggestion.map { c in { acceptSuggestion(c) } }, submit: commitAndSubmit
                         ).frame(maxWidth: .infinity).frame(height: textHeight).accessibilityIdentifier("agent-composer-compact")
                     }
-                    .padding(.vertical, verticalPadding).padding(.trailing, hasReasoningControl ? 0 : textTrailing).padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, verticalPadding).padding(.trailing, textTrailing).padding(.horizontal, horizontalPadding)
                     .frame(maxWidth: .infinity, minHeight: max(height, reservedH), alignment: .leading)
                     .contentShape(Rectangle()).onTapGesture { ui.focusRequest &+= 1 }
                     .overlay(alignment: .bottomTrailing) {
-                        if !hasReasoningControl && suggestion == nil && showsControl { composerAction(nil).padding(.trailing, sendTrailing).padding(.bottom, bottomInset) }
+                        if suggestion == nil && showsControl { composerAction(nil).padding(.trailing, sendTrailing).padding(.bottom, bottomInset) }
                     }
-                if hasReasoningControl {
-                    HStack(alignment: suggestion == nil ? .center : .lastTextBaseline, spacing: 12) {
-                        reasoningEffortPicker
-                        composerAction(suggestion)
-                    }.padding(.trailing, sendTrailing).padding(.bottom, suggestion == nil ? bottomInset : 0)
-                } else if let suggestion {
+                if let suggestion {
                     composerAction(suggestion).padding(.trailing, sendTrailing)
                 }
             }
@@ -92,15 +83,6 @@ struct ComposerView: View {
             guard focused.wrappedValue, let span = WeiBeiPerf.begin("input.agent_to_next_main_queue_proxy") else { return }
             DispatchQueue.main.async { WeiBeiPerf.end(span, extra: "outcome=completed endpoint=next_main_queue_proxy") }
         }
-        .onChange(of: store.agentReasoningModelKey) { _, _ in ui.showsReasoningPicker = false }
-        .task(id: refreshID) { refreshCodexCatalog(models: false) }
-        .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentOAuthDidSucceed)) { _ in refreshCodexCatalog(models: true) }
-    }
-
-    private func refreshCodexCatalog(models: Bool) {
-        guard showsReasoningEffort, store.agentProviderID == .openaiCodex else { return }
-        if models { agentAccount.refreshModels(provider: store.agentProviderID, baseURL: store.agentBaseURL, authMethod: store.agentAuthMethod) }
-        else { agentAccount.refreshReasoningCatalogIfNeeded(provider: store.agentProviderID, baseURL: store.agentBaseURL, authMethod: store.agentAuthMethod) }
     }
 
     @ViewBuilder
@@ -138,55 +120,5 @@ struct ComposerView: View {
         guard !isRunning, canSend else { return }
         if !isFloating { store.saveComposerDraft(ui.mainDraft, for: targetID) }
         submit()
-    }
-
-    private var reasoningEffortPicker: some View {
-        Button { ui.showsReasoningPicker.toggle() } label: {
-            HStack(spacing: 5) {
-                ZStack(alignment: .leading) {
-                    ForEach(AgentReasoningMode.allCases, id: \.self) { Text($0.label).hidden().accessibilityHidden(true) }
-                    Text(store.agentReasoningMode.label)
-                }.weiBeiText(fontSize, weight: .regular)
-                Image(systemName: "chevron.down").font(.system(size: 9 * textScale, weight: .medium))
-            }.padding(.horizontal, 6).frame(minHeight: sendButtonSize * textScale).contentShape(Rectangle())
-        }
-        .buttonStyle(ReasoningModeButtonStyle(selected: ui.showsReasoningPicker, hovered: ui.triggerHovered, reduceMotion: reduceMotion))
-        .onHover { ui.triggerHovered = $0 }.fixedSize()
-        .popover(isPresented: $ui.showsReasoningPicker, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
-            VStack(spacing: 6) {
-                ForEach(AgentReasoningMode.allCases, id: \.self) { mode in
-                    let isSelected = mode == store.agentReasoningMode
-                    Button { (store.agentReasoningMode, ui.showsReasoningPicker) = (mode, false) } label: {
-                        HStack(spacing: 24) {
-                            Text(mode.label)
-                            Spacer(minLength: 0)
-                            Image(systemName: "checkmark").opacity(isSelected ? 1 : 0)
-                        }.weiBeiText(13).padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }
-                    .buttonStyle(ReasoningModeButtonStyle(selected: isSelected, hovered: ui.hoveredMode == mode, reduceMotion: reduceMotion))
-                    .onContinuousHover { if case .active = $0 { ui.hoveredMode = mode } else if ui.hoveredMode == mode { ui.hoveredMode = nil } }
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-            }.padding(10).fixedSize(horizontal: true, vertical: true).presentationBackground(WeiBeiTheme.paperRaised)
-        }
-        .accessibilityLabel(store.ui("推理模式", "Reasoning mode")).accessibilityValue(store.agentReasoningMode.label)
-        .help(store.ui("Flash 快速回答，Think 深入思考。可在对话设置中调整对应强度。", "Flash for quick answers, Think for deeper reasoning. Configure their effort in Chat settings."))
-        .accessibilityIdentifier("agent-reasoning-effort")
-    }
-}
-
-private struct ReasoningModeButtonStyle: ButtonStyle {
-    var selected, hovered, reduceMotion: Bool
-    func makeBody(configuration: Configuration) -> some View {
-        let (pressed, shape) = (configuration.isPressed, RoundedRectangle(cornerRadius: 6, style: .continuous))
-        configuration.label.foregroundStyle(WeiBeiTheme.secondaryInk)
-            .background {
-                shape.fill(hovered || pressed ? WeiBeiTheme.paperRaised : .clear)
-                    .overlay { shape.fill(WeiBeiTheme.ink.opacity(pressed ? 0.16 : hovered ? 0.11 : selected ? 0.04 : 0)) }
-                    .compositingGroup().shadow(color: .black.opacity(hovered && !pressed ? 0.18 : 0), radius: 3, y: 1)
-            }
-            .contentShape(.interaction, shape)
-            .animation(reduceMotion ? nil : WeiBeiMotion.hover, value: hovered)
-            .animation(reduceMotion || pressed ? nil : WeiBeiMotion.press, value: pressed)
     }
 }

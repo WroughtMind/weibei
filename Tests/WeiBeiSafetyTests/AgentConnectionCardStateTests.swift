@@ -113,7 +113,7 @@ extension AgentConnectionCardStateTests {
         AgentCredentialProfileStore.saveProfiles([profile])
         store.selectAgentCredentialProfile(profile.id)
         _ = NSApplication.shared
-        let hosting = NSHostingView(rootView: AgentConnectionCardsView().environmentObject(store).padding(20))
+        let hosting = NSHostingView(rootView: AgentConnectionCardsView(showsModelChoices: .constant(false)).environmentObject(store).padding(20))
         hosting.frame = NSRect(x: 0, y: 0, width: 500, height: 320)
         let window = NSWindow(contentRect: hosting.frame,
                               styleMask: [.borderless], backing: .buffered, defer: false)

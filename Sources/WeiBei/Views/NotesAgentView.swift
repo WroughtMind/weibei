@@ -555,7 +555,7 @@ struct AgentPaneView: View {
                             ComposerView(
                                 prompt: store.agentInputPrompt, focused: $draftFocused, fontSize: AgentChatLayoutMetrics.composerFontSize, lineLimit: nil,
                                 height: composerHeight, sendButtonSize: 32, trailingPadding: 44, sendTrailing: 6,
-                                horizontalPadding: 16, verticalPadding: 6, focusTrigger: ui.composerFocusTrigger, showsReasoningEffort: true,
+                                horizontalPadding: 16, verticalPadding: 6, focusTrigger: ui.composerFocusTrigger,
                                 attachedHeader: hasContext ? AnyView(ComposerContextStrip(sessionID: store.activeStudySessionID, includesSelections: true, placement: .insideComposer)) : nil
                             ) {
                                 if !store.agentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { paneState.dockInitialAgentComposer() }

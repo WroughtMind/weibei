@@ -687,7 +687,7 @@ enum CatalystBusinessCheck {
             let imageURL = attachmentDir.appendingPathComponent("candidate-image.png")
             try unwrap(LabFixture.landscapePNG, "candidate attachment fixture is invalid").write(to: imageURL, options: .atomic)
 
-            try await checkStep("chat_inline_connection_cancel_retry_models_and_draft") { try await verifyConnectionOnboarding(store, endpoint: endpoint) }
+            try await checkStep("chat_connection_settings_cancel_retry_models_and_draft") { try await verifyConnectionOnboarding(store, endpoint: endpoint) }
             let activeConn = store.activeAgentProfileID
             try check("active_connection_profile_matches_configuration", store.agentCredentialProfiles.contains {
                 $0.id == activeConn && $0.provider == .custom && $0.authMethod == .apiKey && $0.baseURL == endpoint && $0.modelName == "catalyst-local-check"
@@ -1570,16 +1570,8 @@ enum CatalystBusinessCheck {
         store.updateModelName("gpt-5.4")
         AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .azureOpenAI, baseURL: store.agentBaseURL)
         try await until("reasoning composer configured") { AgentProviderReadiness.isConfigured(for: store) && store.agentReasoningEffort == "low" }
-        for (mode, mapping, expected, err) in [
-            (AgentReasoningMode.think, nil as String?, "high", "Think default is not high"),
-            (.think, "medium", "medium", "Think mapping did not apply"),
-            (.flash, nil, "low", "Flash default is not low")
-        ] {
-            store.agentReasoningMode = mode
-            let key = store.agentReasoningMappingKey(.think)
-            if let mapping { store.agentReasoningMappings[key] = mapping } else { store.agentReasoningMappings.removeValue(forKey: key) }
-            try require(store.agentReasoningEffort == expected, err)
-        }
+        store.agentReasoningEffort = "medium"
+        try require(store.agentReasoningEffort == "medium", "Selected effort did not apply")
         setComposer(mainComposer, text: "第一行\n第二行\n第三行")
         try await until("reasoning composer grows for multiple lines") { mainComposer.bounds.height >= (mainComposer.font?.lineHeight ?? 20) * 3 - 2 }
         setComposer(mainComposer, text: "解释这段内容。")
@@ -1866,28 +1858,28 @@ enum CatalystBusinessCheck {
         let credentials = try NativeAgentCredentialStore.defaultStore()
         func noCredsCommitted() throws -> Bool { try credentials.load()[credentialID] == nil && store.agentCredentialProfiles.count == profileCount }
         func submitCreds(_ key: String, await id: String, _ desc: String, open: Bool = true) async throws {
-            let prefix: [Step] = open ? [.press("agent-connect-inline"), .awaitEl("connection-setup-key", "credentials form opens")] : []
+            let prefix: [Step] = open ? [.press("agent-open-connection-settings"), .awaitEl("connection-setup-key", "credentials form opens")] : []
             try await run(prefix + [.fill("connection-setup-key", key), .press("connection-setup-connect"), .awaitEl(id, desc)], in: window)
         }
         try require(try credentials.load()[credentialID] == nil, "first-chat fixture already has credentials")
-        try await until("unconnected chat and original composer") { try await el("agent-connect-inline") != nil && first(Composer.self, in: window) != nil }
+        try await until("unconnected chat and original composer") { try await el("agent-open-connection-settings") != nil && first(Composer.self, in: window) != nil }
         let composer = first(Composer.self, in: window)!, draft = "连接完成后继续回答这个问题：中文 café。"
         setComposer(composer, text: draft)
         try await until("onboarding question draft published") { store.pendingComposerDraft == draft }
-        try await run([.snap("onboarding-chat-entry"), .press("agent-connect-inline"), .awaitEl("connection-setup-connect", "inline credentials form opens")], in: window)
-        try require(!store.settingsPresented, "first chat redirected to settings")
-        try await run([.snap("onboarding-chat-credentials"), .press("connection-setup-close"), .awaitEl("agent-connect-inline", "inline connection closes")], in: window)
+        try await run([.snap("onboarding-chat-entry"), .press("agent-open-connection-settings"), .awaitEl("connection-setup-connect", "credential form opens in settings")], in: window)
+        try require(store.settingsPresented && settingsMounted(), "connection setup did not open in settings")
+        try await run([.snap("onboarding-chat-credentials"), .press("connection-setup-close"), .awaitEl("agent-open-connection-settings", "connection settings close")], in: window)
         try require(first(Composer.self, in: window)?.text == draft && store.pendingComposerDraft == draft && (try noCredsCommitted()) && store.activeAgentProfileID == profileID,
                     "closing setup changed the question or connection")
-        try await submitCreds("rejected-test-key", await: "connection-setup-model-message", "authentication failure remains in chat")
+        try await submitCreds("rejected-test-key", await: "connection-setup-model-message", "authentication failure is shown in settings")
         try require(try await el("connection-setup-model-message")?["label"]?.contains(store.ui("未接受这组凭据", "did not accept these credentials")) == true
             && (try noCredsCommitted()), "rejected credentials were committed")
         try await run([.snap("onboarding-chat-rejected"), .press("connection-setup-change"), .awaitEl("connection-setup-key", "failed credentials remain editable")], in: window)
         let fields = descendants(UITextField.self, in: window)
         try require(fields.contains { $0.isSecureTextEntry && $0.text == "rejected-test-key" }
             && fields.contains { !$0.isSecureTextEntry && $0.text == endpoint }, "retry discarded entered credentials or endpoint")
-        try await submitCreds("catalyst-test-only", await: "connection-setup-model", "authenticated model list appears inline", open: false)
-        try await run([.snap("onboarding-chat-models"), .press("connection-setup-close"), .awaitEl("agent-connect-inline", "cancelling model selection closes setup")], in: window)
+        try await submitCreds("catalyst-test-only", await: "connection-setup-model", "authenticated model list appears in settings", open: false)
+        try await run([.snap("onboarding-chat-models"), .press("connection-setup-close"), .awaitEl("agent-open-connection-settings", "cancelling model selection closes setup")], in: window)
         try require(try noCredsCommitted(), "cancelling model choice saved a partial connection")
         try await submitCreds("catalyst-test-only", await: "connection-setup-model", "model list reloads")
         try await run([.press("connection-setup-enter-model"), .awaitEl("connection-setup-manual-model", "manual model field"),
@@ -1907,7 +1899,7 @@ enum CatalystBusinessCheck {
             && store.modelName == "catalyst-local-check" && store.activeAgentProfileID == profileID && store.agentCredentialProfiles.count == profileCount
             && (try credentials.load()[credentialID]?.apiKey == "catalyst-test-only")
             && first(Composer.self, in: window)?.text == draft && store.pendingComposerDraft == draft && !store.settingsPresented,
-            "inline connection did not preserve the question or active connection")
+            "connection settings did not preserve the question or active connection")
         try await run([.snap("onboarding-chat-ready")], in: window)
     }
 

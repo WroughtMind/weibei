@@ -47,7 +47,6 @@ final class AgentAccountService: ObservableObject {
     private var liveModelsProvider: AgentProviderID?
     private var loginTask, modelListTask: Task<Void, Never>?
     private var loginID: UUID?
-    private var modelRequest: (provider: AgentProviderID, baseURL: String, authMethod: AgentAuthMethod)?
     private var modelRequestGeneration = 0
     private let modelCatalogLoader: ((AgentProviderID, String) async throws -> ModelCatalog)?
     private let credentialStoreOverride: NativeAgentCredentialStore?
@@ -113,20 +112,15 @@ final class AgentAccountService: ObservableObject {
         resetLoginState()
     }
     func refreshModels(provider: AgentProviderID, baseURL: String, authMethod: AgentAuthMethod, credentialStore: NativeAgentCredentialStore? = nil) {
-        let generation = beginModelRequest(for: provider, baseURL: baseURL, authMethod: authMethod)
+        let generation = beginModelRequest(for: provider)
         liveReasoningLevels = [:]
         modelListTask = Task { [weak self] in
             _ = await self?.runModelRequest(provider: provider, baseURL: baseURL, authMethod: authMethod, generation: generation, credentialStore: credentialStore)
         }
     }
     func probeConnection(provider: AgentProviderID, baseURL: String, authMethod: AgentAuthMethod) async -> Result<Int, ModelListFailure> {
-        let generation = beginModelRequest(for: provider, baseURL: baseURL, authMethod: authMethod)
+        let generation = beginModelRequest(for: provider)
         return await runModelRequest(provider: provider, baseURL: baseURL, authMethod: authMethod, generation: generation)
-    }
-    func refreshReasoningCatalogIfNeeded(provider: AgentProviderID, baseURL: String, authMethod: AgentAuthMethod) {
-        guard provider == .openaiCodex else { return }
-        let same = modelRequest.map { $0.provider == provider && $0.baseURL == baseURL && $0.authMethod == authMethod } == true
-        if !(isRefreshingModels && same), !hasLoadedModels(provider: provider) { refreshModels(provider: provider, baseURL: baseURL, authMethod: authMethod) }
     }
     static func catalogEntries(_ ids: [String], loadedFor: AgentProviderID?, provider: AgentProviderID) -> [String] {
         loadedFor == provider ? ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } : []
@@ -258,8 +252,7 @@ final class AgentAccountService: ObservableObject {
 #endif
     }
 
-    private func beginModelRequest(for provider: AgentProviderID, baseURL: String, authMethod: AgentAuthMethod) -> Int {
-        modelRequest = (provider, baseURL, authMethod)
+    private func beginModelRequest(for provider: AgentProviderID) -> Int {
         modelListTask?.cancel()
         modelRequestGeneration += 1
         (isRefreshingModels, modelListFailure, modelListMessage, modelListCanRetry, liveModelIDs) = (true, nil, nil, false, [])

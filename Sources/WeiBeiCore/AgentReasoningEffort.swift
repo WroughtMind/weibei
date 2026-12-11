@@ -1,15 +1,5 @@
 import Foundation
 
-public enum AgentReasoningMode: String, CaseIterable, Sendable {
-    case flash, think
-    public var label: String { rawValue.capitalized }
-    public var defaultEffort: String { self == .flash ? "low" : "high" }
-    public func effort(saved: String?, levels: [String]) -> String? {
-        if let saved, levels.contains(saved) { return saved }
-        return levels.contains(defaultEffort) ? defaultEffort : (self == .flash ? levels.first : levels.last)
-    }
-}
-
 /// Codex uses its live catalog; API models use their documented, model-specific levels.
 public enum AgentReasoningEffort {
     private static let zh = ["none": "关闭", "minimal": "最低", "low": "低", "medium": "中", "high": "高", "xhigh": "很高", "max": "最高", "ultra": "极致"]
