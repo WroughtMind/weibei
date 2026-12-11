@@ -41,6 +41,7 @@ struct AgentConnectionCardsView: View {
             .frame(maxWidth: 460, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
+        .weiBeiMotionScoped(preference: store.motionPreference)
         .task(id: activeModelRequestID) { refreshActiveModels() }
         .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentOAuthDidSucceed)) { _ in resetProbeAndModels() }
         .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentCredentialsDidChange)) { _ in resetProbeAndModels() }
@@ -91,14 +92,14 @@ struct AgentConnectionCardsView: View {
 
     private func connectionCard(_ profile: AgentCredentialProfile) -> some View {
         let selected = profile.id == store.activeAgentProfileID
-        let ring: ConnProbeRing = !selected ? .none
+        let ring: ConnectionProbeGlow.Phase? = !selected ? nil
             : probingProfileID == profile.id ? .running
-            : (ui.probeState.marks[profile.id].map { $0.ok ? .alive : .dead } ?? .none)
+            : ui.probeState.marks[profile.id].map { $0.ok ? .success : .failure }
         return ConnCardShell(selected: selected, ring: ring) {
             store.selectAgentCredentialProfile(profile.id)
             (ui.keyEditProfileID, ui.subscriptionDetailProfileID) = (nil, nil)
         } content: {
-            if selected { selectedBody(profile) } else { briefBody(profile) }
+            if selected { selectedBody(profile, ring: ring) } else { briefBody(profile) }
         }
         .contextMenu {
             if selected, profile.provider.showsBaseURLField || !profile.baseURL.isEmpty {
@@ -113,7 +114,7 @@ struct AgentConnectionCardsView: View {
         }
     }
 
-    private func selectedBody(_ profile: AgentCredentialProfile) -> some View {
+    private func selectedBody(_ profile: AgentCredentialProfile, ring: ConnectionProbeGlow.Phase?) -> some View {
         let showSub = (oauthService.isLoggingIn && oauthService.loginTargetProfileID == profile.id)
             || (method(for: profile) == .subscription && (ui.subscriptionDetailProfileID == profile.id || (oauthService.isLoggingIn && profile.id == store.activeAgentProfileID)))
         let note: String? = if let mark = ui.probeState.marks[profile.id], !mark.ok { mark.text }
@@ -133,7 +134,7 @@ struct AgentConnectionCardsView: View {
                         credentialStatusControl(profile)
                         HStack(spacing: 0) {
                             webSearchBadge(profile)
-                            probeButton(profile)
+                            probeButton(profile, ring: ring)
                         }
                     }
                 }
@@ -255,10 +256,10 @@ struct AgentConnectionCardsView: View {
         .padding(.top, 2)
     }
 
-    private func probeButton(_ profile: AgentCredentialProfile) -> some View {
-        let help = probingProfileID == profile.id
+    private func probeButton(_ profile: AgentCredentialProfile, ring: ConnectionProbeGlow.Phase?) -> some View {
+        let status = probingProfileID == profile.id
             ? store.ui("正在确认这组凭据", "Checking this credential")
-            : (ui.probeState.marks[profile.id]?.text ?? store.ui("确认这组凭据是否还能连通", "Check whether this credential still connects"))
+            : ui.probeState.marks[profile.id]?.text
         return Button {
             guard probingProfileID == nil else { return }
             let requestID = ui.probeState.begin(profile.id), authMethod = method(for: profile)
@@ -278,10 +279,16 @@ struct AgentConnectionCardsView: View {
                 }
             }
         } label: {
-            Image(systemName: "waveform.path.ecg").font(.system(size: 12)).symbolRenderingMode(.monochrome)
-                .foregroundStyle(WeiBeiTheme.secondaryInk).frame(width: 22, height: 22).contentShape(Rectangle())
+            Image(systemName: ring?.symbol ?? "waveform.path.ecg").font(.system(size: 12)).symbolRenderingMode(.monochrome)
+                .foregroundStyle(ring?.symbolColor ?? WeiBeiTheme.secondaryInk)
+                .contentTransition(.opacity).animation(WeiBeiMotion.appearance, value: ring)
+                .frame(width: 22, height: 22).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(help)
+        .buttonStyle(.plain)
+        .help(status ?? store.ui("确认这组凭据是否还能连通", "Check whether this credential still connects"))
+        .accessibilityLabel(store.ui("测试连接", "Test connection"))
+        .accessibilityValue(status ?? "")
+        .accessibilityIdentifier("connection-probe")
     }
 
     private func modelListFailureText(_ failure: AgentAccountService.ModelListFailure) -> String {
@@ -342,68 +349,32 @@ struct AgentConnectionCardsView: View {
     }
 
     private static let warnColor = Color(red: 0.788, green: 0.561, blue: 0.176)
-    private enum ConnProbeRing {
-        case none, running, alive, dead
-        var isSettled: Bool { self == .alive || self == .dead }
-    }
-
     private struct ConnCardShell<Content: View>: View {
         @Environment(\.weibeiReduceMotion) private var reduceMotion
-        var selected: Bool, ring: ConnProbeRing
+        var selected: Bool, ring: ConnectionProbeGlow.Phase?
         var onSelect: () -> Void
         @ViewBuilder var content: () -> Content
         @State private var hovered = false
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-            let borderOpacity: Double = ring.isSettled ? 0 : (selected ? 0.42 : (hovered ? 0.62 : 0.28))
+            let shape = RoundedRectangle(cornerRadius: ConnectionProbeGlow.cornerRadius, style: .continuous)
+            let borderOpacity: Double = ring == .success || ring == .failure ? 0 : (selected ? 0.42 : (hovered ? 0.62 : 0.28))
             let face = content().frame(maxWidth: .infinity, alignment: .leading)
                 .background(shape.fill(selected ? WeiBeiTheme.paperRaised : Color.clear))
                 .overlay(shape.strokeBorder(WeiBeiTheme.hairline.opacity(borderOpacity), lineWidth: 1)
                     .animation(borderOpacity == 0 ? WeiBeiMotion.visibility(false) : (selected ? WeiBeiMotion.feedback : WeiBeiMotion.hover), value: borderOpacity))
                 .clipShape(shape)
-                .overlay { probeRingOverlay(shape: shape) }
+                .overlay {
+                    if let ring {
+                        ConnectionProbeGlow(phase: ring, reduceMotion: reduceMotion)
+                            .padding(-ConnectionProbeGlow.haloInset)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .animation(WeiBeiMotion.feedback, value: selected)
                 .shadow(color: Color.black.opacity(hovered && !selected ? 0.28 : 0), radius: 22, y: 10)
                 .onHover { hovered = $0 }.animation(WeiBeiMotion.hover, value: hovered)
             if selected { face } else { face.contentShape(shape).onTapGesture(perform: onSelect) }
-        }
-
-        private func probeRingOverlay(shape: RoundedRectangle) -> some View {
-            ZStack {
-                if ring == .running {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { t in
-                        let c = reduceMotion ? 0 : t.date.timeIntervalSinceReferenceDate / 3.4
-                        ZStack {
-                            shape.strokeBorder(Color(red: 0.48, green: 0.58, blue: 0.96).opacity(0.24), lineWidth: 1.4)
-                            PerimeterComet(progress: c - floor(c), tail: 0.26, corner: 14)
-                                .stroke(Color(red: 0.62, green: 0.78, blue: 1).opacity(0.92), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
-                                .shadow(color: Color(red: 0.42, green: 0.64, blue: 1).opacity(0.75), radius: 5)
-                        }
-                    }
-                    .transaction { $0.animation = nil }
-                    .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(reduceMotion ? WeiBeiMotion.fade : WeiBeiMotion.visibility(false))))
-                }
-                if ring.isSettled {
-                    let color = ring == .alive ? Color(red: 0.20, green: 0.64, blue: 0.42) : WeiBeiTheme.accent
-                    shape.strokeBorder(color.opacity(0.92), lineWidth: 1.6).shadow(color: color.opacity(0.55), radius: 5).transition(.opacity)
-                }
-            }
-            .allowsHitTesting(false).animation(WeiBeiMotion.visibility(true), value: ring).weiBeiFadeWhenReducingMotion(ring)
-        }
-    }
-
-    private struct PerimeterComet: Shape {
-        var progress, tail: Double
-        var corner: CGFloat
-
-        func path(in rect: CGRect) -> Path {
-            let base = RoundedRectangle(cornerRadius: max(0, corner - 0.6), style: .continuous).path(in: rect.insetBy(dx: 0.6, dy: 0.6))
-            let start = progress - floor(progress), end = start + tail
-            guard end > 1 else { return base.trimmedPath(from: start, to: end) }
-            var wrapped = base.trimmedPath(from: start, to: 1)
-            wrapped.addPath(base.trimmedPath(from: 0, to: end - 1))
-            return wrapped
         }
     }
 }
