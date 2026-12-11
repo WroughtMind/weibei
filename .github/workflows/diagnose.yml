@@ -39,7 +39,7 @@ jobs:
     if: inputs.scenario != 'compatibility'
     name: 定向诊断 ${{ inputs.arch }} / ${{ inputs.scenario }}
     runs-on: ${{ inputs.arch == 'arm64' && 'macos-26' || 'macos-26-intel' }}
-    timeout-minutes: 75
+    timeout-minutes: 120
     env:
       WEIBEI_TARGET_ARCH: ${{ inputs.arch }}
       SCENARIO: ${{ inputs.scenario }}

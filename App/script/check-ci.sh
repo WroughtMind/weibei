@@ -116,6 +116,40 @@ business_path = support / 'Workspace/business-check.json'
 ui_log = evidence / 'ci-onboarding-ui.log'
 isolated_desktop = (os.environ.get('CI') == 'true' and os.environ.get('GITHUB_ACTIONS') == 'true'
                     and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted')
+# Diagnostic branch: record the running app stack during slow external UI queries.
+from threading import Thread
+
+def observe_ui():
+    samples = set()
+    while True:
+        time.sleep(4)
+        try:
+            text = ui_log.read_text(errors='replace')
+            last = text.splitlines()[-1]
+            tail = '\n'.join(text.splitlines()[-6:])
+            age = time.time() - ui_log.stat().st_mtime
+            if 'conversation-selection-copy' in tail:
+                stage = 'copy-stalled' if age > 15 else 'copy-active'
+            elif age > 35:
+                stage = 'other-stalled-' + ('after-copy' if 'conversation-selection-copy' in text else 'before-copy')
+            else:
+                continue
+            if stage in samples:
+                continue
+            processes = subprocess.check_output(['ps','-axo','pid=,pcpu=,command='], text=True)
+            targets = [line.strip().split(None, 2) for line in processes.splitlines() if app + '/Contents/MacOS/' in line]
+            for pid, cpu, cmd in targets:
+                if not cmd.startswith(app + '/Contents/MacOS/'):
+                    continue
+                status = subprocess.run(['sample',pid,'2','5','-file',str(evidence / ('ci-app-stack-' + stage + '.txt'))], capture_output=True)
+                if status.returncode == 0:
+                    (evidence / ('ci-app-progress-' + stage + '.txt')).write_text('CPU ' + cpu + '\n' + last + '\n' + tail)
+                    samples.add(stage)
+                    break
+        except (OSError, IndexError, subprocess.SubprocessError):
+            continue
+
+Thread(target=observe_ui, daemon=True).start()
 with ui_log.open('w') as log:
     ui_result = subprocess.run([
         'xcodebuild', '-project', 'App/UITests/WeiBeiOnboardingUI.xcodeproj', '-scheme', 'WeiBeiOnboardingUITests',
