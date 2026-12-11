@@ -1,6 +1,18 @@
 const editor = window.WeiBeiEditor;
 const pause = () => new Promise(resolve => setTimeout(resolve, 80));
 const expect = (condition, reason) => { if (!condition) throw new Error(reason); };
+const waitFor = (condition, reason) => new Promise((resolve, reject) => {
+  const observer = new MutationObserver(check);
+  const timeout = setTimeout(() => { observer.disconnect(); reject(new Error(reason)); }, 2000);
+  function check() {
+    if (!condition()) return;
+    clearTimeout(timeout);
+    observer.disconnect();
+    resolve();
+  }
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  check();
+});
 const native = async (operation, text, key = {}) => {
   window.webkit.messageHandlers.nativeInput.postMessage({ operation, text, ...key });
   await pause();
@@ -14,15 +26,16 @@ const reset = async (markdown = '') => {
 // A native Tab in the empty line before text/math must indent that line, not focus the next node.
 for (const nextLine of ['下一行文字', '$x^2$', '$$\ny^2\n$$']) {
   await reset('占位\n\n' + nextLine);
-  editor.selectFirstTextForCheck('占位');
-  await native('key', '\u007f', { keyCode: 51 });
+  expect(editor.selectFirstTextForCheck('占位'), 'Missing placeholder before ' + nextLine);
   const root = document.querySelector('.ProseMirror');
+  await native('key', '\u007f', { keyCode: 51 });
+  await waitFor(() => root.firstElementChild.textContent === '', 'Backspace did not empty the paragraph before ' + nextLine);
   await native('key', '\t', { keyCode: 48 });
-  expect(root.firstElementChild.textContent === '\u00a0'.repeat(4) && document.activeElement === root,
-    'Tab left the empty paragraph before ' + nextLine);
+  await waitFor(() => root.firstElementChild.textContent === '\u00a0'.repeat(4), 'Tab did not indent the empty paragraph before ' + nextLine);
+  expect(document.activeElement === root, 'Tab moved focus out of the editor before ' + nextLine);
   await native('insert', '当前行');
+  await waitFor(() => root.firstElementChild.textContent.replaceAll('\u00a0', ' ') === '    当前行', 'Text did not stay after indentation before ' + nextLine);
   const saved = editor.getMarkdown();
-  expect(root.firstElementChild.textContent.replaceAll('\u00a0', ' ') === '    当前行', 'Text did not stay after indentation: ' + JSON.stringify({text: root.firstElementChild.textContent, markdown: editor.getMarkdown(), html: root.innerHTML}));
   editor.setMarkdown(saved);
   expect(root.firstElementChild.tagName === 'P' && root.firstElementChild.textContent.replaceAll('\u00a0', ' ') === '    当前行',
     'Paragraph indentation was lost or became a code block after reload');
@@ -68,18 +81,6 @@ expect(document.querySelector('.ProseMirror code')?.textContent === '**literal**
   && !document.querySelector('.ProseMirror strong'), 'Code content was converted to bold');
 // Inserting from an unfocused note also changes focus. That second update must
 // not cancel the slash menu triggered by the first one.
-const waitFor = (condition, reason) => new Promise((resolve, reject) => {
-  const observer = new MutationObserver(check);
-  const timeout = setTimeout(() => { observer.disconnect(); reject(new Error(reason)); }, 2000);
-  function check() {
-    if (!condition()) return;
-    clearTimeout(timeout);
-    observer.disconnect();
-    resolve();
-  }
-  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
-  check();
-});
 await reset();
 // Exercise production menu behavior; the check stylesheet still disables motion.
 window.weiBeiEditorCheckMode = false;
