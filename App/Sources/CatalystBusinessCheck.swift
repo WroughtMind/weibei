@@ -900,7 +900,19 @@ enum CatalystBusinessCheck {
                 return near(win.bounds.width, sz.width) && near(win.bounds.height, sz.height)
                     && near(sceneSize.width, sz.width) && near(sceneSize.height, sz.height) && sz.width > 100 && sz.height > 100
             }
-            if !asNotes, let win = activeImportSheet()?.window { try snap(win, "confirmed-import.png") }
+            if !asNotes, let win = activeImportSheet()?.window {
+                try snap(win, "confirmed-import.png")
+                let originalCourse = store.confirmedFileImport?.courseID
+                try await waitForControl("import-destination")
+                _ = try await ui("press", "import-destination")
+                try await waitForControl("import-create-course")
+                try await waitForControl("import-destination-back")
+                _ = try await ui("screenshot", "import-destination-choices")
+                _ = try await ui("press", "import-destination-back")
+                try await waitForControl("import-destination")
+                try check("confirmed_import_destination_back_preserves_review",
+                          store.confirmedFileImport?.stage == .reviewing && store.confirmedFileImport?.courseID == originalCourse)
+            }
             store.confirmFileImport()
             try await until("confirmed import completes and dismisses") { store.confirmedFileImport == nil && activeImportSheet() == nil }
             if !asNotes {
@@ -1882,7 +1894,7 @@ enum CatalystBusinessCheck {
         try await run([.snap("onboarding-chat-models"), .press("connection-setup-close"), .awaitEl("agent-open-connection-settings", "cancelling model selection closes setup")], in: window)
         try require(try noCredsCommitted(), "cancelling model choice saved a partial connection")
         try await submitCreds("catalyst-test-only", await: "connection-setup-model", "model list reloads")
-        try await run([.press("connection-setup-enter-model"), .awaitEl("connection-setup-manual-model", "manual model field"),
+        try await run([.press("connection-setup-model"), .press("connection-setup-enter-model"), .awaitEl("connection-setup-manual-model", "manual model field"),
                        .fill("connection-setup-manual-model", "catalyst-local-check")], in: window)
         try require(descendants(UITextField.self, in: window).contains { $0.text == "catalyst-local-check" }, "model ID input changed spelling")
         var (committedProvider, committedType): (String?, String?) = (nil, nil)

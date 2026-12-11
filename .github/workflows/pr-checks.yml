@@ -252,7 +252,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.scope.outputs.catalyst_matrix) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    # A cold Intel build can take 52 minutes before the UI and disk-image checks.
+    timeout-minutes: ${{ matrix.arch == 'x86_64' && 120 || 75 }}
     steps:
       - name: 取出完整源码历史
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

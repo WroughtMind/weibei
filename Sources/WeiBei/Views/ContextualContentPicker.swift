@@ -265,8 +265,8 @@ private struct CourseCardEditButton: View {
         } label: {
             Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(edit).accessibilityLabel(edit + " " + title)
-        .popover(isPresented: $presented) {
+        .buttonStyle(.plain).accessibilityIdentifier("course-card-edit").help(edit).accessibilityLabel(edit + " " + title)
+        .weiBeiChoicePanel(isPresented: $presented, width: 236) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(store.ui("名称", "Name")).weiBeiText(12, weight: .semibold)
                 TextField(store.ui("名称", "Name"), text: $name)
@@ -292,7 +292,7 @@ private struct CourseCardEditButton: View {
                         .accessibilityIdentifier("card-editor-save")
                 }
             }
-            .padding(16).frame(width: 236).foregroundStyle(WeiBeiTheme.ink)
+            .padding(16).foregroundStyle(WeiBeiTheme.ink)
             .background(WeiBeiTheme.paperRaised).preferredColorScheme(store.appearanceMode.colorScheme)
         }
     }

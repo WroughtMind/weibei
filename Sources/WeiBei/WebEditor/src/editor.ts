@@ -205,7 +205,10 @@ const calloutLabels = {
     todo: 'Todo',
   },
 };
-const calloutLabel = (type: any) => (calloutLabels[currentLanguage] as Record<string, string>)?.[type] || (calloutLabels['zh-Hans'] as Record<string, string>)[type] || type;
+const calloutLabel = (type: string) => {
+  const labels: Record<string, string> = calloutLabels[currentLanguage];
+  return Object.prototype.hasOwnProperty.call(labels, type) ? labels[type] : type;
+};
 const editorLabels = {
   'zh-Hans': {
     properties: '属性',
@@ -2092,11 +2095,135 @@ const createStructuredInlineNodeView = (initialNode: any, view: any, getPos: any
   };
 };
 
+const calloutSymbols: Record<string, [string, string]> = {
+  note: ['✎', 'ink'], tip: ['✧', 'moss'], important: ['◆', 'blue-ink'], warning: ['△', 'default-accent'],
+  caution: ['!', 'default-accent'], summary: ['≡', 'ink'], abstract: ['¶', 'ink'], quote: ['“', 'ink'],
+  question: ['?', 'blue-ink'], example: ['◇', 'blue-ink'], info: ['i', 'blue-ink'], success: ['✓', 'moss'],
+  failure: ['×', 'default-accent'], danger: ['!', 'default-accent'], bug: ['※', 'default-accent'], todo: ['□', 'moss'],
+};
+
+const openCalloutTypePicker = (trigger: HTMLButtonElement, select: (type: string) => void, didClose: () => void) => {
+  const panel = document.createElement('div');
+  panel.className = 'weibei-callout-picker';
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.placeholder = currentLanguage === 'en' ? 'Search callout types' : '搜索提示块类型';
+  search.setAttribute('aria-label', search.placeholder);
+  search.setAttribute('role', 'combobox');
+  search.setAttribute('aria-expanded', 'true');
+  const list = document.createElement('div');
+  list.id = 'weibei-callout-choices';
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', search.placeholder);
+  search.setAttribute('aria-controls', list.id);
+  const selected = trigger.value;
+  const choices = calloutTypes.has(selected) ? [...calloutTypes] : [selected, ...calloutTypes];
+  let active = selected;
+  let visible = choices;
+  const position = () => {
+    const rect = trigger.getBoundingClientRect(), inset = 6;
+    const left = Math.max(inset, Math.min(rect.left, window.innerWidth - panel.offsetWidth - inset));
+    const below = rect.bottom + inset;
+    const top = below + panel.offsetHeight <= window.innerHeight - inset ? below : Math.max(inset, rect.top - panel.offsetHeight - inset);
+    panel.style.left = left + 'px';
+    panel.style.top = top + 'px';
+  };
+  const outside = (event: Event) => {
+    if (event.target instanceof Node && !panel.contains(event.target) && !trigger.contains(event.target)) close();
+  };
+  const close = () => {
+    panel.remove();
+    trigger.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outside, true);
+    document.removeEventListener('focusin', outside, true);
+    document.removeEventListener('scroll', position, true);
+    window.removeEventListener('resize', position);
+    didClose();
+  };
+  const pick = (id: string) => {
+    close();
+    select(id);
+    if (trigger.isConnected) trigger.focus({ preventScroll: true });
+  };
+  const highlight = (scroll: boolean) => {
+    for (const row of Array.from(list.children) as HTMLElement[]) {
+      row.classList.toggle('active', row.dataset.type === active);
+      if (row.dataset.type === active) {
+        search.setAttribute('aria-activedescendant', row.id);
+        if (scroll) row.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  };
+  const render = () => {
+    const term = search.value.trim().toLocaleLowerCase();
+    visible = choices.filter((id) => (id + ' ' + calloutLabel(id)).toLocaleLowerCase().includes(term));
+    if (!visible.includes(active)) active = visible[0] || '';
+    list.replaceChildren();
+    search.removeAttribute('aria-activedescendant');
+    for (const id of visible) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.tabIndex = -1;
+      row.id = 'weibei-callout-opt-' + choices.indexOf(id);
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(id === selected));
+      row.dataset.type = id;
+      const mark = document.createElement('span');
+      const [symbol, color] = Object.prototype.hasOwnProperty.call(calloutSymbols, id) ? calloutSymbols[id] : ['◇', 'ink'];
+      mark.textContent = symbol;
+      mark.style.color = 'var(--' + color + ')';
+      mark.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.textContent = calloutLabel(id);
+      row.append(mark, label);
+      if (id === selected) {
+        const check = document.createElement('span');
+        check.textContent = '✓';
+        check.setAttribute('aria-hidden', 'true');
+        row.append(check);
+      }
+      row.onpointerenter = () => { active = id; highlight(false); };
+      row.onpointerdown = (event) => event.preventDefault();
+      row.onclick = () => pick(id);
+      list.append(row);
+    }
+    if (!visible.length) list.textContent = currentLanguage === 'en' ? 'No matches' : '没有匹配项';
+    highlight(false);
+    position();
+  };
+  search.oninput = render;
+  search.onkeydown = (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') { close(); trigger.focus({ preventScroll: true }); }
+    else if (event.key === 'Enter' && active) pick(active);
+    else if (['ArrowDown', 'ArrowUp'].includes(event.key) && visible.length) {
+      active = visible[Math.max(0, Math.min(visible.length - 1, visible.indexOf(active) + (event.key === 'ArrowDown' ? 1 : -1)))];
+      highlight(true);
+    } else return;
+    event.stopPropagation();
+    event.preventDefault();
+  };
+  panel.append(search, list);
+  document.body.append(panel);
+  trigger.setAttribute('aria-expanded', 'true');
+  render();
+  highlight(true);
+  search.focus({ preventScroll: true });
+  document.addEventListener('pointerdown', outside, true);
+  document.addEventListener('focusin', outside, true);
+  document.addEventListener('scroll', position, true);
+  window.addEventListener('resize', position);
+  return close;
+};
+
 const createCalloutNodeView = (initialNode: any, view: any, getPos: any) => {
   let node = initialNode;
   const dom = document.createElement('blockquote');
   const header = document.createElement('div');
-  const type = document.createElement('select');
+  const type = document.createElement('button');
+  type.type = 'button';
+  type.setAttribute('aria-haspopup', 'listbox');
+  type.setAttribute('aria-expanded', 'false');
   const title = document.createElement('input');
   const content = document.createElement('div');
   // Collapse wrapper: the only layer allowed to animate height (grid 0fr ↔ 1fr).
@@ -2113,17 +2240,13 @@ const createCalloutNodeView = (initialNode: any, view: any, getPos: any) => {
   dom.append(header, collapse);
   const render = () => {
     const value = String(node.attrs.calloutType || 'note');
-    const choices = calloutTypes.has(value) ? Array.from(calloutTypes) : [value, ...calloutTypes];
-    type.replaceChildren(...choices.map((choice) => {
-      const option = document.createElement('option');
-      option.value = choice;
-      option.textContent = calloutLabel(choice);
-      return option;
-    }));
     type.value = value;
+    type.textContent = calloutLabel(value);
+    type.setAttribute('aria-label', (currentLanguage === 'en' ? 'Callout type' : '提示块类型') + ' · ' + calloutLabel(value));
     title.value = node.attrs.title || '';
     title.placeholder = editorLabel('calloutTitle');
     type.disabled = !isEditable;
+    if (!isEditable) closePicker?.();
     title.readOnly = !isEditable;
     dom.className = `weibei-callout weibei-callout-has-heading weibei-callout-${value}`;
     dom.dataset.type = 'callout';
@@ -2136,7 +2259,15 @@ const createCalloutNodeView = (initialNode: any, view: any, getPos: any) => {
     const current = isEditable && typeof pos === 'number' ? view.state.doc.nodeAt(pos) : null;
     if (current?.type === node.type) view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, calloutType: type.value, title: title.value.trim() }));
   };
-  type.addEventListener('change', commit);
+  let closePicker: (() => void) | null = null;
+  type.addEventListener('click', () => {
+    if (closePicker) { closePicker(); return; }
+    if (!isEditable) return;
+    closePicker = openCalloutTypePicker(type, (choice) => {
+      type.value = choice;
+      commit();
+    }, () => { closePicker = null; });
+  });
   title.addEventListener('blur', commit);
   title.addEventListener('keydown', (event) => {
     // Composition Enter confirms the pinyin candidate; only a bare Enter commits the title.
@@ -2152,7 +2283,7 @@ const createCalloutNodeView = (initialNode: any, view: any, getPos: any) => {
     update(next: any) { if (next.type !== node.type) return false; node = next; render(); return true; },
     stopEvent(event: Event) { return event.target === type || event.target === title; },
     ignoreMutation(mutation: any) { return header.contains(mutation.target); },
-    destroy() { structuredNodeRenderers.delete(render); },
+    destroy() { closePicker?.(); structuredNodeRenderers.delete(render); },
   };
 };
 

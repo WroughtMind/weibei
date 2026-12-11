@@ -14,7 +14,7 @@ extension SettingsView {
                 )
                 .frame(maxWidth: 460, alignment: .leading)
             } else {
-                AgentConnectionCardsView(showsModelChoices: $showsModelChoices)
+                AgentConnectionCardsView(showsModelChoices: $showsModelChoices, addingConnection: $addingConnection)
             }
             settingsRow(
                 title: store.ui("预测下一条消息", "Predict next message"),
@@ -40,14 +40,26 @@ extension SettingsView {
                 }
                 let connectionTitle = store.ui("模型连接", "Model connection")
                 settingsRow(title: connectionTitle, showsBottomDivider: false) {
-                    Picker(connectionTitle, selection: translationPreferences.connection) {
-                        Text(store.ui("当前模型连接", "Current model connection")).tag("")
-                        ForEach(store.agentCredentialProfiles) { Text($0.name).tag($0.id.uuidString) }
-                        let saved = translationPreferences.connection.wrappedValue
-                        if !saved.isEmpty, !store.agentCredentialProfiles.contains(where: { $0.id.uuidString == saved }) {
-                            Text(store.ui("连接不可用", "Connection unavailable")).tag(saved)
+                    let current = store.ui("当前模型连接", "Current model connection")
+                    let saved = translationPreferences.connection.wrappedValue
+                    let profiles = store.agentCredentialProfiles
+                    let currentOption = WeiBeiChoice(id: "", title: current, detail: store.modelName, icon: "arrow.triangle.2.circlepath")
+                    let choices = [currentOption] + profiles.map {
+                        WeiBeiChoice(id: $0.id.uuidString, title: $0.name, detail: $0.modelName, provider: $0.provider)
+                    }
+                    let unavailable = store.ui("连接不可用", "Connection unavailable")
+                    let selectedTitle = choices.first(where: { $0.id == saved })?.title ?? unavailable
+                    Button { showsTranslationConnections.toggle() } label: {
+                        HStack { Text(selectedTitle).lineLimit(1); Image(systemName: "chevron.down").imageScale(.small) }
+                    }.buttonStyle(WeiBeiTextActionButtonStyle()).accessibilityIdentifier("translation-connection")
+                        .accessibilityLabel(connectionTitle).accessibilityValue(selectedTitle)
+                        .weiBeiChoicePanel(isPresented: $showsTranslationConnections, width: 304) {
+                            let options = choices.contains { $0.id == saved } ? choices : choices + [WeiBeiChoice(id: saved, title: unavailable, detail: saved, icon: "exclamationmark.circle")]
+                            WeiBeiChoiceList(choices: options, selected: saved, search: store.ui("搜索模型连接", "Search connections")) {
+                                translationPreferences.connection.wrappedValue = $0
+                                showsTranslationConnections = false
+                            }
                         }
-                    }.labelsHidden().pickerStyle(.menu)
                 }
             }
         }

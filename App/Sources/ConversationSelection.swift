@@ -112,6 +112,9 @@ final class ConversationSelection: NSObject, TextLabelViewDelegate, UIContextMen
         if activeBinding(for: label)?.attachmentIndex != nil { geometryChanged?() }
     }
     func textLabelView(_ label: TextLabelView, didTapHighlightRegion region: TextLabel.HighlightRegion, at point: CGPoint) {
+        guard let controller else { return }
+        controller.tappedLinkPoint = label.convert(point, to: controller.view)
+        defer { controller.tappedLinkPoint = nil }
         activeBinding(for: label)?.forwardingDelegate?.textLabelView(label, didTapHighlightRegion: region, at: point)
     }
 

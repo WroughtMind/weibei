@@ -2852,11 +2852,18 @@ final class EditorHarness: NSObject, WKScriptMessageHandler {
           if (!shotMarkdown.includes('来自表格的文字') || shotMarkdown.includes('![')) throw new Error('text clipboard was pasted as an image: ' + JSON.stringify(shotMarkdown));
 
           editor.setMarkdown('> [!bug] 标题\\n>\\n> 内容\\n');
-          const bugOption = Array.from(document.querySelectorAll('.weibei-callout-type option')).find((option) => option.value === 'bug');
-          const questionOption = Array.from(document.querySelectorAll('.weibei-callout-type option')).find((option) => option.value === 'question');
-          if (!bugOption || bugOption.textContent !== '缺陷' || !questionOption || questionOption.textContent !== '问题') {
-            throw new Error('callout labels drifted: ' + JSON.stringify({ bug: bugOption?.textContent, question: questionOption?.textContent }));
+          const trigger = document.querySelector('.weibei-callout-type');
+          trigger.click();
+          const list = document.getElementById('weibei-callout-choices');
+          const bug = list.querySelector('[data-type="bug"]'), question = list.querySelector('[data-type="question"]');
+          if (!bug?.textContent.includes('缺陷') || !question?.textContent.includes('问题') || bug.getAttribute('aria-selected') !== 'true') {
+            throw new Error('callout labels or current selection missing');
           }
+          const typeSearch = document.querySelector('.weibei-callout-picker input');
+          typeSearch.value = '问题';
+          typeSearch.dispatchEvent(new Event('input'));
+          typeSearch.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+          if (document.getElementById('weibei-callout-choices') || !editor.getMarkdown().includes('[!question] 标题')) throw new Error('filtered callout type was not committed');
 
           const beforeNotice = editor.getMarkdown();
           editor.notifyImageFailure('图片文件已损坏或无法解码');

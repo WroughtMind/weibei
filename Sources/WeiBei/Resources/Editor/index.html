@@ -824,6 +824,19 @@
       outline: none;
     }
 
+    .weibei-callout-type { cursor: pointer; padding: .15em .35em; }
+    .weibei-callout-type::after { content: '⌄'; padding-inline-start: .4em; color: var(--muted); }
+    .weibei-callout-type:focus-visible { outline: 2px solid var(--accent); }
+    .weibei-callout-picker {
+      position: fixed; z-index: 120; width: min(236px, calc(100vw - 12px)); padding: 7px; box-sizing: border-box;
+      display: flex; flex-direction: column; max-height: calc(100vh - 12px); font: 13px/1.35 system-ui;
+      color: var(--floating-ink); background: var(--floating-surface); border: 1px solid var(--floating-line);
+      border-radius: 14px; box-shadow: var(--floating-menu-shadow); backdrop-filter: blur(18px);
+    }
+    .weibei-callout-picker input { font: inherit; color: inherit; background: transparent; border: 0; border-bottom: 1px solid var(--floating-line); padding: 8px; outline: 0; }
+    .weibei-callout-picker [role=listbox] { overflow: auto; overscroll-behavior: contain; max-height: 235px; margin-top: 4px; }
+    .weibei-callout-picker button { display: grid; grid-template-columns: 18px 1fr auto; gap: 7px; width: 100%; padding: 7px 8px; text-align: start; border: 0; background: transparent; border-radius: 7px; color: inherit; font: inherit; }
+    .weibei-callout-picker button.active { background: var(--accent-soft); }
     .weibei-callout-title { min-width: 6em; flex: 1; }
     body[data-editable="false"] .weibei-callout-header { display: none; }
 

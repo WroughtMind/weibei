@@ -136,7 +136,26 @@ struct NotePDFExportView: View {
         let themes = (defaultOptions.theme.isGlass ? [defaultOptions.theme] : []) + [.paper, .xuan, .inkstone, .stele]
         return VStack(alignment: .leading, spacing: 16) {
             VStack(spacing: 5) {
-                menuRow(store.ui("主题", "Theme"), selection: $options.theme, choices: themes) { $0.label(language: store.interfaceLanguage) }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(store.ui("主题", "Theme")).weiBeiText(12, weight: .semibold)
+                    HStack(spacing: 5) {
+                        ForEach(themes, id: \.self) { theme in
+                            let name = themeSwatchTitle(theme)
+                            let fullName = theme.label(language: store.interfaceLanguage) + " · " + name
+                            let selected = options.theme == theme
+                            Button { options.theme = theme } label: {
+                                VStack(spacing: 3) {
+                                    Text(store.ui("山", "Aa")).font(.system(size: 16, design: .serif))
+                                        .foregroundStyle(Color(weiBeiNativeColor: WeiBeiNativePalette.ink(for: theme)))
+                                        .frame(maxWidth: .infinity).frame(height: 28)
+                                        .background(Color(weiBeiNativeColor: WeiBeiNativePalette.paper(for: theme)), in: RoundedRectangle(cornerRadius: 5))
+                                        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(selected ? WeiBeiTheme.accent : WeiBeiTheme.hairline, lineWidth: selected ? 2 : 0.6) }
+                                    Text(name).weiBeiText(10).lineLimit(1).minimumScaleFactor(0.7)
+                                }
+                            }.buttonStyle(.plain).help(fullName).accessibilityIdentifier("note-pdf-theme-" + theme.rawValue).accessibilityLabel(fullName).accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                }
                 choiceRow(store.ui("字体", "Font"), selection: $options.font, choices: NotePDFOptions.Font.allCases) { $0 == .note ? store.ui("沿用", "Note") : $0 == .sans ? store.ui("苹方", "Sans") : store.ui("宋体", "Songti") }
             }
             VStack(spacing: 12) {
@@ -144,6 +163,17 @@ struct NotePDFExportView: View {
                 sliderRow(store.ui("行距", "Line Spacing"), value: $options.lineSpacing, in: 1...3, step: 0.05)
                 sliderRow(store.ui("段距", "Paragraph Spacing"), value: $options.paragraphSpacing, in: 0...2, step: 0.05)
             }
+        }
+    }
+
+    private func themeSwatchTitle(_ theme: WeiBeiAppearanceMode) -> String {
+        switch theme {
+        case .paper: store.ui("暖纸", "Warm paper")
+        case .xuan: store.ui("宣纸", "Xuan paper")
+        case .inkstone: store.ui("墨石", "Inkstone")
+        case .stele: store.ui("碑面", "Stele")
+        case .glassLight, .glassMist: store.ui("浅色玻璃", "Light glass")
+        case .glassDark, .glassSlate: store.ui("深色玻璃", "Dark glass")
         }
     }
 

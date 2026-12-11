@@ -15,6 +15,7 @@ struct SettingsPanel: View {
     @EnvironmentObject private var store: WorkspaceStore
     let availableSize: CGSize
     @State private var showsModelChoices = false
+    @State private var addingConnection = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -25,12 +26,12 @@ struct SettingsPanel: View {
                 Button { store.settingsPresented = false } label: {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 24, height: 24).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).keyboardShortcut(showsModelChoices ? nil : .cancelAction)
+                .buttonStyle(.plain).keyboardShortcut(showsModelChoices || addingConnection ? nil : .cancelAction)
                 .accessibilityLabel(store.ui("关闭设置", "Close Settings")).accessibilityIdentifier("settings-panel-close")
             }
             .padding(.horizontal, 18).padding(.vertical, 8)
             Divider().overlay(WeiBeiTheme.hairline.opacity(0.55))
-            SettingsView(showsModelChoices: $showsModelChoices)
+            SettingsView(showsModelChoices: $showsModelChoices, addingConnection: $addingConnection)
         }
         .frame(width: min(WeiBeiSettingsLayout.initialSize.width, availableSize.width - 32),
                height: min(WeiBeiSettingsLayout.initialSize.height, availableSize.height - 32))
@@ -46,8 +47,22 @@ struct SettingsPanel: View {
 #if targetEnvironment(macCatalyst) && WEIBEI_ACCEPTANCE_CHECKS
         .background(SettingsPanelViewportProbe())
 #endif
-        .accessibilityHidden(showsModelChoices)
+        .disabled(addingConnection)
+        .accessibilityHidden(showsModelChoices || addingConnection)
         .frame(width: availableSize.width, height: availableSize.height)
+        .overlay {
+            if addingConnection {
+                ZStack {
+                    Color.black.opacity(0.16).ignoresSafeArea().onTapGesture { addingConnection = false }.accessibilityHidden(true)
+                    AgentConnectionSetupView(isAdding: true, onConnected: { addingConnection = false }, onCancel: { addingConnection = false })
+                        .frame(maxWidth: 400)
+                        .frame(height: min(360, max(1, availableSize.height - 32)), alignment: .top)
+                        .padding(16)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(WeiBeiMotion.visibility(addingConnection, size: .small), value: addingConnection)
         .overlayPreferenceValue(ModelChoiceAnchor.self) { source in
             if showsModelChoices, let source {
                 GeometryReader { geometry in
@@ -62,9 +77,11 @@ struct SettingsPanel: View {
                 }
             }
         }
+        .weiBeiChoicePanelHost()
         .preferredColorScheme(store.appearanceMode.colorScheme)
         .weiBeiOnExitCommand {
-            if showsModelChoices { showsModelChoices = false } else { store.settingsPresented = false }
+            if addingConnection { addingConnection = false }
+            else if showsModelChoices { showsModelChoices = false } else { store.settingsPresented = false }
         }
     }
 }
@@ -83,9 +100,11 @@ private struct SettingsPanelViewportProbe: UIViewRepresentable {
 
 struct SettingsView: View {
     @Binding var showsModelChoices: Bool
+    @Binding var addingConnection: Bool
     @EnvironmentObject var store: WorkspaceStore
     @EnvironmentObject private var updateService: WeiBeiUpdateService
     var translationPreferences = ReaderTranslationPreferences()
+    @State var showsTranslationConnections = false
     @StateObject var oauthService = AgentAccountService.shared
     private struct FeedbackState {
         var presented = false, dragOffset = CGSize.zero, title = "", body = ""
@@ -259,10 +278,19 @@ struct SettingsView: View {
                         options: WeiBeiMotionPreference.self, label: { $0.label(language: store.interfaceLanguage) }) { store.setMotionPreference($0) }
             }
             settingsGroup(store.ui("偏好", "Preferences")) {
-                menuRow(store.ui("界面文字大小", "Interface Text Size"), detail: store.ui("笔记正文同步缩放", "Note content follows"),
-                        divider: false, selected: store.interfaceTextScale.label(language: store.interfaceLanguage),
-                        options: WeiBeiTypography.TextScale.self,
-                        label: { "\($0.label(language: store.interfaceLanguage)) · \(Int(($0.multiplier * 100).rounded()))%" }) { store.setInterfaceTextScale($0) }
+                settingsRow(title: store.ui("界面文字大小", "Interface Text Size"), detail: store.ui("笔记正文同步缩放", "Note content follows"), showsBottomDivider: false) {
+                    let scale = store.interfaceTextScale
+                    HStack(spacing: 4) {
+                        Button { if let smaller = scale.nextSmaller { store.setInterfaceTextScale(smaller) } } label: { Image(systemName: "minus") }
+                            .buttonStyle(WeiBeiIconButtonStyle(size: 28)).disabled(scale.nextSmaller == nil).accessibilityLabel(store.ui("缩小字号", "Decrease text size"))
+                        Button { store.setInterfaceTextScale(.standard) } label: {
+                            Text("\(Int((scale.multiplier * 100).rounded()))%").monospacedDigit().frame(minWidth: 44)
+                        }.buttonStyle(.plain).help(store.ui("恢复标准字号", "Reset to standard size"))
+                            .accessibilityLabel(store.ui("恢复标准字号", "Reset to standard size")).accessibilityValue(scale.label(language: store.interfaceLanguage))
+                        Button { if let larger = scale.nextLarger { store.setInterfaceTextScale(larger) } } label: { Image(systemName: "plus") }
+                            .buttonStyle(WeiBeiIconButtonStyle(size: 28)).disabled(scale.nextLarger == nil).accessibilityLabel(store.ui("放大字号", "Increase text size")).accessibilityIdentifier("settings-text-larger")
+                    }.weiBeiText(13, weight: .medium)
+                }
                 switchRow(store.ui("今日一句", "Today's line"), divider: store.showDailyInspiration,
                           get: { store.showDailyInspiration }, set: { store.setDailyInspirationEnabled($0) },
                           a11y: store.ui("显示今日一句", "Show today's line"))

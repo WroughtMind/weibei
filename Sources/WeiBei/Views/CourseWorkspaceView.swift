@@ -40,6 +40,7 @@ struct CourseWorkspaceView: View {
     @State private var coursePendingDeletion: Course?
     @State private var courseDeletionError: String?
     @State private var searchFocused = false
+    @State private var showsCourses = false
     @State private var hoveringCourse = false
 
     var body: some View {
@@ -56,7 +57,7 @@ struct CourseWorkspaceView: View {
                 pageContent(size: geometry.size).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(WeiBeiTheme.paper).foregroundStyle(WeiBeiTheme.ink)
-            .background { EscapeKeyBridge(isEnabled: !showsNewNotePrompt) { if !search.isEmpty { search = "" } else { store.dismissCourseWorkspace() } } }
+            .background { EscapeKeyBridge(isEnabled: !showsNewNotePrompt && !showsCourses) { if !search.isEmpty { search = "" } else { store.dismissCourseWorkspace() } } }
         }
         .onAppear(perform: prepareInitialRoute)
         .onChange(of: page) { _, _ in search = "" }
@@ -127,28 +128,36 @@ struct CourseWorkspaceView: View {
     private var courseMenu: some View {
         let title = store.courseWorkspaceCourse?.title ?? store.ui("选择课程", "Select course")
         let shape = RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius, style: .continuous)
-        return Menu {
-            if store.courses.isEmpty { Text(store.ui("还没有课程", "No courses yet")) }
-            else {
-                ForEach(store.courses) { c in
-                    Button { store.selectCourseWorkspaceCourse(c.id) } label: {
-                        if c.id == store.courseWorkspaceCourseID { Label(c.title, systemImage: "checkmark") } else { Text(c.title) }
-                    }
-                }
-            }
-            if let course = store.courseWorkspaceCourse {
-                Divider()
-                Button(store.ui("课程设置…", "Course Settings…")) { courseManagementPresentation = CourseManagementPresentation(courseID: course.id) }
-                Button(role: .destructive) { coursePendingDeletion = course } label: { Text(store.ui("删除课程…", "Delete Course…")) }
-            }
-        } label: {
+        return Button { showsCourses.toggle() } label: {
             Text(title).font(courseTitleDisplayFont(title, size: 12, weight: .semibold)).foregroundStyle(WeiBeiTheme.ink)
                 .lineLimit(1).padding(.horizontal, 10).frame(height: WeiBeiMetric.inputHeight)
                 .background(WeiBeiTheme.paperRaised.opacity(hoveringCourse ? 0.90 : 0.68), in: shape)
                 .overlay { shape.stroke(WeiBeiTheme.hairline.opacity(hoveringCourse ? 0.80 : 0.48), lineWidth: 1) }
                 .contentShape(shape).onHover { hoveringCourse = $0 }
         }
-        .buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help(store.ui("选择课程", "Choose a course"))
+        .buttonStyle(.plain).fixedSize().accessibilityIdentifier("course-switcher")
+        .weiBeiChoicePanel(isPresented: $showsCourses) {
+            VStack(spacing: 0) {
+                CourseChoiceList(selected: store.courseWorkspaceCourseID) { id in
+                    showsCourses = false
+                    if let id { store.selectCourseWorkspaceCourse(id) }
+                }
+                if let course = store.courseWorkspaceCourse {
+                    Divider()
+                    HStack {
+                        Button(store.ui("课程设置…", "Course settings…")) {
+                            showsCourses = false
+                            courseManagementPresentation = CourseManagementPresentation(courseID: course.id)
+                        }
+                        Spacer()
+                        Button(store.ui("删除课程…", "Delete course…"), role: .destructive) {
+                            showsCourses = false
+                            coursePendingDeletion = course
+                        }.foregroundStyle(WeiBeiTheme.failure)
+                    }.buttonStyle(WeiBeiTextActionButtonStyle()).padding(8)
+                }
+            }
+        }.help(store.ui("选择课程", "Choose a course"))
         .accessibilityLabel(Text(store.ui("当前课程 \(title)，点按以切换", "Current course \(title), click to switch")))
     }
 

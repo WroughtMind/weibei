@@ -3,11 +3,13 @@ import WeiBeiCore
 
 struct AgentConnectionCardsView: View {
     @Binding var showsModelChoices: Bool
+    @Binding var addingConnection: Bool
+    @FocusState private var addButtonFocused: Bool
     @EnvironmentObject private var store: WorkspaceStore
     @ObservedObject private var oauthService = AgentAccountService.shared
 
     private struct UIState {
-        var addingCard = false, webSearchHover = false
+        var webSearchHover = false
         var keyEditProfileID: UUID? = nil, subscriptionDetailProfileID: UUID? = nil
         var keyDraft = "", sheetDraft = "", sheetError: String? = nil
         var editingEndpoint = false
@@ -27,19 +29,14 @@ struct AgentConnectionCardsView: View {
             Text(store.ui("连接", "Connections")).font(.system(size: 12, weight: .semibold)).foregroundStyle(WeiBeiTheme.tertiaryInk).padding(.bottom, 6)
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(store.agentCredentialProfiles) { connectionCard($0) }
-                Group {
-                    if ui.addingCard {
-                        AgentConnectionSetupView(onConnected: { ui.addingCard = false }, onCancel: { ui.addingCard = false })
-                    } else {
-                        Button { ui.addingCard = true } label: {
-                            Label(store.ui("添加连接", "Add Connection"), systemImage: "plus")
-                                .font(.system(size: 13, weight: .medium)).foregroundStyle(WeiBeiTheme.tertiaryInk)
-                                .frame(maxWidth: .infinity).frame(height: 52).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WeiBeiTheme.hairline.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                Button { addingConnection = true } label: {
+                    Label(store.ui("添加连接", "Add Connection"), systemImage: "plus")
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(WeiBeiTheme.tertiaryInk)
+                        .frame(maxWidth: .infinity).frame(height: 52).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).focused($addButtonFocused).accessibilityIdentifier("connection-add")
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WeiBeiTheme.hairline.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                .onChange(of: addingConnection) { _, isAdding in if !isAdding { addButtonFocused = true } }
             }
             .frame(maxWidth: 460, alignment: .leading)
         }
