@@ -10,6 +10,7 @@ struct ContextualContentPicker: View {
     @AppStorage("weibei.commonNoteCardTitle") private var commonNoteTitle = ""
     @AppStorage("weibei.commonCardColor") private var commonColor = -1
     @AppStorage(CourseCardPalette.preferenceKey) private var cardSaturation = CourseCardPalette.defaultSaturation
+    @State private var metadata = NoteListMetadata()
     @State private var search: String
     @State private var ui = (courseEntry: nil as CourseProjectEntryPresentation?, searchFocused: false, focusRequest: 0)
 
@@ -20,12 +21,12 @@ struct ContextualContentPicker: View {
     private func importFiles(into id: UUID?) { if isNote { store.importCourseNotesFromPanel(courseID: id) } else { store.importCourseMaterialsFromPanel(courseID: id) } }
     private func clearSearchAndRefocus() { (search, ui.focusRequest) = ("", ui.focusRequest + 1) }
 
-    private var groups: [(id: String, course: Course?, items: [StudyItem])] {
+    private func groups(in candidates: [StudyItem]) -> [(id: String, course: Course?, items: [StudyItem])] {
         var (byCourse, common) = ([UUID: [StudyItem]](), [StudyItem]())
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let items = store.allItems
-            .filter { courseContextItemMatches($0, kind: kind) && (query.isEmpty || store.itemMatchesLibrarySearch($0, query: query)) }
-            .map { ($0, store.noteListDisplayTitle(for: $0)) }.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }.map(\.0)
+        let items = candidates
+            .filter { query.isEmpty || store.itemMatchesLibrarySearch($0, query: query, in: metadata) }
+            .map { ($0, store.noteListDisplayTitle(for: $0, in: metadata)) }.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }.map(\.0)
         for item in items {
             for id in item.storage.ownerCourseID.map({ [$0] }) ?? store.courseMembershipIndex.courseIDs(for: item.id) { byCourse[id, default: []].append(item) }
             if case .common = item.storage { common.append(item) }
@@ -35,14 +36,15 @@ struct ContextualContentPicker: View {
     }
 
     var body: some View {
-        let groups = self.groups
+        let candidates = store.allItems.filter { courseContextItemMatches($0, kind: kind) }
+        let groups = groups(in: candidates)
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let mode = store.appearanceMode
         let glass = mode.isGlass
         let searchFill = Color(white: mode.isDark ? 0.13 : 0.96)
             .opacity(reduceTransparency ? 1 : 0.78)
         let filtering = !query.isEmpty
-        let hasAny = store.allItems.contains { courseContextItemMatches($0, kind: kind) }
+        let hasAny = !candidates.isEmpty
         let groupCount = store.courses.count + 1
         let coursesOnlyEmpty = !filtering && !hasAny && groupCount > 1
         let cards = ForEach(groups, id: \.id) { group in
@@ -113,6 +115,7 @@ struct ContextualContentPicker: View {
                 }
             }
         }
+        .modifier(NoteListLoader(items: candidates, metadata: $metadata))
         .background(WeiBeiTheme.paper).onAppear { if isNote && store.notePickerPresented { ui.searchFocused = true } }
         .sheet(item: $ui.courseEntry) { _ in CourseProjectEntrySheet(cancel: { ui.courseEntry = nil }, openCourse: { _ in ui.courseEntry = nil }).environmentObject(store) }
         .accessibilityIdentifier(isNote ? "contextual-note-picker" : "contextual-material-picker")
@@ -165,11 +168,11 @@ struct ContextualContentPicker: View {
                 Button { store.openContextualItem(item.id, kind: kind) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: isNote ? "note.text" : "doc.text").weiBeiText(12)
-                        Text(isNote ? store.noteListDisplayTitle(for: item) : store.displayTitle(for: item)).weiBeiText(13).lineLimit(2).multilineTextAlignment(.leading)
+                        Text(isNote ? store.noteListDisplayTitle(for: item, in: metadata) : store.displayTitle(for: item)).weiBeiText(13).lineLimit(2).multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help(store.noteListDisplayTitle(for: item) + "\n" + store.displaySubtitle(for: item))
+                .buttonStyle(.plain).help(store.noteListDisplayTitle(for: item, in: metadata) + "\n" + store.displaySubtitle(for: item))
                 .contextMenu {
                     if isNote { NotePDFExportMenuItem(itemID: item.id) }
                     if let id = course?.id { Button(store.ui("从本课程移除", "Remove from This Course")) { store.removeItem(item.id, fromCourseID: id) } }

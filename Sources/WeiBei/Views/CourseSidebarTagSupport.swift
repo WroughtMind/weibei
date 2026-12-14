@@ -1,7 +1,13 @@
-import Foundation
+import SwiftUI
 import WeiBeiCore
 
-private actor CourseSidebarTagParser { func tags(in markdown: String) -> [String]? { try? MarkdownTagSearch.cancellableTags(in: markdown) } }
+private actor CourseSidebarTagParser {
+    func metadata(in markdown: String, request: CourseSidebarTagRequest) -> CourseSidebarNoteMeta? {
+        guard let tags = try? MarkdownTagSearch.cancellableTags(in: markdown) else { return nil }
+        let title = NoteTabDisplayTitle.resolve(customTitle: request.customDisplayTitle, noteTitle: request.title, body: markdown)
+        return CourseSidebarNoteMeta(tags: tags, resolvedTitle: title.isEmpty || title == request.title ? nil : title)
+    }
+}
 
 @MainActor
 final class CourseSidebarTagState {
@@ -28,7 +34,9 @@ final class CourseSidebarTagState {
 
     func pruneCache(keeping itemIDs: Set<String>) { metaByItemID = metaByItemID.filter { itemIDs.contains($0.key) } }
     func clearCache() { metaByItemID.removeAll() }
-    func tags(in markdown: String) async -> [String]? { await parser.tags(in: markdown) }
+    func metadata(in markdown: String, request: CourseSidebarTagRequest) async -> CourseSidebarNoteMeta? {
+        await parser.metadata(in: markdown, request: request)
+    }
 }
 
 extension WorkspaceStore {
@@ -39,19 +47,75 @@ extension WorkspaceStore {
 
     func loadSidebarNoteMeta(for request: CourseSidebarTagRequest) async -> CourseSidebarNoteMeta? {
         if let cached = cachedSidebarNoteMeta(for: request) { return cached }
-        func matchingItem() -> StudyItem? {
+        func matches() -> Bool {
             guard (request.draftToken != nil) == (request.itemID == activeNoteItemID),
-                  let item = importedItems.first(where: { $0.id == request.itemID }),
-                  sidebarTagRequest(for: item, draftToken: request.draftToken) == request else { return nil }
-            return item
+                  let item = item(withID: request.itemID), item.isNotebookNote else { return false }
+            return sidebarTagRequest(for: item, draftToken: request.draftToken) == request
         }
-        guard matchingItem() != nil,
-              let markdown = await sidebarTagMarkdown(itemID: request.itemID), !Task.isCancelled,
-              let tags = await courseSidebarTags.tags(in: markdown), !Task.isCancelled,
-              let current = matchingItem() else { return nil }
-        let resolved = NoteTabDisplayTitle.resolve(customTitle: current.customDisplayTitle, noteTitle: current.title, body: markdown)
-        let meta = CourseSidebarNoteMeta(tags: tags, resolvedTitle: (resolved.isEmpty || resolved == current.title) ? nil : resolved)
+        guard matches(), let markdown = await sidebarTagMarkdown(itemID: request.itemID), !Task.isCancelled,
+              let meta = await courseSidebarTags.metadata(in: markdown, request: request), !Task.isCancelled, matches() else { return nil }
         courseSidebarTags.cache(meta, for: request)
         return meta
+    }
+}
+
+// A list owns its failures. Redrawing or filtering it must never start an editor load.
+struct NoteListMetadata: Equatable {
+    var loaded: [CourseSidebarTagRequest: CourseSidebarNoteMeta] = [:]
+    var failed: Set<CourseSidebarTagRequest> = []
+
+    @MainActor
+    func loading(_ requests: [CourseSidebarTagRequest], from store: WorkspaceStore) async -> Self? {
+        var next = Self()
+        for request in requests {
+            guard !Task.isCancelled else { return nil }
+            if let meta = loaded[request] ?? store.cachedSidebarNoteMeta(for: request) {
+                next.loaded[request] = meta
+            } else if failed.contains(request) {
+                next.failed.insert(request)
+            } else if let meta = await store.loadSidebarNoteMeta(for: request) {
+                next.loaded[request] = meta
+            } else {
+                next.failed.insert(request)
+            }
+        }
+        return Task.isCancelled ? nil : next
+    }
+}
+
+struct NoteListLoader: ViewModifier {
+    @EnvironmentObject private var store: WorkspaceStore
+    let items: [StudyItem]
+    @Binding var metadata: NoteListMetadata
+    @State private var retry = 0
+
+    private struct Load: Equatable {
+        let requests: [CourseSidebarTagRequest]
+        let retry: Int
+    }
+
+    func body(content: Content) -> some View {
+        let requests = items.compactMap(store.noteListRequest)
+        content
+            .task(id: Load(requests: requests, retry: retry)) {
+                if let next = await metadata.loading(requests, from: store), next != metadata { metadata = next }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let first = metadata.failed.first {
+                    let count = metadata.failed.count
+                    let name = count == 1 ? "「\(first.title)」" : store.ui("\(count) 份笔记", "\(count) notes")
+                    HStack(spacing: 8) {
+                        Text(store.ui("暂时无法读取\(name)的标题和标签", "Could not read the title or tags for \(name)."))
+                            .lineLimit(2).foregroundStyle(WeiBeiTheme.secondaryInk)
+                        Button(store.ui("重试", "Retry")) {
+                            metadata.failed.removeAll()
+                            retry &+= 1
+                        }
+                        .buttonStyle(.plain).foregroundStyle(WeiBeiTheme.accent)
+                        .accessibilityIdentifier("note-list-retry")
+                    }
+                    .weiBeiText(12).padding(10).frame(maxWidth: .infinity).background(WeiBeiTheme.paper)
+                }
+            }
     }
 }

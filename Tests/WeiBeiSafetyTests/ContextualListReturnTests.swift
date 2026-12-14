@@ -92,6 +92,132 @@ final class ContextualListReturnTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testUnreadableNoteDoesNotStartEditorLoadsAndRecoversOnRetryOrFileChange() async throws {
+        let fixture = try Fixture(name: "metadata")
+        defer { fixture.remove() }
+        let store = WorkspaceStore(workspaceDirectory: fixture.workspaceDirectory, selectionAskThreadDefaults: fixture.selectionAskThreadDefaults,
+                                   startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        try await store.configureCourseLibraryAsync(at: fixture.importsDirectory)
+        let course = try await store.createCourseInLibraryAsync(title: "测试")
+        let created = await store.createCourseNotebookNote(courseID: course, title: "笔记", markdown: "# 初稿", revealInWorkspace: false)
+        let id = try XCTUnwrap(created)
+        let item = try XCTUnwrap(store.item(withID: id))
+        let url = try XCTUnwrap(item.url)
+        let request = try XCTUnwrap(store.noteListRequest(for: item))
+        let invalid = Data([0xff, 0xfe, 0xff, 0xfd])
+        try invalid.write(to: url)
+        let loads = store.courseNoteLoadGenerationByItemID
+        var changes = 0
+        let observation = store.objectWillChange.sink { changes += 1 }
+        let result = await NoteListMetadata().loading([request], from: store)
+        var list = try XCTUnwrap(result)
+        XCTAssertEqual(list.failed, [request])
+        XCTAssertEqual(store.noteListDisplayTitle(for: item, in: list), item.title)
+        XCTAssertFalse(store.itemMatchesLibrarySearch(item, query: "#标签", in: list))
+        XCTAssertEqual(store.courseNoteLoadGenerationByItemID, loads)
+        XCTAssertEqual(changes, 0)
+        observation.cancel()
+        XCTAssertEqual(try Data(contentsOf: url), invalid)
+
+        try Data("# 重新读取\n#标签".utf8).write(to: url)
+        let unchanged = await list.loading([request], from: store)
+        XCTAssertEqual(unchanged, list, "Ordinary redraws must not retry the failed request")
+        list.failed.removeAll()
+        let retried = await list.loading([request], from: store)
+        list = try XCTUnwrap(retried)
+        XCTAssertTrue(list.failed.isEmpty)
+        XCTAssertEqual(store.noteListDisplayTitle(for: item, in: list), "重新读取")
+        XCTAssertTrue(store.itemMatchesLibrarySearch(item, query: "#标签", in: list))
+
+        try Data("# 外部改写后\n#新主题".utf8).write(to: url, options: .atomic)
+        let reconciled = await store.reconcileCourseFilesNow(courseID: course)
+        XCTAssertTrue(reconciled)
+        let updated = try XCTUnwrap(store.item(withID: id))
+        let fresh = try XCTUnwrap(store.noteListRequest(for: updated))
+        XCTAssertNotEqual(fresh, request)
+        let refreshed = await list.loading([fresh], from: store)
+        list = try XCTUnwrap(refreshed)
+        XCTAssertEqual(store.noteListDisplayTitle(for: updated, in: list), "外部改写后")
+        XCTAssertTrue(store.itemMatchesLibrarySearch(updated, query: "新主题", in: list))
+        XCTAssertFalse(store.itemMatchesLibrarySearch(updated, query: "#标签", in: list))
+    }
+
+    @MainActor
+    func testNoteListPrefersUnsavedDraftAndDoesNotReadCommonFileDuringRendering() async throws {
+        let fixture = try Fixture(name: "common-metadata")
+        defer { fixture.remove() }
+        let store = WorkspaceStore(workspaceDirectory: fixture.workspaceDirectory, selectionAskThreadDefaults: fixture.selectionAskThreadDefaults,
+                                   startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        let url = fixture.importsDirectory.appendingPathComponent("笔记.md")
+        let item = StudyItem(id: "common", title: "笔记", subtitle: url.lastPathComponent, kind: .markdown, urlPath: url.path,
+                             isSample: false, isNotebookNote: true, appearsInMaterials: true)
+        store.importedItems = [item]
+        let body = Data("# 磁盘标题\n#磁盘".utf8)
+        try body.write(to: url)
+        var list = NoteListMetadata()
+        XCTAssertEqual(store.noteListDisplayTitle(for: item, in: list), item.title)
+        XCTAssertFalse(store.itemMatchesLibrarySearch(item, query: "#磁盘", in: list))
+        func refresh() async throws -> NoteListMetadata {
+            let requests = [item].compactMap(store.noteListRequest)
+            let result = await list.loading(requests, from: store)
+            return try XCTUnwrap(result)
+        }
+        list = try await refresh()
+        XCTAssertEqual(store.noteListDisplayTitle(for: item, in: list), "磁盘标题")
+        XCTAssertTrue(store.itemMatchesLibrarySearch(item, query: "#磁盘", in: list))
+        let sidebar = CourseSidebarModel(store: store)
+        sidebar.updateQuery("#磁盘")
+        XCTAssertEqual(store.navigableItems.map(\.id), [item.id])
+        sidebar.stop()
+        XCTAssertEqual(store.navigableItems.map(\.id), [item.id], "Previous/next should keep following the active filter with the drawer closed")
+        store.setNoteDraft("# 未保存\n#draft", for: item.id)
+        list = try await refresh()
+        XCTAssertEqual(store.noteListDisplayTitle(for: item, in: list), "未保存")
+        XCTAssertTrue(store.itemMatchesLibrarySearch(item, query: "#DRAFT", in: list))
+        store.activeNotebookItemID = item.id
+        store.noteText = "# 当前编辑\n#当前"
+        list = try await refresh()
+        XCTAssertEqual(store.noteListDisplayTitle(for: item, in: list), "当前编辑")
+        store.noteText = "# 当前编辑\n#刚修改"
+        list = try await refresh()
+        XCTAssertTrue(store.itemMatchesLibrarySearch(item, query: "#刚修改", in: list))
+        XCTAssertFalse(store.itemMatchesLibrarySearch(item, query: "#当前", in: list))
+        XCTAssertEqual(try Data(contentsOf: url), body)
+    }
+
+    @MainActor
+    func testReaderSearchPublishesAfterUpdateAndRejectsSupersededRequests() async throws {
+        let (fixture, store, material, _, _) = try makeFixture()
+        defer { fixture.remove() }
+        store.openContextualItem(material.id, kind: .material)
+        let pane = store.paneState
+        store.readerSearch = "word"
+        let hit = ReaderSearchResult(id: 0, pageIndex: 0, preview: "word")
+        func drain() async { await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } } }
+        func report(_ index: Int) {
+            ReaderSearchBridge(store: store, material: material).onResults("word", [hit], index)
+        }
+        report(-1)
+        XCTAssertTrue(pane.readerSearchResults.isEmpty)
+        await drain()
+        XCTAssertEqual(pane.readerSearchResults, [hit])
+        pane.selectReaderSearchResult(0)
+        report(0)
+        pane.returnToReaderSearchOrigin()
+        await drain()
+        XCTAssertEqual(pane.readerSearchResultIndex, -1)
+        report(0)
+        store.readerSearch = "another"
+        await drain()
+        XCTAssertEqual(pane.readerSearchResultIndex, -1)
+        store.readerSearch = "word"
+        report(0)
+        store.selectedItemID = nil
+        await drain()
+        XCTAssertEqual(pane.readerSearchResultIndex, -1)
+    }
+
     /// 文稿区/笔记区解耦:在文稿侧选中一篇笔记(selectMeasured opensNotebook:false,
     /// 与 openContextualItem(.material) 同路径)不应牵引笔记窗格;点列表按钮也不清掉文稿区选择。
     @MainActor

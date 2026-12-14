@@ -84,7 +84,8 @@ final class CourseSidebarModel: ObservableObject {
         rebuildTask?.cancel()
         transientNoteMeta.removeAll()
         itemsByID.removeAll()
-        store?.clearSidebarTagCache()
+        // Previous/next material still uses the library filter after the drawer closes.
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { store?.clearSidebarTagCache() }
         (rebuildTask, store) = (nil, nil)
     }
 

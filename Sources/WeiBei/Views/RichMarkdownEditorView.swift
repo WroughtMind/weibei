@@ -760,6 +760,7 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         }
 
         func setMarkdown(_ text: String) {
+            readerWebSearchSession.resetQuery()
             resetFinalizedRender()
             webMarkdown = text
             callEditorStrings("setMarkdown", text)
@@ -797,6 +798,7 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         func callEditorStrings(_ method: String, _ args: String...) { callEditor(method, args.map(ReaderWebSearch.json).joined(separator: ", ")) }
         func setEditable(_ editable: Bool) { dispatchSession(.setEditable, payload: NoteEditorEditablePayload(editable: editable)) }
         func setDocumentID(_ id: String) {
+            readerWebSearchSession.resetQuery()
             lastActiveHeadingIndex = nil
             callEditorStrings("setDocumentID", id)
         }
