@@ -36,7 +36,8 @@ extension WorkspaceStore {
     }
     func saveComposerDraft(_ draft: String, for sessionID: UUID?) {
         guard let sessionID else { return }
-        if !draft.isEmpty { discardComposerPrediction(in: sessionID) }
+        // A typed draft hides the current suggestion. Only cancel work that has not finished yet.
+        if !draft.isEmpty, agentRuns[sessionID]?.composerSuggestion == nil { discardComposerPrediction(in: sessionID) }
         sessionDrafts.textBySession[sessionID] = draft
         if sessionID == activeStudySessionID {
             pendingComposerDraft = draft

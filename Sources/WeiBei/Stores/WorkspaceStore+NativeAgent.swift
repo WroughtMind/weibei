@@ -81,6 +81,7 @@ extension WorkspaceStore {
 
     func acceptComposerSuggestion(_ suggestion: AgentComposerSuggestion, in chatID: UUID) -> Bool {
         guard composerSuggestion(in: chatID) == suggestion else { return false }
+        discardComposerPrediction(in: chatID)
         replaceComposerDraft(suggestion.text, for: chatID)
         return true
     }

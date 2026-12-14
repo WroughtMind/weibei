@@ -49,7 +49,8 @@ struct ComposerView: View {
                             text: editorDraft, measuredHeight: $ui.editorHeight, active: $ui.editorActive, focused: focused,
                             fontSize: fontSize, lineLimit: lineLimit, focusRequest: ui.focusRequest, appearanceMode: store.appearanceMode,
                             accessibilityLabel: prompt, acceptSuggestion: suggestion.map { c in { acceptSuggestion(c) } }, submit: commitAndSubmit
-                        ).frame(maxWidth: .infinity).frame(height: textHeight).accessibilityIdentifier("agent-composer-compact")
+                        ).frame(maxWidth: .infinity).frame(height: textHeight, alignment: .topLeading)
+                            .accessibilityIdentifier("agent-composer-compact")
                     }
                     .padding(.vertical, verticalPadding).padding(.trailing, textTrailing).padding(.horizontal, horizontalPadding)
                     .frame(maxWidth: .infinity, minHeight: max(height, reservedH), alignment: .leading)
