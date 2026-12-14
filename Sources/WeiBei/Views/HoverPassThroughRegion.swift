@@ -16,7 +16,12 @@ struct ToolbarHoverRegion: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onHover { pointerChanged(.controls, inside: $0) }
+            .onHover { inside in
+                // Pane probes track the whole surface, including native buttons.
+                // A tab removed under the pointer can lose SwiftUI's exit event.
+                // Only the full-screen workspace bar needs a separate edge handoff.
+                if activationHeight == nil { pointerChanged(.controls, inside: inside) }
+            }
             .allowsHitTesting(controlsInteractive)
             .background(alignment: .top) {
                 // Hidden tabs are document space. Once revealed, the whole surface
