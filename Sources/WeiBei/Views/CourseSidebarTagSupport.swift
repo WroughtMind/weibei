@@ -112,7 +112,7 @@ struct NoteListLoader: ViewModifier {
                             retry &+= 1
                         }
                         .buttonStyle(.plain).foregroundStyle(WeiBeiTheme.accent)
-                        .accessibilityIdentifier("note-list-retry")
+                        .accessibilityIdentifier("note-list-retry").background(DemoPoint(name: "demo-retry").allowsHitTesting(false))
                     }
                     .weiBeiText(12).padding(10).frame(maxWidth: .infinity).background(WeiBeiTheme.paper)
                 }

@@ -785,6 +785,7 @@ private struct UnifiedTopBarView: View {
                         .weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.secondaryInk)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).frame(height: 34)
                 }
+                .background(DemoPoint(name: "demo-back").allowsHitTesting(false))
                 .accessibilityLabel(Text(store.ui("回到查找前的阅读位置", "Return to reading position before search")))
             }
         }
@@ -822,6 +823,7 @@ private struct UnifiedTopBarView: View {
                                 highlightedPreview(result).weiBeiText(12).lineLimit(2).multilineTextAlignment(.leading)
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 7)
                             }
+                            .background(DemoPoint(name: "demo-match-" + String(index)).allowsHitTesting(false))
                             .id(result.id)
                         }
                     }
