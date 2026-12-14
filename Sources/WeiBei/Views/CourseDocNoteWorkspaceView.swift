@@ -3,6 +3,7 @@ import WeiBeiCore
 
 struct CourseDocNoteWorkspaceView: View {
     @EnvironmentObject private var store: WorkspaceStore
+    @State private var metadata = NoteListMetadata()
     @Binding var lens: CourseRelationLens
     let search: String
     @Binding var selectedNoteID: String?
@@ -43,7 +44,7 @@ struct CourseDocNoteWorkspaceView: View {
                     allowsWorkspaceScopes: false
                 )
             } else {
-                listWorkspace
+                listWorkspace.modifier(NoteListLoader(items: notes, metadata: $metadata))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -164,7 +165,7 @@ struct CourseDocNoteWorkspaceView: View {
             }
             CourseWorkspaceRow(
                 icon: kind == .notes ? "note.text" : item.kind.systemImage,
-                title: store.noteListDisplayTitle(for: item),
+                title: store.noteListDisplayTitle(for: item, in: metadata),
                 detail: itemDetail(item),
                 status: relationCountLabel(for: item, kind: kind),
                 selected: kind == .materials ? item.id == selectedMaterialID : item.id == selectedNoteID
@@ -224,7 +225,7 @@ struct CourseDocNoteWorkspaceView: View {
 
     private func filter(_ items: [StudyItem]) -> [StudyItem] {
         guard !cleanedSearch.isEmpty else { return items }
-        return items.filter { store.itemMatchesLibrarySearch($0, query: cleanedSearch) || $0.id.localizedCaseInsensitiveContains(cleanedSearch) }
+        return items.filter { store.itemMatchesLibrarySearch($0, query: cleanedSearch, in: metadata) || $0.id.localizedCaseInsensitiveContains(cleanedSearch) }
     }
 
     private func itemDetail(_ item: StudyItem) -> String {

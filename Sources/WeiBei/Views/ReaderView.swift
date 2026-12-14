@@ -1087,7 +1087,7 @@ struct ReaderView: View {
                         PDFReaderRepresentable(
                             url: url, contentRevision: item.contentRevision, browseMode: pdf.browseMode,
                             restorationRequest: activePDFRestorationRequest, onRestorationFinished: finishPDFRestoration,
-                            search: searchBridge(for: item.id), searchTargetPageIndex: store.readerSourceHighlightPageIndex,
+                            search: ReaderSearchBridge(store: store, material: item), searchTargetPageIndex: store.readerSourceHighlightPageIndex,
                             appearanceMode: store.appearanceMode, adaptsDocumentColors: store.adaptImportedDocumentColors,
                             hidesHostedDocument: store.materialPickerPresented || (bilingualPDFPage != nil && !pdfSearchActive),
                             pageIndex: Binding(get: { pdf.pageIndex }, set: { page in
@@ -1139,7 +1139,7 @@ struct ReaderView: View {
         onPlainTextPositionChange: @escaping (Int) -> Void = { _ in }
     ) -> WebReaderRepresentable {
         WebReaderRepresentable(
-            html: html, htmlLoadID: htmlLoadID, url: url, contentRevision: item.contentRevision, search: searchBridge(for: item.id),
+            html: html, htmlLoadID: htmlLoadID, url: url, contentRevision: item.contentRevision, search: ReaderSearchBridge(store: store, material: item),
             appearanceMode: store.appearanceMode, adaptsDocumentColors: url != nil ? store.adaptImportedDocumentColors : nil,
             hidesHostedDocument: store.materialPickerPresented, onResourceIssuesChange: { self.html.resourceIssues = $0 },
             contentRailTarget: url != nil ? self.html.contentRailTarget : nil,
@@ -1151,14 +1151,6 @@ struct ReaderView: View {
             onDocumentTap: clearHighlight, onPlainTextPositionChange: onPlainTextPositionChange,
             translationContext: translationContext, onTranslationStatus: { tr.webStatus = $0 },
             interfaceLanguage: store.interfaceLanguage, onSelectionChange: updateDocumentSelection
-        )
-    }
-
-    private func searchBridge(for materialID: String) -> ReaderSearchBridge {
-        ReaderSearchBridge(
-            query: store.effectiveReaderSearch, navigationRequest: paneState.readerSearchNavigationRequest,
-            requestedIndex: paneState.readerSearchRequestedIndex, sessionID: paneState.readerSearchSessionID,
-            returnRequest: paneState.readerSearchReturnRequest, onResults: { reportSearchResults($0, $1, $2, for: materialID) }
         )
     }
 
@@ -1177,7 +1169,7 @@ struct ReaderView: View {
                         readerSearchNavigationRequest: paneState.readerSearchNavigationRequest, readerSearchRequestedIndex: paneState.readerSearchRequestedIndex,
                         readerSearchSessionID: paneState.readerSearchSessionID, readerSearchReturnRequest: paneState.readerSearchReturnRequest,
                         readerLocationID: store.readerTargetLocationID, readerLocationRequestID: store.readerTargetLocationRequestID,
-                        onReaderSearchResults: { reportSearchResults($0, $1, $2, for: item.id) },
+                        onReaderSearchResults: ReaderSearchBridge(store: store, material: item).onResults,
                         appearanceMode: store.appearanceMode, interfaceLanguage: store.interfaceLanguage, hidesHostedDocument: store.materialPickerPresented,
                         onSelectionChange: updateDocumentSelection, onAskAgentWithSelection: updateDocumentSelection,
                         onReaderLocationApplied: { store.consumeReaderHTMLLocationRequest($0) },
@@ -1204,7 +1196,7 @@ struct ReaderView: View {
                         }
                     } else {
                         SelectablePlainTextReader(
-                            text: text, search: searchBridge(for: item.id),
+                            text: text, search: ReaderSearchBridge(store: store, material: item),
                             appearanceMode: store.appearanceMode, hidesHostedDocument: store.materialPickerPresented,
                             underlineSnippets: asked.map(\.selectionText), readingPosition: position,
                             onDocumentTap: clearHighlight, onSelectionChange: updateDocumentSelection
@@ -1238,11 +1230,6 @@ struct ReaderView: View {
             title: title ?? store.ui("无法读取资料", "Could not read material"), detail: detail, systemImage: "exclamationmark.triangle",
             action: revealURL.map { url in (store.ui("在访达中显示", "Reveal in Finder"), { store.revealMaterialFileInFinder(url) }) }
         )
-    }
-
-    private func reportSearchResults(_ query: String, _ results: [ReaderSearchResult], _ index: Int, for materialID: String) {
-        guard store.selectedMaterialItem?.id == materialID, ReaderSearch.cleaned(store.readerSearch) == query else { return }
-        paneState.adoptReaderSearchResults(results, reportedIndex: index, query: query, materialID: materialID)
     }
 
     static let gb18030TextEncoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
@@ -1349,6 +1336,24 @@ enum PDFBrowseMode: String, CaseIterable, Identifiable {
 struct ReaderSearchBridge {
     var query = "", navigationRequest = 0, requestedIndex = 0, sessionID = 0, returnRequest = 0
     var onResults: (String, [ReaderSearchResult], Int) -> Void = { _, _, _ in }
+}
+
+extension ReaderSearchBridge {
+    @MainActor
+    init(store: WorkspaceStore, material: StudyItem) {
+        let pane = store.paneState, id = material.id, revision = material.contentRevision
+        let session = pane.readerSearchSessionID, navigation = pane.readerSearchNavigationRequest, back = pane.readerSearchReturnRequest
+        self.init(query: store.effectiveReaderSearch, navigationRequest: navigation, requestedIndex: pane.readerSearchRequestedIndex,
+                  sessionID: session, returnRequest: back) { [weak store] query, results, index in
+            // Native readers can report synchronously from a SwiftUI update.
+            DispatchQueue.main.async {
+                guard let store, let current = store.selectedMaterialItem, current.id == id, current.contentRevision == revision,
+                      ReaderSearch.cleaned(store.readerSearch) == query, pane.readerSearchSessionID == session,
+                      pane.readerSearchNavigationRequest == navigation, pane.readerSearchReturnRequest == back else { return }
+                pane.adoptReaderSearchResults(results, reportedIndex: index, query: query, materialID: id)
+            }
+        }
+    }
 }
 
 private struct ReaderSearchCursor {
@@ -1926,10 +1931,8 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
                 else if let page = view.document?.page(at: hit.pageIndex) { view.go(to: hit.bounds, on: page) }
             }
             if step.returned {
-                if let origin = searchOrigin {
-                    view.go(to: origin)
-                    if let page = origin.page, let idx = view.document?.index(for: page), idx != NSNotFound { pageIndex.wrappedValue = idx }
-                }
+                // The page-change observer publishes the actual page for this document.
+                if let origin = searchOrigin { view.go(to: origin) }
                 searchOrigin = nil
             }
             let results = searchHits.enumerated().map {
@@ -2428,7 +2431,11 @@ enum ReaderWebSearch {
 @MainActor
 final class ReaderWebSearchSession {
     private var cursor = ReaderSearchCursor(), hasOrigin = false, results: [ReaderSearchResult] = []
-    func resetQuery() { cursor.query = "" }
+    private var generation = 0
+    func resetQuery() {
+        generation &+= 1
+        (cursor.query, cursor.resultIndex, hasOrigin, results) = ("", -1, false, [])
+    }
 
     func apply(_ search: ReaderSearchBridge, root: String, in view: WKWebView, latestSearch: @escaping () -> ReaderSearchBridge) {
         guard let step = cursor.advance(query: search.query, navigationRequest: search.navigationRequest,
@@ -2440,13 +2447,15 @@ final class ReaderWebSearchSession {
             hasOrigin = true
             return search.onResults(step.query, results, idx)
         }
-        let shouldRestore = step.returned && hasOrigin, navReq = search.navigationRequest
+        generation &+= 1
+        let request = generation, shouldRestore = step.returned && hasOrigin
         if step.returned { hasOrigin = false }
         view.evaluateJavaScript(ReaderWebSearch.script(query: step.query, root: root)) { [weak self, weak view] value, _ in
-            guard let self, let view else { return }
+            guard let self, let view, self.generation == request else { return }
             let current = latestSearch()
-            if shouldRestore, current.navigationRequest == navReq { view.evaluateJavaScript(ReaderWebSearch.restoreOrigin()) }
-            guard ReaderSearch.cleaned(current.query) == step.query else { return }
+            guard ReaderSearch.cleaned(current.query) == step.query, current.sessionID == search.sessionID,
+                  current.navigationRequest == search.navigationRequest, current.returnRequest == search.returnRequest else { return }
+            if shouldRestore { view.evaluateJavaScript(ReaderWebSearch.restoreOrigin()) }
             self.results = ReaderWebSearch.results(from: value)
             current.onResults(step.query, self.results, self.cursor.resultIndex)
         }

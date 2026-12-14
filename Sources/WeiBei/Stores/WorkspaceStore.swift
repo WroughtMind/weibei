@@ -145,7 +145,8 @@ final class WorkspaceStore: ObservableObject {
     @Published var libraryPlacementInFlight = false
     @Published var courseItemMemberships: [CourseItemMembership] = [] { didSet { (courseMembershipIndex, membershipIndicesByCourseItemCache) = (CourseItemMemberships(values: courseItemMemberships), nil) } }
     @Published var activeCourseID: UUID? { willSet { if activeCourseID != newValue { commitCurrentReaderLocation() } } }
-    @Published var noteText = ""
+    @Published var noteText = "" { didSet { noteTextToken = UUID() } }
+    private var noteTextToken = UUID()
     @Published var noteEditorRecoveryConflictsByItemID: [String: NoteEditorRecoveryConflict] = [:]
     var noteEditorConflictProbeDocumentID: String?, latestNoteEditorSnapshot: (documentID: String, digest: String, baseDigest: String, revision: UInt64)?, noteEditorRecoveryRequestIDs: [String: UUID] = [:], noteEditorSnapshotPersistenceTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     let noteRecoveryStore = NoteRecoveryStore()
@@ -1342,39 +1343,37 @@ final class WorkspaceStore: ObservableObject {
     var brandLatinName: String { "WeiBei" }
     func ui(_ chinese: String, _ english: String) -> String { interfaceLanguage.text(chinese, english) }
     func displayTitle(for item: StudyItem) -> String { item.title }
-    func noteListDisplayTitle(for item: StudyItem) -> String {
+    func noteListRequest(for item: StudyItem) -> CourseSidebarTagRequest? {
+        guard item.isNotebookNote else { return nil }
+        return sidebarTagRequest(for: item, draftToken: item.id == activeNoteItemID ? noteTextToken : nil)
+    }
+    private func noteMetadata(for item: StudyItem, in list: NoteListMetadata?) -> CourseSidebarNoteMeta? {
+        guard let request = noteListRequest(for: item) else { return nil }
+        return list?.loaded[request] ?? cachedSidebarNoteMeta(for: request)
+    }
+    func noteListDisplayTitle(for item: StudyItem, in list: NoteListMetadata? = nil) -> String {
         guard item.isNotebookNote else { return item.title }
         if let custom = NoteTabDisplayTitle.normalizedCustomTitle(item.customDisplayTitle) { return custom }
-        let resolved = NoteTabDisplayTitle.resolve(customTitle: item.customDisplayTitle, noteTitle: item.title, body: noteMarkdownText(for: item))
-        return resolved.isEmpty ? item.title : resolved
+        if list == nil, item.id == activeNoteItemID {
+            return NoteTabDisplayTitle.resolve(customTitle: nil, noteTitle: item.title, body: noteText)
+        }
+        return noteMetadata(for: item, in: list)?.resolvedTitle ?? item.title
     }
     func displaySubtitle(for item: StudyItem) -> String { fileMissingSinceByItemID[item.id] != nil ? ui("文件不存在", "File missing") : item.subtitle }
     func sidebarTagMarkdown(itemID: String) async -> String? {
         guard let item = item(withID: itemID), item.isNotebookNote else { return nil }
-        if case .common = item.storage, item.editsBackingMarkdownFile, item.importedFileIdentity == nil,
-           activeNoteItemID != item.id, notesByItemID[item.id] == nil, loadedCourseNoteTextByItemID[item.id] == nil,
-           let url = item.url?.standardizedFileURL, let identity = importedFileIdentityResolver(url),
-           let result = try? await courseProjectFileWorker.readMarkdown(at: url, expectedIdentity: identity) {
-            guard let current = self.item(withID: item.id), current.importedFileIdentity == nil,
-                  current.url?.standardizedFileURL == url, importedFileIdentityResolver(url)?.matchesAcrossVolumeDrift(identity) == true else { return nil }
-            return result.markdown
-        }
-        return try? await agentActionNoteMarkdown(item)
+        if activeNoteItemID == itemID { return noteText }
+        if let draft = notesByItemID[itemID] { return draft }
+        guard item.editsBackingMarkdownFile else { return defaultNote(for: item) }
+        // A preview must not change the editor's file identity, baseline or error state.
+        return try? await readNoteBackingMarkdown(item, refreshTracking: false)
     }
-    func itemMatchesLibrarySearch(_ item: StudyItem, query: String) -> Bool {
-        noteListDisplayTitle(for: item).localizedCaseInsensitiveContains(query) || item.title.localizedCaseInsensitiveContains(query)
-            || displaySubtitle(for: item).localizedCaseInsensitiveContains(query) || item.kind.label(language: interfaceLanguage).localizedCaseInsensitiveContains(query)
-            || (item.isNotebookNote && MarkdownTagSearch.matches(query: query, in: noteMarkdownText(for: item)))
-    }
-    private func noteMarkdownText(for item: StudyItem) -> String {
-        if item.id == activeNoteItemID { return noteText }
-        if let cached = notesByItemID[item.id] { return cached }
-        if case .courseOwned = item.storage {
-            if let loaded = loadedCourseNoteTextByItemID[item.id] { return loaded }
-            scheduleCourseNoteLoad(item)
-            return ""
-        }
-        return item.editsBackingMarkdownFile ? (item.url.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "") : ""
+    func itemMatchesLibrarySearch(_ item: StudyItem, query: String, in list: NoteListMetadata? = nil) -> Bool {
+        if noteListDisplayTitle(for: item, in: list).localizedCaseInsensitiveContains(query) || item.title.localizedCaseInsensitiveContains(query)
+            || displaySubtitle(for: item).localizedCaseInsensitiveContains(query) || item.kind.label(language: interfaceLanguage).localizedCaseInsensitiveContains(query) { return true }
+        guard item.isNotebookNote else { return false }
+        if list == nil, item.id == activeNoteItemID { return MarkdownTagSearch.matches(query: query, in: noteText) }
+        return MarkdownTagSearch.matches(query: query, tags: noteMetadata(for: item, in: list)?.tags ?? [])
     }
     private func loadedAgentNoteText(for item: StudyItem) -> String? { item.isNotebookNote ? (item.id == activeNoteItemID ? noteText : (notesByItemID[item.id] ?? loadedCourseNoteTextByItemID[item.id])) : nil }
     private func agentToolNoteText(for item: StudyItem, editorText: String? = nil) -> String? {

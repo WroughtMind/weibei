@@ -62,7 +62,7 @@ struct WorkspaceFileDropBridge: UIViewRepresentable {
             dropView?.removeInteraction(fileDropInteraction)
             if isRegistered { CatalystDesktopWindow.shared.unregisterFileDrop(id: registrationID) }
             (dropView, registeredToolbar, isRegistered) = (nil, nil, false)
-            isTargeted?.wrappedValue = false
+            if isTargeted?.wrappedValue == true { isTargeted?.wrappedValue = false }
         }
 
         func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {

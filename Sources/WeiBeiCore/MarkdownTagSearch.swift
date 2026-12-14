@@ -9,11 +9,15 @@ public enum MarkdownTagSearch {
         .decimalNumber, .letterNumber, .otherNumber,
     ]
 
-    public static func matches(query rawQuery: String, in markdown: String) -> Bool {
+    public static func matches(query: String, in markdown: String) -> Bool {
+        matches(query: query, tags: tags(in: markdown))
+    }
+
+    public static func matches(query rawQuery: String, tags: [String]) -> Bool {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: hashSet)
         guard !query.isEmpty else { return false }
         let lowerQuery = query.lowercased()
-        return tags(in: markdown).contains { $0.dropFirst().lowercased().contains(lowerQuery) }
+        return tags.contains { $0.dropFirst().lowercased().contains(lowerQuery) }
     }
 
     public static func tags(in markdown: String) -> [String] { tags(in: markdown, cancellationCheck: {}) }
