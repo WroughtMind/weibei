@@ -548,6 +548,7 @@ enum CatalystBusinessCheck {
                 }
                 let scene = try unwrap(allScenes().first { $0.titlebar?.toolbar?.identifier == "weibei.workspace" }, "workspace window unavailable")
                 let window = try unwrap(scene.keyWindow, "workspace window unavailable")
+                try await runReaderSwitch(store, window, root)
                 let notesURL = root.appendingPathComponent("阅读提纲.txt"), pdfURL = root.appendingPathComponent("阅读讲义.pdf")
                 try "阅读提纲".write(to: notesURL, atomically: true, encoding: .utf8)
                 try writeReadingCheckPDF(at: pdfURL)
@@ -1047,6 +1048,81 @@ enum CatalystBusinessCheck {
             !scene.isFullScreen && bridge.fullScreenWindowStateForCheck()["workspace_exited_full_screen"] == true
         }
         return (state, fullScreenReaderHover, singleReaderHover)
+    }
+
+    private static func runReaderSwitch(_ store: WorkspaceStore, _ window: UIWindow, _ root: URL) async throws {
+        store.setInterfaceTextScale(.large)
+        var ids: [String] = []
+        for (index, title) in ["01 · 市场与选择", "02 · 价格与信号", "03 · 供给与需求", "04 · 网络效应"].enumerated() {
+            let url = root.appendingPathComponent(title + ".pdf")
+            let count = [3, 5, 110, 99][index]
+            try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 800, height: 450)).writePDF(to: url) { ctx in
+                for page in 1...count {
+                    ctx.beginPage()
+                    let ink = UIColor(red:0.10, green:0.19, blue:0.23, alpha:1)
+                    let tint = index == 3 ? UIColor(red:0.13, green:0.43, blue:0.40, alpha:1) : UIColor(red:0.65, green:0.31, blue:0.16, alpha:1)
+                    func line(_ text:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat,_ color:UIColor, _ weight:UIFont.Weight) {
+                        (text as NSString).draw(at:CGPoint(x:x,y:y),withAttributes:[.font:UIFont.systemFont(ofSize:size,weight:weight),.foregroundColor:color])
+                    }
+                    tint.setFill()
+                    ctx.cgContext.fill(CGRect(x:64,y:111,width:44,height:4))
+                    line("ECONOMICS     /     阅读练习",64,76,13,tint,.semibold)
+                    line(page == 1 ? title : "用户越多，价值越大？",64,147,39,ink,.bold)
+                    line(index == 3 ? (page == 1 ? "从通信网络看用户之间的相互影响" : "新增一位用户，既有用户也多了一位可以联系的人。") : "市场价格如何协调买卖双方的选择",64,219,18,ink,.regular)
+                    line("课堂讲义     /     示例文稿",64,365,13,tint,.medium)
+                    line("\(page)   /   \(count)",670,365,13,tint,.semibold)
+                }
+            }
+            let file = try await importHoverMaterial(url, into: store)
+            ids.append(file.id)
+            if index < 3 { store.openContextualItem(file.id, kind:.material) }
+        }
+        defer { ids.reversed().forEach { store.closeReaderTab($0) } }
+        store.paneState.setDocumentPanes(reader:true, agent:false, notes:false)
+        func reader(_ count: Int) -> PDFView? {
+            first(PDFView.self, in:window) { $0.currentPage != nil && $0.document?.pageCount == count }
+        }
+        func moveToToolbar() async throws {
+            try await until("toolbar mounted") { byID("READ-title-hover",in:window)?.bounds.isEmpty == false }
+            let probe = try unwrap(byID("READ-title-hover",in:window),"title missing")
+            let r = rect(probe,in:window)
+            try await sendWorkspacePointer(to:CGPoint(x:r.midX,y:r.midY))
+            try await until("document tools ready") { try await el("contextual-material-list-button")?["enabled"] == "true" }
+        }
+        try await until("first PDF") { reader(110) != nil }
+        try await sendWorkspacePointer(to:CGPoint(x:window.bounds.midX,y:window.bounds.midY))
+        try Data().write(to:LabMetrics.directory.appendingPathComponent("demo-start"))
+        try await until("recording") { FileManager.default.fileExists(atPath:LabMetrics.directory.appendingPathComponent("demo-running").path) }
+        try await sleep(800)
+        try await moveToToolbar()
+        try await sleep(600)
+        _ = try await ui("click-control-center","contextual-material-list-button")
+        try await until("material list") { store.materialPickerPresented }
+        let row = "demo-" + ids[3]
+        try await until("second PDF in picker") { try await el(row)?["enabled"] == "true" }
+        try await sleep(850)
+        _ = try await ui("click-control-center",row)
+        try await until("second PDF replaces first") { store.selectedItemID == ids[3] && !store.materialPickerPresented && reader(99) != nil }
+        try await sleep(900)
+        try await moveToToolbar()
+        try await sleep(750)
+        let start = store.adaptImportedDocumentColors
+        _ = try await ui("click-control-center","reader-document-colors-button")
+        try await until("color toggle after switching") { store.adaptImportedDocumentColors != start }
+        try await sleep(650)
+        _ = try await ui("click-control-center","reader-document-colors-button")
+        try await until("restore colors") { store.adaptImportedDocumentColors == start }
+        try await sendWorkspacePointer(to:CGPoint(x:window.bounds.midX,y:window.bounds.midY))
+        let view = try unwrap(reader(99),"second PDF not available")
+        let next = try unwrap(view.document?.page(at:1),"second page unavailable")
+        view.go(to:next)
+        try await until("page two") { view.currentPage == next }
+        try await sleep(650)
+        try await moveToToolbar()
+        try await sleep(1000)
+        try Data().write(to:LabMetrics.directory.appendingPathComponent("demo-stop"))
+        try await until("recording complete") { FileManager.default.fileExists(atPath:LabMetrics.directory.appendingPathComponent("demo-done").path) }
+        store.setInterfaceTextScale(.standard)
     }
 
     private static func writeReadingCheckPDF(at url: URL) throws {

@@ -169,7 +169,7 @@ struct ContextualContentPicker: View {
                         Spacer(minLength: 0)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help(store.noteListDisplayTitle(for: item) + "\n" + store.displaySubtitle(for: item))
+                .accessibilityIdentifier("demo-" + item.id).buttonStyle(.plain).help(store.noteListDisplayTitle(for: item) + "\n" + store.displaySubtitle(for: item))
                 .contextMenu {
                     if isNote { NotePDFExportMenuItem(itemID: item.id) }
                     if let id = course?.id { Button(store.ui("从本课程移除", "Remove from This Course")) { store.removeItem(item.id, fromCourseID: id) } }
