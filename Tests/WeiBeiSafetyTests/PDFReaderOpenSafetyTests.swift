@@ -7,6 +7,46 @@ import XCTest
 
 final class PDFReaderOpenSafetyTests: XCTestCase {
     @MainActor
+    func testPDFSwitchDoesNotWriteReaderStateDuringLayout() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = dir.appendingPathComponent("first.pdf"), second = dir.appendingPathComponent("second.pdf")
+        let document = PDFDocument()
+        document.insert(PDFPage(), at: 0)
+        XCTAssertTrue(document.write(to: first))
+        document.insert(PDFPage(), at: 1)
+        XCTAssertTrue(document.write(to: second))
+
+        var layingOut = false
+        let loaded = expectation(description: "Replacement PDF published its actual page count")
+        loaded.assertForOverFulfill = false
+        func reader(_ url: URL) -> PDFReaderRepresentable {
+            PDFReaderRepresentable(
+                url: url, browseMode: .scroll, onRestorationFinished: { _, _, _ in },
+                appearanceMode: .paper, adaptsDocumentColors: false,
+                pageIndex: Binding(get: { 0 }, set: { _ in XCTAssertFalse(layingOut, "page index written during layout") }),
+                pageCount: Binding(get: { 0 }, set: { count in
+                    XCTAssertFalse(layingOut, "page count written during layout")
+                    if count == 2 { loaded.fulfill() }
+                }),
+                railTargetPageIndex: .constant(nil),
+                onSelectableTextChange: { _ in XCTAssertFalse(layingOut, "text availability written during layout") },
+                onSelectionChange: { _, _, _, _ in }
+            )
+        }
+        layingOut = true
+        let host = NSHostingView(rootView: reader(first))
+        host.frame = NSRect(x: 0, y: 0, width: 600, height: 800)
+        host.layoutSubtreeIfNeeded()
+        host.rootView = reader(second)
+        host.layoutSubtreeIfNeeded()
+        layingOut = false
+        await fulfillment(of: [loaded], timeout: 5)
+        withExtendedLifetime(host) {}
+    }
+
+    @MainActor
     func testCrossPageSelectionRetainsBothPagesAndRemarkGeometryRefreshes() throws {
         let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 600))
         text.string = "A complete selected passage on this page."
