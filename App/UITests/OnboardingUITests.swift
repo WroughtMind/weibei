@@ -157,6 +157,9 @@ final class OnboardingUITests: XCTestCase {
                 start.press(forDuration: 0.1, thenDragTo: end)
             case "copy-selection":
                 app.typeKey("c", modifierFlags: .command)
+            case "check-updates":
+                app.menuBars.firstMatch.menuBarItems["魏碑"].click()
+                app.menuItems[id].click()
             case "click-control-center":
                 let window = app.windows.matching(identifier: "SceneWindow").firstMatch
                 guard window.exists, element.exists, element.isEnabled, !element.frame.isEmpty else {

@@ -407,6 +407,65 @@ enum CatalystBusinessCheck {
         }
     }
 
+    private static func verifyUpdateToolbar(_ store: WorkspaceStore, window: UIWindow, endpoint: String) async throws -> [String: CGFloat] {
+        let toolbar = try unwrap(window.windowScene?.titlebar?.toolbar, "workspace toolbar unavailable")
+        let updates = AppDelegate.updates, center = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+        let button = "workspace-update"
+        func state() -> [String: String] { bridge.toolbarAutoHideStateForCheck(toolbar: toolbar) }
+        func release(_ path: String) async throws {
+            let (_, response) = try await URLSession.shared.data(from: URL(string: endpoint + "/" + path)!)
+            try require((response as? HTTPURLResponse)?.statusCode == 204, "update fixture unavailable")
+        }
+        func width(_ stage: String, largerThan previous: CGFloat) async throws -> CGFloat {
+            let host = try unwrap(toolbarItems(in: toolbar).first { $0.itemIdentifier.rawValue == "weibei.navigation" }?.uiView as? CatalystTopBar.HostingView, "navigation missing")
+            try await until("navigation fits \(stage) in UIKit and AppKit") {
+                let ideal = host.sizeThatFits(UIView.layoutFittingExpandedSize).width
+                return ideal > previous && near(host.bounds.width, ideal)
+                    && near(CGFloat(Double(state()["navigation_width"] ?? "") ?? 0), ideal)
+            }
+            return host.bounds.width
+        }
+        try await sendWorkspacePointer(to: center)
+        try await until("hidden three-button navigation") { state()["all_hidden"] == "true" }
+        let before = try await width("initial controls", largerThan: 0)
+        let viewport = state()["content_layout_rect"]
+        try require(!updates.showsToolbarControl, "update appeared before feed delivery")
+        try await release("publish-update")
+        try await until("background discovery reveals toolbar") { updates.status == .available && state()["all_shown"] == "true" }
+        let badge = try await width("badge", largerThan: before)
+        try require(near(badge - before, 30) && !bridge.updateNotesVisibleForCheck(), "unexpected badge size or unsolicited notes")
+        try await run([.shot("Update offered")])
+        try await until("discovery yields to auto-hide") { state()["all_hidden"] == "true" }
+        _ = try await ui("check-updates", store.ui("检查更新…", "Check for Updates…"))
+        try await until("menu reveals existing update") { state()["all_shown"] == "true" }
+        try require(updates.status == .available && !updates.isBusy && !bridge.updateNotesVisibleForCheck(), "recheck lost the update or opened notes")
+        try await run([.hover(button)])
+        try await until("hover opens update notes") { bridge.updateNotesVisibleForCheck() }
+        try await run([.shot("Update notes")])
+        _ = try await ui("click-control-center", button)
+        try await until("first click downloads real bytes with notes closed") {
+            updates.status == .downloading && (updates.downloadProgress ?? 0) > 0 && !bridge.updateNotesVisibleForCheck()
+        }
+        let progress = try await width("progress", largerThan: badge)
+        try await run([.shot("Update progress")])
+        try await release("finish-download")
+        try await until("Sparkle prepared the archive", seconds: 60) { updates.status == .ready || updates.status == .failed }
+        try require(updates.status == .ready, updates.errorDescription ?? "update not prepared")
+        let ready = try await width("install choice", largerThan: badge)
+        try require(state()["content_layout_rect"] == viewport, "update moved reading area")
+        try await run([.shot("Update ready")])
+        try await sendWorkspacePointer(to: center)
+        store.presentCourseWorkspace()
+        defer { store.dismissCourseWorkspace() }
+        try await until("course page replaces native toolbar") { !toolbar.isVisible }
+        try await run([.hover(button)])
+        try await until("course header opens update notes") { bridge.updateNotesVisibleForCheck() }
+        try await run([.shot("Course update notes")])
+        try await sendWorkspacePointer(to: center)
+        try await until("course notes dismissed") { !bridge.updateNotesVisibleForCheck() }
+        return ["before": before, "badge": badge, "progress": progress, "ready": ready]
+    }
+
     private static func verifyUpdatePopoverInput() async throws {
         guard let toolbar = workspaceToolbar(),
               let item = toolbarItems(in: toolbar).first(where: { $0.itemIdentifier.rawValue == "weibei.navigation" }),
@@ -548,34 +607,9 @@ enum CatalystBusinessCheck {
                 }
                 let scene = try unwrap(allScenes().first { $0.titlebar?.toolbar?.identifier == "weibei.workspace" }, "workspace window unavailable")
                 let window = try unwrap(scene.keyWindow, "workspace window unavailable")
-                let toolbar = try unwrap(scene.titlebar?.toolbar, "workspace toolbar unavailable")
-                let updates = AppDelegate.updates
-                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
-                try await until("hidden three-button navigation") { bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_hidden"] == "true" }
-                func captureUpdate(_ phase: String) async throws {
-                    _ = try await ui("screenshot", phase)
-                    let host = try unwrap(toolbarItems(in: toolbar).first?.uiView as? CatalystTopBar.HostingView, "navigation missing")
-                    var evidence = bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)
-                    evidence["status"] = updates.status.rawValue
-                    evidence["version"] = updates.availableUpdate?.version
-                    evidence["shows"] = String(updates.showsToolbarControl)
-                    evidence["host_width"] = String(Double(host.bounds.width))
-                    evidence["ideal_width"] = String(Double(host.sizeThatFits(UIView.layoutFittingExpandedSize).width))
-                    result[phase] = evidence
-                    try write("running")
-                }
-                try await captureUpdate("before")
-                _ = try await URLSession.shared.data(from: URL(string: endpoint + "/publish-update")!)
-                try await until("Sparkle found update") { updates.showsToolbarControl }
-                try await captureUpdate("found")
-                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.safeAreaInsets.top / 2))
-                try await until("navigation revealed") { bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_shown"] == "true" }
-                try await captureUpdate("hover")
-                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
-                try await until("navigation hidden after exit") { bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_hidden"] == "true" }
-                updates.checkForUpdates()
-                try await captureUpdate("recheck")
-                try check("existing_update_keeps_toolbar_entry", updates.status == .available && updates.showsToolbarControl)
+                try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-start"))
+                result["update_widths"] = try await verifyUpdateToolbar(store, window: window, endpoint: endpoint)
+                try check("dynamic_update_toolbar", true)
                 let notesURL = root.appendingPathComponent("阅读提纲.txt"), pdfURL = root.appendingPathComponent("阅读讲义.pdf")
                 try "阅读提纲".write(to: notesURL, atomically: true, encoding: .utf8)
                 try writeReadingCheckPDF(at: pdfURL)
@@ -586,6 +620,16 @@ enum CatalystBusinessCheck {
                 try await until("the full-screen toolbar is attached") { fullScreenHover(in: window) != nil }
                 result["single_reader_full_screen_hover"] = try await verifySingleReaderHover(store, in: window, pdf: pdf, originalMaterial: material)
                 try check("full_screen_pdf_toolbar_handoff", true)
+                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
+                try await until("full-screen toolbar hidden") { fullScreenHover(in: window)?.toolbarVisible == false }
+                AppDelegate.updates.checkForUpdates()
+                try await until("existing update brought into focus in full screen") { fullScreenHover(in: window)?.toolbarVisible == true }
+                try require(AppDelegate.updates.status == .ready && !bridge.updateNotesVisibleForCheck(), "focus changed the install choice or opened notes")
+                try await run([.hover("workspace-update")])
+                try await until("full-screen update notes") { bridge.updateNotesVisibleForCheck() }
+                try await run([.shot("Full-screen update notes")])
+                try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-stop"))
+                try check("full_screen_update_focus", true)
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }

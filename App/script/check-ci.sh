@@ -18,6 +18,12 @@ python3 App/script/business-server.py --output "$CHECK_DIR" > "$CHECK_DIR/server
 server_pid=$!
 mkdir -p App/Evidence
 save_evidence() {
+  if [[ -n "${record_pid:-}" ]]; then
+    touch "$CHECK_SUPPORT/Results/demo-stop"
+    for _ in {1..35}; do [[ ! -e "$CHECK_SUPPORT/Results/demo-done" ]] || break; sleep 0.2; done
+    kill "$record_pid" 2>/dev/null || true
+    [[ ! -f "$CHECK_SUPPORT/Results/demo-clip.mp4" ]] || cp "$CHECK_SUPPORT/Results/demo-clip.mp4" App/Evidence/ci-update.mp4
+  fi
   kill "$server_pid" 2>/dev/null || true
   for file in "$CHECK_DIR/server.log" "$CHECK_DIR/requests.jsonl" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/latest.json" \
@@ -97,6 +103,11 @@ XML
   plutil -replace CFBundleVersion -string 0 "$plist"
   codesign --force --sign - --preserve-metadata=entitlements,flags "$CHECK_APP"
   codesign --verify --deep --strict "$CHECK_APP"
+  if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
+    swiftc -parse-as-library App/script/record-update.swift -o "$CHECK_DIR/record-update"
+    "$CHECK_DIR/record-update" "$CHECK_SUPPORT/Results" > App/Evidence/ci-record.log 2>&1 &
+    record_pid=$!
+  fi
 fi
 mkdir -p App/Evidence
 python3 - <<'PY'
@@ -163,7 +174,8 @@ ui_result.check_returncode()
 if scenario in ('picker', 'toolbar'):
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    required = {'material_and_note_pickers_align'} if scenario == 'picker' else {'windowed_reader_pointer', 'full_screen_pdf_toolbar_handoff'}
+    required = {'material_and_note_pickers_align'} if scenario == 'picker' else {
+        'windowed_reader_pointer', 'full_screen_pdf_toolbar_handoff', 'dynamic_update_toolbar', 'full_screen_update_focus'}
     assert required <= focused['checks'].keys()
     shutil.copy2(business_path, evidence / f'ci-{scenario}-diagnostic.json')
     print(f'{scenario} 定向诊断通过。')
