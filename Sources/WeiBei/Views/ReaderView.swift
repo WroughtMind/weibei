@@ -552,7 +552,7 @@ struct ReaderView: View {
                 store.consumeReaderPDFPageRequest(pending.requestID)
             }
             .onChange(of: store.selectedMaterialItem?.contentRevision) { _, _ in
-                (interaction.readerSelectionTranslation, pdf.documentUnreadable) = (nil, false)
+                (interaction.readerSelectionTranslation, pdf.documentUnreadable, pdf.hasSelectableText) = (nil, false, nil)
                 tr.bilingualPDFParagraphPositions.removeAll()
             }
             .onChange(of: store.excerptRevealRequest) { _, reveal in if reveal != nil, pdfBilingualEnabled { setBilingualReading(false) } }
@@ -1446,9 +1446,10 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
         (view.isHidden, view.backgroundColor) = (hidesHostedDocument, WeiBeiNativePalette.paper(for: appearanceMode))
         view.configureDocumentColorAdaptation(enabled: adaptsDocumentColors, appearanceMode: appearanceMode)
 
+        // ReaderView resets the previous document in its change handlers.
+        // Writing bindings here would invalidate the view during its own update.
         let normalizedURL = url.standardizedFileURL
         if c.loadedURL != normalizedURL {
-            (pageCount, pageIndex) = (0, 0)
             c.load(normalizedURL, revision: contentRevision, initialPage: 0, in: view)
         } else if c.loadedRevision != contentRevision {
             c.load(normalizedURL, revision: contentRevision, initialPage: pageIndex, in: view)
@@ -1666,7 +1667,6 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             (searchHits, searchCursor.resultIndex, searchCursor.query, searchOrigin, lastSearchTargetPageIndex) = ([], -1, "", nil, nil)
             (lastAppliedAskUnderlineMarks, lastAppliedRemarkMarkSignature, remarkHits, hoveredRemarkRecordID, askUnderlineHits, hoveredAskThreadID) = ([], nil, [], nil, [], nil)
             selectionAnnotations.removeAll()
-            onSelectableTextChange(nil)
 
             runForCurrentLoad(generation: generation, in: view, work: {
                 let doc = PDFDocument(url: normalizedURL), isReadable = doc.map { !$0.isLocked } ?? false
