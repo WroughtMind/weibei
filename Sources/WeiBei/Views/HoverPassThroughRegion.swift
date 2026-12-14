@@ -19,17 +19,18 @@ struct ToolbarHoverRegion: ViewModifier {
             .onHover { pointerChanged(.controls, inside: $0) }
             .allowsHitTesting(controlsInteractive)
             .background(alignment: .top) {
+                // Hidden tabs are document space. Once revealed, the whole surface
+                // stays active from the title through the last close button.
+                let height = controlsInteractive ? nil : activationHeight
 #if targetEnvironment(macCatalyst)
                 HoverPassThroughRegion(fullScreenEdgeInset: fullScreenEdgeInset, identifier: identifier, toolbarVisible: controlsInteractive) {
                     pointerChanged(.probe, inside: $0)
                 }
+                .frame(height: height).allowsHitTesting(false)
 #else
                 HoverPassThroughRegion(identifier: identifier) { pointerChanged(.probe, inside: $0) }
+                    .frame(height: height)
 #endif
-                // Hidden tabs are document space. Once revealed, the whole surface
-                // stays active from the title through the last close button.
-                .frame(height: controlsInteractive ? nil : activationHeight)
-                .allowsHitTesting(false)
             }
             .task(id: crossedAt) {
                 let inside = !targets.isEmpty
