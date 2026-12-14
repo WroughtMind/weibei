@@ -42,6 +42,7 @@ struct ComposerView: View {
                     .lineLimit(suggestion == nil ? 1 : lineLimit?.upperBound).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).alignmentGuide(.lastTextBaseline) { $0[.lastTextBaseline] }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { ui.previewHeight = $0 }
+                    .background(PromptGeometryProbe().allowsHitTesting(false))
                     .opacity(suggestion != nil || (visibleDraft.isEmpty && (isFloating || !ui.editorActive)) ? 1 : 0)
                     .allowsHitTesting(false).accessibilityHidden(true).frame(height: textHeight, alignment: .topLeading)
                     .background(alignment: .topLeading) {

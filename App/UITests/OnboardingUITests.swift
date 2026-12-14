@@ -253,6 +253,13 @@ final class OnboardingUITests: XCTestCase {
                     throw DriverFailure(errorDescription: "The system PDF save dialog did not select the requested folder")
                 }
                 confirm.click()
+            case "type-demo":
+                app.typeText("GDP")
+            case "erase-demo":
+                for _ in 0..<3 { app.typeKey(.delete, modifierFlags: []) }
+            case "clear-demo":
+                app.typeKey("a", modifierFlags: .command)
+                app.typeKey(.delete, modifierFlags: [])
             case "type-tab":
                 app.typeKey(.tab, modifierFlags: [])
             case "press", "fill", "hover":

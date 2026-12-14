@@ -749,6 +749,7 @@ enum CatalystBusinessCheck {
             result["contextual_picker_layout"] = try await verifyContextualPickerAlignment(store, in: noteEditor.window!, noteEditor: noteEditor)
             try check("material_and_note_pickers_align", true)
             if scenario == "picker" {
+                result["caret"] = try await recordCaret(store, noteEditor.window!, root)
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
@@ -1133,6 +1134,65 @@ enum CatalystBusinessCheck {
             !scene.isFullScreen && bridge.fullScreenWindowStateForCheck()["workspace_exited_full_screen"] == true
         }
         return (state, fullScreenReaderHover, singleReaderHover)
+    }
+
+    private static func recordCaret(_ store: WorkspaceStore, _ window: UIWindow, _ root: URL) async throws -> [String: Any] {
+        try require(root.path.contains(".businesscheck/"), "Isolated CI only")
+        store.setInterfaceLanguage(.chinese)
+        store.setInterfaceTextScale(.large)
+        store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+        store.focus(.agent)
+        let session = try unwrap(store.createStudySession(courseID: nil), "session")
+        let reply = AgentMessage(role: .assistant, text: "读者越多，作者越愿意来这里创作。作品越丰富，又能吸引更多读者。", source: nil)
+        store.appendAgentMessage(AgentMessage(role: .user, text: "什么是双边市场的网络效应？", source: nil))
+        store.appendAgentMessage(reply)
+        let history = store.messages.map(\.id)
+        let suggestion = "如果平台想吸引更多作者和读者，应该先给哪一边补贴？能不能举一个具体的例子，算算补贴前后的变化？"
+        let run = AgentConversationRun(chatID: session.id)
+        store.agentRuns[session.id] = run
+        store.composerPredictionsEnabled = true
+        run.generateComposerPrediction = { _ in suggestion }
+        store.startComposerPrediction(after: reply.id, in: run)
+        func editor() -> Composer? { first(Composer.self, in: window) { $0.window === window && !$0.isHidden && $0.bounds.height > 0 } }
+        try await until("Tab key registered") { editor()?.acceptSuggestion != nil }
+        let v = try unwrap(editor(), "missing composer")
+        try require(v.isFirstResponder || v.becomeFirstResponder(), "focus")
+        try await until("prompt view available") { window.viewWithTag(873170)?.bounds.isEmpty == false }
+        try await sleep(700)
+        var frames = [String: Any]()
+        func measure(_ step: String) throws {
+            let label = try unwrap(window.viewWithTag(873170), "prompt")
+            let prompt = rect(label, in: window)
+            let caret = v.convert(v.caretRect(for: v.beginningOfDocument), to: window)
+            frames[step] = ["suggestion": store.composerSuggestion(in: session.id) != nil, "textEmpty": v.text.isEmpty, "focused": v.isFirstResponder,
+                            "caret": [caret.minX, caret.minY, caret.width, caret.height], "prompt": [prompt.minX, prompt.minY, prompt.width, prompt.height],
+                            "editor": [rect(v, in: window).minX, rect(v, in: window).minY, v.bounds.height], "offsetY": caret.minY - prompt.minY] as [String: Any]
+        }
+        try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-start"))
+        try await until("recording begins") { FileManager.default.fileExists(atPath: LabMetrics.directory.appendingPathComponent("demo-running").path) }
+        try await sleep(1300)
+        try measure("initial")
+        _ = try await ui("type-demo", "agent-composer-compact")
+        try await until("manual draft") { v.hasText && !store.composerDraft(for: session.id).isEmpty && store.composerSuggestion(in: session.id) == nil }
+        try await sleep(800)
+        _ = try await ui("erase-demo", "agent-composer-compact")
+        try await until("cleared") { !v.hasText && store.composerDraft(for: session.id).isEmpty }
+        try await sleep(1400)
+        try measure("cleared")
+        if store.composerSuggestion(in: session.id) != nil {
+            _ = try await ui("type-tab", "agent-composer-compact")
+            try await until("accepted into draft") { v.text == suggestion && v.selectedRange.location == suggestion.utf16.count }
+            try await sleep(950)
+            try measure("accepted")
+            _ = try await ui("clear-demo", "agent-composer-compact")
+            try await until("accepted draft cleared") { !v.hasText && store.composerDraft(for: session.id).isEmpty }
+            try await sleep(750)
+            try measure("afterAcceptance")
+        }
+        try require(store.messages.map(\.id) == history && !store.isAgentRunningInActiveChat, "text sent")
+        try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-stop"))
+        try await until("recording ends") { FileManager.default.fileExists(atPath: LabMetrics.directory.appendingPathComponent("demo-done").path) }
+        return frames
     }
 
     private static func writeReadingCheckPDF(at url: URL) throws {
@@ -2087,5 +2147,17 @@ enum CatalystBusinessCheck {
     func loadObjects(ofClass aClass: NSItemProviderReading.Type, completion: @escaping ([NSItemProviderReading]) -> Void) -> Progress {
         preconditionFailure("Unexpected object loading in the file-drop receiver check")
     }
+}
+#endif
+
+#if WEIBEI_ACCEPTANCE_CHECKS
+struct PromptGeometryProbe: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.tag = 873170
+        v.isUserInteractionEnabled = false
+        return v
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
 }
 #endif
