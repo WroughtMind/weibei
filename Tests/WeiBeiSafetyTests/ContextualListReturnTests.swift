@@ -165,7 +165,12 @@ final class ContextualListReturnTests: XCTestCase {
         }
         list = try await refresh()
         XCTAssertEqual(store.noteListDisplayTitle(for: item, in: list), "磁盘标题")
-        XCTAssertTrue(store.itemMatchesLibrarySearch(item, query: "磁盘", in: list))
+        XCTAssertTrue(store.itemMatchesLibrarySearch(item, query: "#磁盘", in: list))
+        let sidebar = CourseSidebarModel(store: store)
+        sidebar.updateQuery("#磁盘")
+        XCTAssertEqual(store.navigableItems.map(\.id), [item.id])
+        sidebar.stop()
+        XCTAssertEqual(store.navigableItems.map(\.id), [item.id], "Previous/next should keep following the active filter with the drawer closed")
         store.setNoteDraft("# 未保存\n#draft", for: item.id)
         list = try await refresh()
         XCTAssertEqual(store.noteListDisplayTitle(for: item, in: list), "未保存")
