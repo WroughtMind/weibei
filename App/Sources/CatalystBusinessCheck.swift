@@ -609,10 +609,7 @@ enum CatalystBusinessCheck {
                 try await until("the pointer reveals \(mark) alone") {
                     probes.enumerated().allSatisfy { $0.element.toolbarVisible == ($0.offset == index) }
                 }
-                let label = "\(mark)-title-mark"
-                try await until("visible \(mark) label") { try await el(label)?["mid_y"] != nil }
-                let position = try await el(label)?["mid_y"]
-                centers.append(try unwrap(position.flatMap(Double.init), "missing \(mark) center"))
+                centers.append(try await verifyTitleCenter(mark, row: row, tolerance: pixel))
             }
             try require(centers.allSatisfy { abs($0 - centers[0]) <= Double(pixel) }, "Pane labels are misaligned: \(centers)")
             readerHover["visible_label_centers"] = centers
@@ -1190,6 +1187,15 @@ enum CatalystBusinessCheck {
                                                   workspaceBar: toolbar, hasTabs: true)
     }
 
+    private static func verifyTitleCenter(_ mark: String, row: CGRect, tolerance: CGFloat) async throws -> Double {
+        let label = "\(mark)-title-mark"
+        try await until("visible \(mark) label") { try await el(label)?["enabled"] == "true" }
+        let position = try await ui("control-center", label)
+        let y = try unwrap(position["window_y"] as? Double, "missing \(mark) center")
+        try require(abs(y - Double(row.midY)) <= Double(tolerance), "\(mark) label at \(y) is not centered on its activation row \(row)")
+        return y
+    }
+
     private static func verifyReaderToolbarHover(
         _ store: WorkspaceStore, in window: UIWindow, toolbarBottom: CGFloat,
         workspaceBar: HoverPassThroughRegion.Probe? = nil, hasTabs: Bool = false
@@ -1215,6 +1221,7 @@ enum CatalystBusinessCheck {
         try await until("the visible READ exposes its material button") { try await el(action)?["enabled"] == "true" }
         try require(probe.toolbarVisible == true, "READ closed under a stationary pointer")
         if hasTabs {
+            evidence["read_with_tabs_center"] = try await verifyTitleCenter("READ", row: frame, tolerance: pixel)
             try await until("open tabs extend the active surface below READ") { rect(probe, in: window).contains(below) }
             try await sendWorkspacePointer(to: below)
             try await sleep(300)

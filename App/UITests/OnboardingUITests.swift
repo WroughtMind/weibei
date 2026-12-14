@@ -123,7 +123,6 @@ final class OnboardingUITests: XCTestCase {
                     var state = ["id": id, "label": text ?? snapshot.label,
                                  "enabled": String(snapshot.isEnabled),
                                  "frame": String(describing: snapshot.frame),
-                                 "mid_y": String(Double(snapshot.frame.midY)),
                                  "matches": String(snapshots.count)]
                     if snapshot.elementType == .slider,
                        let value = snapshot.value {

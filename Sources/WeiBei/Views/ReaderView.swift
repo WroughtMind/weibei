@@ -70,26 +70,27 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
     @Environment(\.weiBeiTextScale) private var textScale
     @State private var visible = false
+    @State private var showingTabList = false
     @State private var renameFieldAlive = false
     @State private var reassertingFocus = false
     @FocusState private var titleFieldFocused: Bool
 
     var body: some View {
-        let showsTitle = visible || isPinned || titleRename?.isEditing == true
+        let showsTitle = visible || isPinned || showingTabList || titleRename?.isEditing == true
         let rowHeight = PaneTitleMetrics.height(textScale)
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         VStack(spacing: 0) {
-            titleControls
-                .frame(height: rowHeight).contentShape(Rectangle())
-                .modifier(PaneHeaderReorderModifier(role: titleRename?.isEditing == true ? nil : reorderRole, liftsContent: false))
+            titleControls.frame(height: rowHeight).contentShape(Rectangle())
             if readerTabs.count > 1 {
                 Divider().overlay(WeiBeiTheme.hairline.opacity(0.55)).padding(.horizontal, PaneTitleMetrics.inset)
-                ReaderMaterialTabs(materials: readerTabs)
+                ReaderMaterialTabs(materials: readerTabs, showingList: $showingTabList)
             }
         }
         .frame(minWidth: 0, maxWidth: 340 * textScale)
         .background {
-            shape.fill(WeiBeiTheme.paperRaised)
+            // Glass surfaces can be almost transparent. Keep high-contrast PDF
+            // text behind the title from bleeding into its labels.
+            shape.fill(Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised(for: appearanceMode).withAlphaComponent(1)))
                 .overlay { shape.strokeBorder(WeiBeiTheme.hairline.opacity(0.72), lineWidth: 0.75) }
                 .shadow(color: .black.opacity(appearanceMode.isDark ? 0.32 : 0.12), radius: 10, y: 4)
                 .allowsHitTesting(false)
@@ -134,7 +135,8 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
                     }
                 }
             }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).clipped()
+            .modifier(PaneHeaderReorderModifier(role: titleRename?.isEditing == true ? nil : reorderRole, liftsContent: false))
             actions().layoutPriority(1)
         }
         .padding(.horizontal, PaneTitleMetrics.inset)
@@ -167,7 +169,7 @@ private struct ReaderMaterialTabs: View {
     @EnvironmentObject private var store: WorkspaceStore
     @Environment(\.weiBeiTextScale) private var textScale
     @State private var hoveredID: String?
-    @State private var showingList = false
+    @Binding var showingList: Bool
 
     var body: some View {
         GeometryReader { viewport in
@@ -200,6 +202,7 @@ private struct ReaderMaterialTabs: View {
                     Button { showingList = true } label: { Image(systemName: "chevron.down") }
                         .buttonStyle(WeiBeiIconButtonStyle(size: PaneTitleMetrics.controlSize))
                         .accessibilityLabel(listTitle).help(listTitle)
+                        .onDisappear { showingList = false }
                         .weiBeiChoicePanel(isPresented: $showingList) {
                             WeiBeiChoiceList(choices: materials.map {
                                 WeiBeiChoice(id: $0.id, title: store.displayTitle(for: $0), detail: store.readerTabProgressSummary(for: $0) ?? "")
