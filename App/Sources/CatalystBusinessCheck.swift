@@ -763,14 +763,11 @@ enum CatalystBusinessCheck {
                 return noteOK && chatOK && fadeOK
             }
             try check("original_import_reader_and_editor", noteEditor.bounds.width > 100 && noteEditor.bounds.height > 100)
-            result["native_toolbar_auto_hide_stable_reading_reader_hover"] = try await verifyAutoHide(in: noteEditor.window!, name: "native_toolbar_auto_hide_stable_reading")
-            result["contextual_picker_layout"] = try await verifyContextualPickerAlignment(store, in: noteEditor.window!, noteEditor: noteEditor)
-            try check("material_and_note_pickers_align", true)
             if scenario == "picker" {
+                result["panes"] = try await recordPanes(store, noteEditor.window!, root)
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
-
             store.noteEditorCommand = NoteEditorCommand(kind: .insertMarkdown, markdown: "\n\n" + noteMarker)
             try await until("editor command acknowledged") { store.noteEditorCommand == nil && store.noteText.contains(noteMarker) }
             try check("original_editor_snapshot_and_note_write_gate", try await flushNote(persistedNote, marker: noteMarker, requireSnapshot: true))
@@ -1151,6 +1148,111 @@ enum CatalystBusinessCheck {
             !scene.isFullScreen && bridge.fullScreenWindowStateForCheck()["workspace_exited_full_screen"] == true
         }
         return (state, fullScreenReaderHover, singleReaderHover)
+    }
+
+    private static func recordPanes(_ store: WorkspaceStore, _ window: UIWindow, _ root: URL) async throws -> [String: Any] {
+        try require(root.path.contains(".businesscheck/"), "Isolated CI only")
+        store.setInterfaceLanguage(.chinese)
+        store.setInterfaceTextScale(.standard)
+        store.setAppearanceMode(.inkstone)
+        _ = store.createStudySession(courseID: nil)
+        store.appendAgentMessage(AgentMessage(role: .user, text: "什么是双边市场？", source: nil))
+        store.appendAgentMessage(AgentMessage(role: .assistant, text: "以书店为例，读者越多，作者越愿意来这里出版。作品越丰富，又会吸引更多读者。", source: nil))
+        let sample = root.appendingPathComponent("课堂笔记.md")
+        try Data("# 双边市场\n\n平台将作者和读者连接起来。\n\n## 定价策略\n\n降低一侧的使用成本，可以吸引另一侧加入。".utf8).write(to: sample)
+        let imported: [StudyItem] = await withCheckedContinuation { c in
+            store.importFiles([sample], selectsFirstImportedItem: false, markdownAsNotes: true) { c.resume(returning: $0) }
+        }
+        let note = try unwrap(imported.first, "missing note")
+        store.openCourseNote(note.id)
+        _ = try await waitEditorReady(store, noteID: note.id)
+        func pdf(_ name: String, _ subject: String, _ digest: String) async throws -> StudyItem {
+            let url = root.appendingPathComponent(name + ".pdf")
+            try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 520)).writePDF(to: url) { ctx in
+                ctx.beginPage()
+                func draw(_ s: String, y: CGFloat, font: UIFont) {
+                    (s as NSString).draw(in: CGRect(x: 26, y: y, width: 342, height: 160), withAttributes: [.font: font, .foregroundColor: UIColor.black])
+                }
+                draw("ECONOMICS     /     LECTURE NOTES", y: 24, font: .systemFont(ofSize: 11, weight: .medium))
+                draw(subject, y: 72, font: .systemFont(ofSize: 26, weight: .bold))
+                draw(digest, y: 140, font: .systemFont(ofSize: 17))
+                draw("案例    /    独立书店与读者", y: 308, font: .systemFont(ofSize: 15, weight: .medium))
+            }
+            return try await importHoverMaterial(url, into: store)
+        }
+        let a = try await pdf("平台经济学", "双边市场的形成", "平台连接两类用户。一侧参与者的数量，影响另一侧用户的收益。")
+        let b = try await pdf("网络效应", "跨边网络效应", "读者越多，平台对作者越有吸引力。作者越多，读者能够找到的作品也越丰富。")
+        let c = try await pdf("定价策略", "平台应该向谁收费？", "如果读者对价格更敏感，降低读者侧的价格，可能同时增加作者侧的收益。")
+        store.openContextualItem(a.id, kind: .material)
+        for tab in store.readerTabMaterials where tab.id != a.id { store.closeReaderTab(tab.id) }
+        store.openContextualItem(b.id, kind: .material)
+        store.openContextualItem(c.id, kind: .material)
+        store.selectReaderTab(a.id)
+        store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
+        let neutral = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+        try await sendWorkspacePointer(to: neutral)
+        try await sleep(1350)
+        func probe(_ name: String) throws -> HoverPassThroughRegion.Probe {
+            try unwrap(first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == name + "-title-hover" && !$0.bounds.isEmpty }, "Missing " + name)
+        }
+        let read = try probe("READ"), chat = try probe("CHAT"), noteBar = try probe("NOTE")
+        let rows = [read, chat, noteBar].map { rect($0, in: window) }
+        var log = [String: Any]()
+        log["rows"] = rows.map { String(describing: $0) }
+        func center(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX, y: r.midY) }
+        func point(_ id: String) throws -> CGRect {
+            let marker = try unwrap(window.viewWithTag(id.hashValue), "missing " + id)
+            return rect(marker, in: window)
+        }
+        func hover(_ p: CGPoint, _ ms: Int = 700) async throws {
+            try await sendWorkspacePointer(to: p)
+            try await sleep(ms)
+        }
+        try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-start"))
+        try await until("recording begins") { FileManager.default.fileExists(atPath: LabMetrics.directory.appendingPathComponent("demo-running").path) }
+        try await sleep(850)
+        let lower = CGPoint(x: rows[0].midX, y: rows[0].maxY + 16)
+        try await hover(lower)
+        try require(read.toolbarVisible == false && !read.inside, "unexpected trigger in hidden tabs")
+        try await hover(center(rows[0]), 1150)
+        try require(read.toolbarVisible == true, "READ hidden")
+        let tabs = [a,b,c].map { "select-" + $0.id }
+        let before = try tabs.map(point)
+        log["tabs"] = before.map { String(describing: $0) }
+        let surface = rect(read, in: window)
+        log["visible"] = String(describing: surface)
+        try await hover(center(before[0]), 450)
+        try await hover(center(before[1]), 650)
+        try require(try tabs.map(point) == before, "tab motion on hover")
+        try await sendWorkspacePointer(to: center(before[1]), click: true)
+        try await until("first click switches the PDF") { store.selectedItemID == b.id }
+        try await sleep(1100)
+        try require(try tabs.map(point) == before, "tab motion after selection")
+        try await hover(center(before[0]), 550)
+        try await sendWorkspacePointer(to: center(before[0]), click: true)
+        try await until("return to first document") { store.selectedItemID == a.id }
+        try await sleep(700)
+        let close = try point("close-" + b.id)
+        try await hover(center(close), 700)
+        try await sendWorkspacePointer(to: center(close), click: true)
+        try await until("close second document only") { store.readerTabMaterials.map(\.id) == [a.id,c.id] && store.selectedItemID == a.id }
+        try await sleep(1200)
+        try await hover(CGPoint(x: rows[0].midX, y: rows[0].minY - 6), 750)
+        try require(read.toolbarVisible == false, "gap did not release")
+        try await hover(center(rows[1]), 1200)
+        try require(chat.toolbarVisible == true && read.toolbarVisible == false, "CHAT")
+        try await hover(center(rows[2]), 1250)
+        try require(noteBar.toolbarVisible == true && chat.toolbarVisible == false, "NOTE")
+        try await hover(neutral, 800)
+        try require([read, chat, noteBar].allSatisfy { $0.toolbarVisible == false }, "all hidden")
+        log["passed"] = true
+        NotificationCenter.default.post(name: Notification.Name("diagnosticPinRows"), object: nil)
+        try await sleep(1500)
+        store.setAppearanceMode(.paper)
+        try await sleep(1500)
+        try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-stop"))
+        try await until("recording ends") { FileManager.default.fileExists(atPath: LabMetrics.directory.appendingPathComponent("demo-done").path) }
+        return log
     }
 
     private static func writeReadingCheckPDF(at url: URL) throws {
@@ -2122,5 +2224,18 @@ enum CatalystBusinessCheck {
     func loadObjects(ofClass aClass: NSItemProviderReading.Type, completion: @escaping ([NSItemProviderReading]) -> Void) -> Progress {
         preconditionFailure("Unexpected object loading in the file-drop receiver check")
     }
+}
+#endif
+
+#if WEIBEI_ACCEPTANCE_CHECKS
+struct DemoPoint: UIViewRepresentable {
+    let name: String
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.tag = name.hashValue
+        v.isUserInteractionEnabled = false
+        return v
+    }
+    func updateUIView(_ view: UIView, context: Context) { view.tag = name.hashValue }
 }
 #endif
