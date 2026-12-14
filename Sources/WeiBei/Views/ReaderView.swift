@@ -552,7 +552,7 @@ struct ReaderView: View {
                 store.consumeReaderPDFPageRequest(pending.requestID)
             }
             .onChange(of: store.selectedMaterialItem?.contentRevision) { _, _ in
-                (interaction.readerSelectionTranslation, pdf.documentUnreadable) = (nil, false)
+                (interaction.readerSelectionTranslation, pdf.documentUnreadable, pdf.hasSelectableText) = (nil, false, nil)
                 tr.bilingualPDFParagraphPositions.removeAll()
             }
             .onChange(of: store.excerptRevealRequest) { _, reveal in if reveal != nil, pdfBilingualEnabled { setBilingualReading(false) } }
@@ -887,6 +887,7 @@ struct ReaderView: View {
         let toggleColors = { withAnimation(WeiBeiMotion.appearance) { store.toggleImportedDocumentColorAdaptation() } }
         let fade = WeiBeiMotionTokens.easeOut.animation(WeiBeiMotionTokens.durationControl)
         let toolTransition: AnyTransition = reduceMotion ? .identity : .asymmetric(insertion: .opacity.animation(fade.delay(0.04)), removal: .opacity.animation(fade))
+        let compactSize = ReaderMaterialTabs.compactControlSize * textScale
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 ContextualContentListButton(kind: .material)
@@ -904,20 +905,24 @@ struct ReaderView: View {
 #endif
                 }
             }.fixedSize(horizontal: true, vertical: false)
-            Menu {
-                Button { store.showContextualBrowser(.material) } label: { Label(store.ui("选择其他资料", "Choose another material"), systemImage: "list.bullet") }
-                if !asked.isEmpty {
-                    Button(store.ui("已问 · \(asked.count)", "Asked · \(asked.count)")) { showsAskedSelections = true }
-                }
-                if let excerpt {
-                    Button { store.openExcerptBook(courseID: store.excerptCourseID(for: excerpt), at: excerpt.id) } label: {
-                        Label(store.ui("本篇摘抄", "Document excerpts"), systemImage: "text.book.closed")
+            // Keep the native menu out of ViewThatFits' repeated size probes.
+            // Only the chosen compact control needs a UIKit button.
+            Color.clear.frame(width: compactSize, height: compactSize).overlay {
+                Menu {
+                    Button { store.showContextualBrowser(.material) } label: { Label(store.ui("选择其他资料", "Choose another material"), systemImage: "list.bullet") }
+                    if !asked.isEmpty {
+                        Button(store.ui("已问 · \(asked.count)", "Asked · \(asked.count)")) { showsAskedSelections = true }
                     }
-                }
-                if showsDocumentColors { Button(action: toggleColors) { Label(adaptLabel, systemImage: "eyeglasses") } }
-            } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WeiBeiIconButtonStyle(size: ReaderMaterialTabs.compactControlSize))
-                .accessibilityLabel(store.ui("阅读工具", "Reading tools")).help(store.ui("阅读工具", "Reading tools"))
+                    if let excerpt {
+                        Button { store.openExcerptBook(courseID: store.excerptCourseID(for: excerpt), at: excerpt.id) } label: {
+                            Label(store.ui("本篇摘抄", "Document excerpts"), systemImage: "text.book.closed")
+                        }
+                    }
+                    if showsDocumentColors { Button(action: toggleColors) { Label(adaptLabel, systemImage: "eyeglasses") } }
+                } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WeiBeiIconButtonStyle(size: ReaderMaterialTabs.compactControlSize))
+                    .accessibilityLabel(store.ui("阅读工具", "Reading tools")).help(store.ui("阅读工具", "Reading tools"))
+            }
         }
         .weiBeiChoicePanel(isPresented: $showsAskedSelections, width: 320) {
             WeiBeiChoiceList(choices: asked.map {
@@ -1446,9 +1451,10 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
         (view.isHidden, view.backgroundColor) = (hidesHostedDocument, WeiBeiNativePalette.paper(for: appearanceMode))
         view.configureDocumentColorAdaptation(enabled: adaptsDocumentColors, appearanceMode: appearanceMode)
 
+        // ReaderView resets the previous document in its change handlers.
+        // Writing bindings here would invalidate the view during its own update.
         let normalizedURL = url.standardizedFileURL
         if c.loadedURL != normalizedURL {
-            (pageCount, pageIndex) = (0, 0)
             c.load(normalizedURL, revision: contentRevision, initialPage: 0, in: view)
         } else if c.loadedRevision != contentRevision {
             c.load(normalizedURL, revision: contentRevision, initialPage: pageIndex, in: view)
@@ -1666,7 +1672,6 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             (searchHits, searchCursor.resultIndex, searchCursor.query, searchOrigin, lastSearchTargetPageIndex) = ([], -1, "", nil, nil)
             (lastAppliedAskUnderlineMarks, lastAppliedRemarkMarkSignature, remarkHits, hoveredRemarkRecordID, askUnderlineHits, hoveredAskThreadID) = ([], nil, [], nil, [], nil)
             selectionAnnotations.removeAll()
-            onSelectableTextChange(nil)
 
             runForCurrentLoad(generation: generation, in: view, work: {
                 let doc = PDFDocument(url: normalizedURL), isReadable = doc.map { !$0.isLocked } ?? false
