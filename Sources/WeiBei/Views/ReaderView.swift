@@ -69,6 +69,7 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
     var readerTabs: [StudyItem] = []
     @ViewBuilder var actions: () -> Actions
     @Environment(\.weiBeiTextScale) private var textScale
+    @State private var diagnosticPin = false
     @State private var visible = false
     @State private var showingTabList = false
     @State private var renameFieldAlive = false
@@ -76,7 +77,7 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
     @FocusState private var titleFieldFocused: Bool
 
     var body: some View {
-        let showsTitle = visible || isPinned || showingTabList || titleRename?.isEditing == true
+        let showsTitle = diagnosticPin || visible || isPinned || showingTabList || titleRename?.isEditing == true
         let rowHeight = PaneTitleMetrics.height(textScale)
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         VStack(spacing: 0) {
@@ -100,6 +101,7 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
         .padding(.horizontal, PaneTitleMetrics.margin)
         .frame(maxWidth: .infinity, alignment: .top).fixedSize(horizontal: false, vertical: true)
         .weiBeiFadeWhenReducingMotion(visible)
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("diagnosticPinRows"))) { _ in diagnosticPin = true }
         .onChange(of: titleFieldFocused) { _, focused in
             if !focused, !reassertingFocus, titleRename?.isEditing == true { titleRename?.commit() }
         }
@@ -232,9 +234,11 @@ private struct ReaderMaterialTabs: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
+            .background(DemoPoint(name: "select-" + item.id).allowsHitTesting(false))
             .accessibilityAction(named: Text(closeLabel), close).help(title + "\n" + store.displaySubtitle(for: item))
             Button(action: close) { Image(systemName: "xmark").weiBeiText(9, weight: .medium) }
                 .buttonStyle(WeiBeiIconButtonStyle(size: 22)).accessibilityLabel(closeLabel).help(closeLabel)
+                .background(DemoPoint(name: "close-" + item.id).allowsHitTesting(false))
                 .opacity(selected || hoveredID == item.id ? 1 : 0.62).padding(.trailing, 2)
         }
         .frame(height: 26 * textScale)
