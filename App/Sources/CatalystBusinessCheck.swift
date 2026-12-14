@@ -749,6 +749,8 @@ enum CatalystBusinessCheck {
             result["contextual_picker_layout"] = try await verifyContextualPickerAlignment(store, in: noteEditor.window!, noteEditor: noteEditor)
             try check("material_and_note_pickers_align", true)
             if scenario == "picker" {
+                try await recordNoteRecovery(store, noteEditor.window!, root)
+                try check("note_metadata_retry_and_reader_search", true)
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
@@ -1124,6 +1126,60 @@ enum CatalystBusinessCheck {
             !scene.isFullScreen && bridge.fullScreenWindowStateForCheck()["workspace_exited_full_screen"] == true
         }
         return (state, fullScreenReaderHover, singleReaderHover)
+    }
+
+    private static func recordNoteRecovery(_ store: WorkspaceStore, _ window: UIWindow, _ root: URL) async throws {
+        try require(root.path.contains(".businesscheck/"), "Use the isolated CI library only")
+        store.setInterfaceLanguage(.chinese)
+        store.setInterfaceTextScale(.large)
+        store.paneState.setDocumentPanes(reader: true, agent: false, notes: false)
+        let file = root.appendingPathComponent("网络效应与定价.txt")
+        let heading = "经济学    /    阅读练习\n\n网络效应与定价\n\n平台的价值取决于有多少人使用它。\n\n"
+        let text = heading + String(repeating: "\n", count: 65) + "双边市场\n\n平台需要同时考虑两侧用户的参与意愿。"
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        let material = try await importHoverMaterial(file, into: store)
+        store.openContextualItem(material.id, kind: .material)
+        let sample = root.appendingPathComponent("课堂笔记.md")
+        try Data("# 课堂笔记".utf8).write(to: sample)
+        let imported: [StudyItem] = await withCheckedContinuation { c in
+            store.importFiles([sample], selectsFirstImportedItem: false, markdownAsNotes: true) { c.resume(returning: $0) }
+        }
+        let note = try unwrap(imported.first, "test note was not imported")
+        let url = try unwrap(note.url, "note URL unavailable")
+        try require(url.lastPathComponent == sample.lastPathComponent && note.id != store.activeNoteItemID, "unexpected test file")
+        store.stopCourseFileMaintenance()
+        store.clearSidebarTagCache()
+        try Data([0xff,0xfe,0xff,0xfd]).write(to: url)
+        try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
+        try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-start"))
+        try await until("recording begins") { FileManager.default.fileExists(atPath: LabMetrics.directory.appendingPathComponent("demo-running").path) }
+        try await sleep(750)
+        store.showContextualBrowser(.note)
+        let button = "note-list-retry"
+        try await until("preview error is actionable") { try await el(button)?["enabled"] == "true" }
+        try await sleep(1500)
+        try Data("# 双边市场的定价策略\n\n#定价".utf8).write(to: url)
+        _ = try await ui("click-control-center", button)
+        try await until("retry reads recovered note") {
+            store.noteListDisplayTitle(for: note) == "双边市场的定价策略" && store.itemMatchesLibrarySearch(note, query: "#定价")
+        }
+        try await sleep(1300)
+        store.paneState.setDocumentPanes(reader: true, agent: false, notes: false)
+        store.focus(.reader)
+        store.revealDocumentSearch()
+        store.readerSearch = "平台"
+        try await until("two matches") { store.paneState.readerSearchResults.count == 2 }
+        try await sleep(900)
+        _ = try await ui("click-control-center", "demo-match-1")
+        try await until("last match selected") { store.paneState.readerSearchResultIndex == 1 }
+        try await sleep(700)
+        _ = try await ui("click-control-center", "demo-back")
+        try await until("return to text origin") { !store.paneState.readerSearchCanReturn && store.paneState.readerSearchResultIndex == -1 }
+        try await sleep(950)
+        store.hideDocumentSearch()
+        try await sleep(600)
+        try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-stop"))
+        try await until("recording ends") { FileManager.default.fileExists(atPath: LabMetrics.directory.appendingPathComponent("demo-done").path) }
     }
 
     private static func writeReadingCheckPDF(at url: URL) throws {
