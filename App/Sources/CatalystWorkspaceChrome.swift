@@ -64,16 +64,17 @@ private func fitProposal(_ p: ProposedViewSize, to v: UIView) -> CGSize { CGSize
 /// titlebar leaves AppKit's window double-click handling over those controls.
 struct CatalystTopBar: UIViewControllerRepresentable {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
-    let leading: AnyView, center: AnyView, trailing: AnyView, overflowMenus: [UIMenu], isVisible: Bool, isFullScreen: Bool
+    let leading: AnyView, center: AnyView, trailing: AnyView, overflowMenus: [UIMenu], isVisible: Bool, isFullScreen: Bool, revealingUpdate: Bool
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ c: Controller, context: Context) {
-        c.update([leading, center, trailing], menus: overflowMenus, isVisible: isVisible, isFullScreen: isFullScreen, reduceMotion: reduceMotion)
+        c.update([leading, center, trailing], menus: overflowMenus, isVisible: isVisible, isFullScreen: isFullScreen,
+                 reduceMotion: reduceMotion, revealingUpdate: revealingUpdate && !isFullScreen)
     }
     static func dismantleUIViewController(_ c: Controller, coordinator: ()) { c.tearDown() }
 
     final class Controller: UIViewController, NSToolbarDelegate {
-        private struct State: Equatable { var visible = true, fullScreen = false, reduceMotion = false }
+        private struct State: Equatable { var visible = true, fullScreen = false, reduceMotion = false, revealingUpdate = false }
         private let identifiers = ["weibei.navigation", "weibei.panes", "weibei.actions"].map { NSToolbarItem.Identifier(rawValue: $0) }
         private let hosts = NSHashTable<HostingView>.weakObjects(), toolbar = NSToolbar(identifier: "weibei.workspace")
         private var contents = Array(repeating: AnyView(EmptyView()), count: 3), menus = (0..<3).map { _ in UIMenu(children: []) }
@@ -88,7 +89,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
                 (self, .iconOnly, false, [identifiers[1]])
         }
 
-        func update(_ contents: [AnyView], menus: [UIMenu], isVisible: Bool, isFullScreen: Bool, reduceMotion: Bool) {
+        func update(_ contents: [AnyView], menus: [UIMenu], isVisible: Bool, isFullScreen: Bool, reduceMotion: Bool, revealingUpdate: Bool) {
             loadViewIfNeeded()
             (self.menus, self.contents) = (menus, contents)
             hosts.allObjects.forEach { $0.update(contents[$0.index]) }
@@ -97,7 +98,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
                 if item.label != menus[idx].title { item.label = menus[idx].title }
                 item.itemMenuFormRepresentation = menus[idx]
             }
-            let next = State(visible: isVisible, fullScreen: isFullScreen, reduceMotion: reduceMotion), changed = state != next
+            let next = State(visible: isVisible, fullScreen: isFullScreen, reduceMotion: reduceMotion, revealingUpdate: revealingUpdate), changed = state != next
             state = next
             if changed || scene !== view.window?.windowScene || appliedState == nil { attach() }
         }
@@ -119,7 +120,8 @@ struct CatalystTopBar: UIViewControllerRepresentable {
             }
             guard sceneChanged || appliedState != state else { return }
             appliedState = state
-            CatalystDesktopWindow.shared.setWorkspaceToolbarVisible(state.visible, toolbar: toolbar, reduceMotion: state.reduceMotion)
+            CatalystDesktopWindow.shared.setWorkspaceToolbarVisible(state.visible, toolbar: toolbar, reduceMotion: state.reduceMotion,
+                                                                    revealingUpdate: state.revealingUpdate)
         }
 
         func detach() {
@@ -207,8 +209,9 @@ struct CatalystTopBar: UIViewControllerRepresentable {
 }
 
 struct CatalystFullScreenToolbar: View {
-    let leading: AnyView, center: AnyView, trailing: AnyView, height: CGFloat
-    @State private var visible = false
+    let leading: AnyView, center: AnyView, trailing: AnyView, height: CGFloat, revealingUpdate: Bool
+    @State private var hovered = false
+    private var visible: Bool { hovered || revealingUpdate }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -219,7 +222,7 @@ struct CatalystFullScreenToolbar: View {
         .padding(.horizontal, CGFloat(TopBarLeadingInset.value(isFullScreen: true)))
         .overlay { center }.frame(height: height)
         .opacity(visible ? 1 : 0).weiBeiFadeWhenReducingMotion(visible).accessibilityHidden(!visible)
-        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", fullScreenEdgeInset: 4, controlsInteractive: visible, visible: $visible))
+        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", fullScreenEdgeInset: 4, controlsInteractive: visible, visible: $hovered))
     }
 }
 

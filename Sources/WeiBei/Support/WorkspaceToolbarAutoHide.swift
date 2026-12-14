@@ -28,6 +28,15 @@ final class WorkspaceToolbarAutoHide {
 
     let hoverRegion = WorkspaceToolbarHoverRegion()
     private(set) var controlsVisible = false
+    var revealingUpdate = false {
+        didSet {
+            guard oldValue != revealingUpdate else { return }
+            if revealingUpdate {
+                hoverTask?.cancel()
+                setVisible(true, animated: false)
+            } else if !pointerInside { scheduleHover(false) }
+        }
+    }
     var reduceMotion: Bool { didSet { if reduceMotion, !oldValue, revealTask != nil { finishPendingWindowButtonReveal() } } }
 
     private weak var toolbar: NSToolbar?, window: NSWindow?, navigationView: NSView?
@@ -71,6 +80,7 @@ final class WorkspaceToolbarAutoHide {
         let controls = roots.reduce(into: [NSView]()) { acc, v in
             if !acc.contains(where: { $0 === v }), !roots.contains(where: { $0 !== v && v.isDescendant(of: $0) }) { acc.append(v) }
         }
+        if revealingUpdate && !controlsVisible { setVisible(true, animated: false) }
         replaceControls(controls + buttons, windowButtons: buttons)
 
         let nextNav = toolbar.items.first { $0.itemIdentifier.rawValue == "weibei.navigation" }?.view.flatMap { $0.window === host ? $0 : nil }
@@ -140,7 +150,7 @@ final class WorkspaceToolbarAutoHide {
 
     private func scheduleHover(_ inside: Bool) {
         hoverTask?.cancel()
-        guard controlsVisible != inside else { return }
+        guard !revealingUpdate, controlsVisible != inside else { return }
         if inside && CACurrentMediaTime() < fadingOutUntil {
             setVisible(true)
             return

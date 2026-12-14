@@ -4,6 +4,39 @@ import Sparkle
 @testable import WeiBei
 
 final class WeiBeiUpdateServiceTests: XCTestCase {
+    @MainActor func testRecheckingAnOfferedUpdateNeverHidesItOrStartsAnotherSession() {
+        let update = WeiBeiAvailableUpdate(version: "1.2.3", releaseNotesLines: ["Notes"], informationOnly: false, informationURL: nil)
+        let service = WeiBeiUpdateService(startsUpdater: false, availableUpdate: update)
+        service.dismissUpdateInstallation()
+        XCTAssertTrue(service.showsToolbarControl)
+        var statuses: [WeiBeiUpdateService.Status] = []
+        let observation = service.$status.sink { statuses.append($0) }
+        defer { observation.cancel() }
+        service.checkForUpdates()
+        XCTAssertEqual(service.toolbarFocusRequest, 1)
+        let driver: SPUUserDriver = service
+        driver.showUpdateInFocus?()
+        XCTAssertEqual(service.toolbarFocusRequest, 2)
+        XCTAssertFalse(statuses.contains(.checking))
+        XCTAssertEqual(service.status, .available)
+        XCTAssertEqual(service.availableUpdate, update)
+        XCTAssertTrue(service.showsToolbarControl)
+        XCTAssertFalse(service.isBusy)
+    }
+
+    @MainActor func testFocusDuringDownloadPreservesProgressAndDoesNotEnableAnotherClick() {
+        let update = WeiBeiAvailableUpdate(version: "1.2.3", releaseNotesLines: [], informationOnly: false, informationURL: nil)
+        let service = WeiBeiUpdateService(startsUpdater: false, availableUpdate: update)
+        service.showDownloadInitiated {}
+        service.showDownloadDidReceiveExpectedContentLength(200)
+        service.showDownloadDidReceiveData(ofLength: 50)
+        service.checkForUpdates()
+        XCTAssertEqual(service.toolbarFocusRequest, 1)
+        XCTAssertEqual(service.status, .downloading)
+        XCTAssertTrue(service.showsToolbarControl && service.isBusy)
+        XCTAssertEqual(service.downloadProgress, 0.25)
+    }
+
     func testNotesKeepHeadingsAndEveryLateChange() {
         let details = (1...12).map { "<li>改动\($0)</li>" }.joined()
         let notes = WeiBeiAvailableUpdate.releaseNotesLines(from:
@@ -39,6 +72,9 @@ final class WeiBeiUpdateServiceTests: XCTestCase {
         let observation = service.$status.sink { if $0 == .ready { ready.fulfill() } }
         let installation = Task { await service.showReadyToInstallAndRelaunch() }
         await fulfillment(of: [ready], timeout: 2)
+        service.checkForUpdates()
+        XCTAssertEqual(service.status, .ready)
+        XCTAssertEqual(service.toolbarFocusRequest, 1)
         XCTAssertEqual(saveCalls, 0)
         XCTAssertFalse(service.isBusy)
         observation.cancel()

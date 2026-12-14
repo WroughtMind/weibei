@@ -51,6 +51,7 @@ struct WeiBeiUpdateControl: View {
             }
             .buttonStyle(WeiBeiUpdateButtonStyle(expanded: isExpanded, highlighted: isHoveringButton || showingNotes, accent: badgeColor))
             .disabled(updates.isBusy)
+            .accessibilityIdentifier("workspace-update")
             .accessibilityLabel(updates.actionLabel(english: english))
             .accessibilityValue(updates.downloadProgress.map { "\(Int($0 * 100))%" } ?? "")
             .onHover { hovering in

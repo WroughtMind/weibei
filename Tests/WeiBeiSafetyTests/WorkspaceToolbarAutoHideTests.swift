@@ -6,6 +6,7 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
     @MainActor
     private final class ToolbarItems: NSObject, NSToolbarDelegate {
         let identifiers = ["weibei.navigation", "panes", "settings"].map { NSToolbarItem.Identifier($0) }
+        var navigationWidth: NSLayoutConstraint?
         func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers }
         func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers }
         func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
@@ -15,13 +16,47 @@ final class WorkspaceToolbarAutoHideTests: XCTestCase {
             button.frame = NSRect(x: 0, y: 0, width: 90, height: 28)
             // Keep the fixture's size fixed before AppKit's deferred toolbar
             // layout; text fitting is independent of the visibility behavior.
-            NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 90),
-                button.heightAnchor.constraint(equalToConstant: 28)
-            ])
+            let width = button.widthAnchor.constraint(equalToConstant: 90)
+            if identifier == identifiers.first { navigationWidth = width }
+            NSLayoutConstraint.activate([width, button.heightAnchor.constraint(equalToConstant: 28)])
             item.view = button
             return item
         }
+    }
+
+    @MainActor
+    func testNavigationGrowthKeepsNewRightEdgeClickableAndReadingAreaStable() async throws {
+        let items = ToolbarItems()
+        let (window, toolbar, controller) = makeWindow(items)
+        defer { controller.detach(); window.close() }
+        let navigation = try XCTUnwrap(toolbar.items.first?.view)
+        let width = try XCTUnwrap(items.navigationWidth)
+        let readingRect = window.contentLayoutRect
+        controller.revealingUpdate = true
+        XCTAssertTrue(controller.controlsVisible)
+        for newWidth in [120, 190, 90] as [CGFloat] {
+            width.constant = newWidth
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            controller.refresh(in: window)
+            XCTAssertEqual(navigation.bounds.width, newWidth, accuracy: 1)
+            let point = navigation.convert(NSPoint(x: newWidth - 1, y: navigation.bounds.midY), to: nil)
+            let region = controller.hoverRegion
+            XCTAssertTrue(region.bounds.contains(region.convert(point, from: nil)))
+            XCTAssertNil(region.hitTest(region.convert(point, from: nil)))
+            XCTAssertTrue(controller.shouldDeliverMouseDown(at: point))
+            XCTAssertGreaterThan(opacity(navigation), 0.99)
+            XCTAssertEqual(window.contentLayoutRect, readingRect)
+        }
+        controller.setPointerInside(true)
+        controller.revealingUpdate = false
+        XCTAssertTrue(controller.controlsVisible)
+        controller.setPointerInside(false)
+        try await waitForVisibility(false, of: controller)
+        XCTAssertLessThan(opacity(navigation), 0.01)
+        controller.revealingUpdate = true
+        XCTAssertGreaterThan(opacity(navigation), 0.99)
+        controller.revealingUpdate = false
+        try await waitForVisibility(false, of: controller)
     }
 
     @MainActor

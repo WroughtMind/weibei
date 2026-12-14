@@ -91,13 +91,15 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         updateToolbarBackground(in: window)
         let toolbar = window.toolbar, fullScreen = window.styleMask.contains(.fullScreen)
         let desiredVisible = toolbar.flatMap { toolbarVisibility.object(forKey: $0)?.boolValue }
-        let attached = (toolbar?.items ?? []).compactMap { $0.view?.window }, firstItemWindow = attached.first
+        let items = toolbar?.items ?? [], attached = items.compactMap { $0.view?.window }, firstItemWindow = attached.first
+        let navigation = items.first { $0.itemIdentifier.rawValue == "weibei.navigation" }?.view
         let isGlass = Self.materialSpecs[mode] != nil
         let needsStyle = !window.acceptsMouseMovedEvents || (isGlass && window.styleMask.contains(.titled) && materials.object(forKey: window)?.superview == nil)
         let toolbarID = toolbar.map(ObjectIdentifier.init), hostID = firstItemWindow.map(ObjectIdentifier.init)
         var key = SyncKey(
             toolbar: .init(size: window.frame.size, fullScreen: fullScreen, toolbarID: toolbarID,
-                           visible: toolbar?.isVisible ?? false, attachedItems: attached.count, hostID: hostID, desiredVisible: desiredVisible),
+                           visible: toolbar?.isVisible ?? false, attachedItems: attached.count, hostID: hostID, desiredVisible: desiredVisible,
+                           navigationID: navigation.map(ObjectIdentifier.init), navigationFrame: navigation?.frame),
             drops: .init(delegateID: window.delegate.map(ObjectIdentifier.init), revision: fileDropRevision, toolbarID: toolbarID, hostID: hostID),
             style: .init(mode: mode, intensity: intensity, fullScreen: fullScreen))
         let entry = cache(for: window), prev = entry.syncKey
@@ -382,11 +384,13 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         fileDrops.removeValue(forKey: id)?.detach()
         fileDropRevision &+= 1
     }
-    @MainActor func setWorkspaceToolbarVisible(_ visible: Bool, toolbar: NSObject, reduceMotion: Bool) {
+    @MainActor func setWorkspaceToolbarVisible(_ visible: Bool, toolbar: NSObject, reduceMotion: Bool, revealingUpdate: Bool) {
         guard let tb = toolbar as? NSToolbar else { return }
         let changed = toolbarVisibility.object(forKey: tb)?.boolValue != visible
         toolbarVisibility.setObject(NSNumber(value: visible), forKey: tb)
-        getOrInsert(toolbarAutoHide, for: tb) { WorkspaceToolbarAutoHide(toolbar: tb, reduceMotion: reduceMotion) }.reduceMotion = reduceMotion
+        let controller = getOrInsert(toolbarAutoHide, for: tb) { WorkspaceToolbarAutoHide(toolbar: tb, reduceMotion: reduceMotion) }
+        controller.reduceMotion = reduceMotion
+        controller.revealingUpdate = revealingUpdate
         NSApp.windows.filter { $0.toolbar === tb }.forEach { apply(to: $0, force: changed) }
     }
     @MainActor func unregisterWorkspaceToolbar(toolbar: NSObject) {
@@ -465,9 +469,10 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
     @MainActor func observeUpdates(_ observer: @escaping (NSDictionary) -> Void) {
         updateObservation = updateService.$status.combineLatest(
             updateService.$availableUpdate, updateService.$downloadProgress, updateService.$errorDescription
-        ).sink { status, update, progress, error in
+        ).combineLatest(updateService.$toolbarFocusRequest).sink { fields, focus in
+            let (status, update, progress, error) = fields
             let base: [String: Any?] = [
-                "status": status.rawValue, "progress": progress, "error": error,
+                "status": status.rawValue, "progress": progress, "error": error, "focus": focus,
                 "version": update?.version, "notes": update?.releaseNotesLines,
                 "informationOnly": update?.informationOnly, "informationURL": update?.informationURL, "date": update?.publishedDate
             ]
@@ -490,7 +495,10 @@ private struct TitlebarKey: Equatable {
     let hostID: ObjectIdentifier?, fullScreen: Bool, size: CGSize, appearance: NSAppearance.Name?, itemCount: Int, frameChildCount: Int
 }
 private struct SyncKey: Equatable {
-    struct ToolbarState: Equatable { var size: CGSize, fullScreen: Bool, toolbarID: ObjectIdentifier?, visible: Bool, attachedItems: Int, hostID: ObjectIdentifier?, desiredVisible: Bool? }
+    struct ToolbarState: Equatable {
+        var size: CGSize, fullScreen: Bool, toolbarID: ObjectIdentifier?, visible: Bool, attachedItems: Int, hostID: ObjectIdentifier?, desiredVisible: Bool?
+        var navigationID: ObjectIdentifier?, navigationFrame: CGRect?
+    }
     struct DropState: Equatable { var delegateID: ObjectIdentifier?, revision: Int, toolbarID: ObjectIdentifier?, hostID: ObjectIdentifier? }
     struct StyleState: Equatable { var mode: String, intensity: Double, fullScreen: Bool }
     var toolbar: ToolbarState, drops: DropState, style: StyleState

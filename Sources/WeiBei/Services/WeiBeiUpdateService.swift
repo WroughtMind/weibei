@@ -47,6 +47,7 @@ final class WeiBeiUpdateService: NSObject, ObservableObject {
     @Published private(set) var availableUpdate: WeiBeiAvailableUpdate?
     @Published private(set) var downloadProgress: Double?
     @Published private(set) var errorDescription: String?
+    @Published private(set) var toolbarFocusRequest = 0
 
     static let pendingInstallationBuildKey = "WeiBeiPendingUpdateBuild", pendingInstallationVersionKey = "WeiBeiPendingUpdateVersion"
     var prepareForInstallation: (@MainActor () async -> Bool)?
@@ -71,16 +72,20 @@ final class WeiBeiUpdateService: NSObject, ObservableObject {
         super.init()
         CatalystDesktopWindow.shared.observeUpdates { [weak self] snapshot in
             guard let self else { return }
-            availableUpdate = (snapshot["version"] as? String).map {
+            let update = (snapshot["version"] as? String).map {
                 WeiBeiAvailableUpdate(
                     version: $0, releaseNotesLines: snapshot["notes"] as? [String] ?? [],
                     informationOnly: snapshot["informationOnly"] as? Bool ?? false,
                     informationURL: snapshot["informationURL"] as? URL, publishedDate: snapshot["date"] as? Date
                 )
             }
-            (downloadProgress, errorDescription, status) = (
-                snapshot["progress"] as? Double, snapshot["error"] as? String, Status(rawValue: snapshot["status"] as? String ?? "") ?? .failed
-            )
+            let progress = snapshot["progress"] as? Double, error = snapshot["error"] as? String
+            let next = Status(rawValue: snapshot["status"] as? String ?? "") ?? .failed
+            if availableUpdate != update { availableUpdate = update }
+            if downloadProgress != progress { downloadProgress = progress }
+            if errorDescription != error { errorDescription = error }
+            if status != next { status = next }
+            if let focus = snapshot["focus"] as? Int, toolbarFocusRequest != focus { toolbarFocusRequest = focus }
         }
     }
     func checkForUpdates() { CatalystDesktopWindow.shared.checkForUpdates() }
@@ -105,8 +110,10 @@ final class WeiBeiUpdateService: NSObject, ObservableObject {
     }
 
     func checkForUpdates() {
-        guard !isBusy, !readyToInstall else { return }
-        (errorDescription, status) = (nil, .checking)
+        if showsToolbarControl { return showUpdateInFocus() }
+        // Sparkle can decline a check while a scheduled session is starting.
+        // Only its user-initiated callback owns the transition to checking.
+        guard !isBusy, updater.canCheckForUpdates else { return }
         updater.checkForUpdates()
     }
 
@@ -135,11 +142,15 @@ final class WeiBeiUpdateService: NSObject, ObservableObject {
             }
             return
         }
-        (receivedBytes, expectedBytes, downloadProgress, status) = (0, 0, nil, .downloading)
         if let reply = updateChoiceReply {
             updateChoiceReply = nil
+            (receivedBytes, expectedBytes, downloadProgress, status) = (0, 0, nil, .downloading)
             reply(.install)
         } else {
+            guard !updater.sessionInProgress, updater.canCheckForUpdates else {
+                (errorDescription, status) = ("上一次更新检查尚未结束，请稍后重试。", .failed)
+                return
+            }
             retryInstallWhenFound = true
             updater.checkForUpdates()
         }
@@ -165,7 +176,13 @@ extension WeiBeiUpdateService: SPUUserDriver {
     func show(_ request: SPUUpdatePermissionRequest) async -> SUUpdatePermissionResponse {
         SUUpdatePermissionResponse(automaticUpdateChecks: true, automaticUpdateDownloading: false, sendSystemProfile: false)
     }
-    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) { if availableUpdate == nil { status = .checking } }
+    func showUpdateInFocus() {
+        if showsToolbarControl { toolbarFocusRequest &+= 1 }
+    }
+    func showUserInitiatedUpdateCheck(cancellation: @escaping () -> Void) {
+        if retryInstallWhenFound { (downloadProgress, status) = (nil, .downloading) }
+        else if availableUpdate == nil { (errorDescription, status) = (nil, .checking) }
+    }
     func showUpdateFound(with item: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
         targetBuild = item.versionString
         availableUpdate = WeiBeiAvailableUpdate(

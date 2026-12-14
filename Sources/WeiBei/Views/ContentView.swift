@@ -695,6 +695,12 @@ private struct UnifiedTopBarView: View {
         paneState.readerSearchResultQuery == ReaderSearch.cleaned(store.readerSearch) && paneState.readerSearchResultMaterialID == store.selectedMaterialItem?.id
     }
 #if targetEnvironment(macCatalyst)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var revealingUpdate = false
+    private var updateRevealRequest: Int? {
+        guard scenePhase == .active, !store.settingsPresented, !store.courseWorkspacePresented, updateService.showsToolbarControl else { return nil }
+        return updateService.toolbarFocusRequest
+    }
     private var searchClusterExpanded: Bool { showsReaderSearchResults || paneState.canReturnToReaderSearchOrigin(for: store.selectedMaterialItem?.id) }
 #endif
 
@@ -702,13 +708,21 @@ private struct UnifiedTopBarView: View {
 #if targetEnvironment(macCatalyst)
         let leading = toolbarContent(leftPrimaryControls), center = toolbarContent(paneToggleCluster), trailing = toolbarContent(trailingControls)
         CatalystTopBar(leading: leading, center: center, trailing: trailing, overflowMenus: toolbarOverflowMenus,
-                       isVisible: !store.courseWorkspacePresented, isFullScreen: isFullScreen)
+                       isVisible: !store.courseWorkspacePresented, isFullScreen: isFullScreen, revealingUpdate: revealingUpdate)
             .allowsHitTesting(false)
             .frame(height: isFullScreen && !store.courseWorkspacePresented ? barHeight : 0)
             .overlay(alignment: .top) {
                 if isFullScreen && !store.courseWorkspacePresented {
-                    CatalystFullScreenToolbar(leading: leading, center: center, trailing: trailing, height: barHeight)
+                    CatalystFullScreenToolbar(leading: leading, center: center, trailing: trailing, height: barHeight, revealingUpdate: revealingUpdate)
                 }
+            }
+            .task(id: updateRevealRequest) {
+                // Match the workspace's transient feedback. Pointer and keyboard focus
+                // keep their own lifetime, including when the user enters during reveal.
+                guard updateRevealRequest != nil else { revealingUpdate = false; return }
+                revealingUpdate = true
+                try? await Task.sleep(for: .seconds(2.4))
+                if !Task.isCancelled { revealingUpdate = false }
             }
             .overlay(alignment: .topTrailing) {
                 if paneState.showDocumentSearch && store.canSearchCurrentDocument { catalystSearchPopover }
