@@ -1131,14 +1131,14 @@ enum CatalystBusinessCheck {
         try require(root.path.contains(".businesscheck/"), "Isolated CI only")
         store.setInterfaceLanguage(.chinese)
         store.setInterfaceTextScale(.large)
-        store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+        store.paneState.setDocumentPanes(reader: true, agent: true, notes: false)
         store.focus(.agent)
         let session = try unwrap(store.createStudySession(courseID: nil), "session")
         let reply = AgentMessage(role: .assistant, text: "读者越多，作者越愿意来这里创作。作品越丰富，又能吸引更多读者。", source: nil)
         store.appendAgentMessage(AgentMessage(role: .user, text: "什么是双边市场的网络效应？", source: nil))
         store.appendAgentMessage(reply)
         let history = store.messages.map(\.id)
-        let suggestion = "如果平台想吸引更多作者和读者，应该先给哪一边补贴？能不能举一个具体的例子，算算补贴前后的变化？"
+        let suggestion = "如果平台想吸引更多作者和读者，应该先给哪一边补贴？能不能举一个具体的例子，算算补贴前后的变化？如果两边的需求弹性不同，这个结论还成立吗？"
         let run = AgentConversationRun(chatID: session.id)
         store.agentRuns[session.id] = run
         store.composerPredictionsEnabled = true
@@ -1163,6 +1163,8 @@ enum CatalystBusinessCheck {
         try await until("recording begins") { FileManager.default.fileExists(atPath: LabMetrics.directory.appendingPathComponent("demo-running").path) }
         try await sleep(1300)
         try measure("initial")
+        let preview = try unwrap(window.viewWithTag(873170), "missing preview")
+        try require(preview.bounds.height > v.bounds.height, "the example did not wrap")
         _ = try await ui("type-demo", "agent-composer-compact")
         try await until("manual draft") { v.hasText && !store.composerDraft(for: session.id).isEmpty && store.composerSuggestion(in: session.id) == nil }
         try await sleep(800)
