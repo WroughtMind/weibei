@@ -23,7 +23,7 @@ struct ToolbarHoverRegion: ViewModifier {
                 if activationHeight == nil { pointerChanged(.controls, inside: inside) }
             }
             .allowsHitTesting(controlsInteractive)
-            .background(alignment: .top) {
+            .background(alignment: .bottom) {
                 // Hidden tabs are document space. Once revealed, the whole surface
                 // stays active from the title through the last close button.
                 let height = controlsInteractive ? nil : activationHeight

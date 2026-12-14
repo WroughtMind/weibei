@@ -217,7 +217,7 @@ struct NotePaneView: View {
                                                 isPinned: store.notebookCreationDraft != nil, reorderRole: reorderRole,
                                                 titleRename: noteTabRename) { noteHeaderActions }
                         if let draft = store.notebookCreationDraft {
-                            NotebookCreationPanel(draft: draft).padding(.horizontal, 10).frame(maxWidth: 420).padding(.top, PaneTitleMetrics.height(titleScale) + 6).transition(WeiBeiTransition.floating)
+                            NotebookCreationPanel(draft: draft).padding(.horizontal, 10).frame(maxWidth: 420).padding(.top, PaneTitleMetrics.slipHeight(titleScale) + PaneTitleMetrics.height(titleScale) + 6).transition(WeiBeiTransition.floating)
                         }
                     }
 #if targetEnvironment(macCatalyst)

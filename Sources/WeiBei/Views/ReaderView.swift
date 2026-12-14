@@ -58,7 +58,8 @@ struct HoverTitleRename { let draft: Binding<String>, isEditing: Bool, hint: Str
 
 enum PaneTitleMetrics {
     static let margin: CGFloat = 10, inset: CGFloat = 10, controlSize: CGFloat = 24
-    static func height(_ scale: CGFloat) -> CGFloat { ceil(28 * scale) + 10 }
+    static func height(_ scale: CGFloat) -> CGFloat { ceil(26 * scale) + 10 }
+    static func slipHeight(_ scale: CGFloat) -> CGFloat { ceil(26 * scale) }
     static func minimumWidth(_ scale: CGFloat) -> CGFloat { controlSize * scale + 2 * (margin + inset) }
 }
 
@@ -78,25 +79,27 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
     var body: some View {
         let showsTitle = visible || isPinned || showingTabList || titleRename?.isEditing == true
         let rowHeight = PaneTitleMetrics.height(textScale)
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let hasSlips = readerTabs.count > 1
+        let plate = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let paper = Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised(for: appearanceMode).withAlphaComponent(1))
         VStack(spacing: 0) {
-            titleControls.frame(height: rowHeight).contentShape(Rectangle())
-            if readerTabs.count > 1 {
-                Divider().overlay(WeiBeiTheme.hairline.opacity(0.55)).padding(.horizontal, PaneTitleMetrics.inset)
-                ReaderMaterialTabs(materials: readerTabs, showingList: $showingTabList)
+            if hasSlips {
+                ReaderMaterialTabs(materials: readerTabs, paper: paper, showingList: $showingTabList)
+                    .padding(.horizontal, PaneTitleMetrics.inset)
             }
+            titleControls.frame(height: rowHeight).contentShape(Rectangle())
+                .background {
+                    plate.fill(paper).overlay { plate.strokeBorder(WeiBeiTheme.hairline.opacity(0.55), lineWidth: 0.75) }
+                        .shadow(color: .black.opacity(appearanceMode.isDark ? 0.23 : 0.10), radius: 7, y: 3)
+                        .allowsHitTesting(false)
+                }
         }
-        .frame(minWidth: 0, maxWidth: 340 * textScale)
-        .background {
-            // Glass surfaces can be almost transparent. Keep high-contrast PDF
-            // text behind the title from bleeding into its labels.
-            shape.fill(Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised(for: appearanceMode).withAlphaComponent(1)))
-                .overlay { shape.strokeBorder(WeiBeiTheme.hairline.opacity(0.72), lineWidth: 0.75) }
-                .shadow(color: .black.opacity(appearanceMode.isDark ? 0.32 : 0.12), radius: 10, y: 4)
-                .allowsHitTesting(false)
-        }
+        .frame(minWidth: 0, maxWidth: 320 * textScale)
         .readerLayerVisible(showsTitle)
         .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", activationHeight: rowHeight, controlsInteractive: showsTitle, visible: $visible))
+        // Reserve the same space above each title, outside the pointer region.
+        // Removing the last extra tab must not move any of the three titles.
+        .padding(.top, hasSlips ? 0 : PaneTitleMetrics.slipHeight(textScale))
         .padding(.horizontal, PaneTitleMetrics.margin)
         .frame(maxWidth: .infinity, alignment: .top).fixedSize(horizontal: false, vertical: true)
         .weiBeiFadeWhenReducingMotion(visible)
@@ -166,6 +169,7 @@ extension ImmersiveHoverTitleView where Actions == EmptyView {
 
 private struct ReaderMaterialTabs: View {
     let materials: [StudyItem]
+    let paper: Color
     @EnvironmentObject private var store: WorkspaceStore
     @Environment(\.weiBeiTextScale) private var textScale
     @State private var hoveredID: String?
@@ -201,6 +205,8 @@ private struct ReaderMaterialTabs: View {
                 if overflow {
                     Button { showingList = true } label: { Image(systemName: "chevron.down") }
                         .buttonStyle(WeiBeiIconButtonStyle(size: PaneTitleMetrics.controlSize))
+                        .frame(height: PaneTitleMetrics.slipHeight(textScale))
+                        .background { SlipShape().fill(paper).allowsHitTesting(false) }
                         .accessibilityLabel(listTitle).help(listTitle)
                         .onDisappear { showingList = false }
                         .weiBeiChoicePanel(isPresented: $showingList) {
@@ -214,7 +220,7 @@ private struct ReaderMaterialTabs: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .center)
         }
-        .frame(height: 26 * textScale).padding(5)
+        .frame(height: PaneTitleMetrics.slipHeight(textScale))
         .accessibilityElement(children: .contain).accessibilityLabel(listTitle)
     }
 
@@ -224,28 +230,58 @@ private struct ReaderMaterialTabs: View {
         let title = store.displayTitle(for: item), selected = store.selectedItemID == item.id
         let closeLabel = store.ui("关闭\(title)", "Close \(title)")
         let close = { store.closeReaderTab(item.id) }
-        return HStack(spacing: 0) {
-            Button { store.selectReaderTab(item.id) } label: {
-                Text(title).weiBeiText(11.5, weight: .medium)
-                    .foregroundStyle(selected ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk)
-                    .lineLimit(1).truncationMode(.middle).padding(.leading, 8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityAction(named: Text(closeLabel), close).help(title + "\n" + store.displaySubtitle(for: item))
+        let hovered = hoveredID == item.id
+        let closeSize: CGFloat = 20
+        return Button { store.selectReaderTab(item.id) } label: {
+            Text(title).weiBeiText(11.5, weight: .medium)
+                .foregroundStyle(selected || hovered ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk)
+                .lineLimit(1).truncationMode(.middle).padding(.leading, 8)
+                .padding(.trailing, closeSize * textScale + 3)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(named: Text(closeLabel), close).help(title + "\n" + store.displaySubtitle(for: item))
+        .overlay(alignment: .trailing) {
             Button(action: close) { Image(systemName: "xmark").weiBeiText(9, weight: .medium) }
-                .buttonStyle(WeiBeiIconButtonStyle(size: 22)).accessibilityLabel(closeLabel).help(closeLabel)
-                .opacity(selected || hoveredID == item.id ? 1 : 0.62).padding(.trailing, 2)
+                .buttonStyle(WeiBeiIconButtonStyle(size: closeSize)).accessibilityLabel(closeLabel).help(closeLabel)
+                .opacity(hovered ? 1 : 0).allowsHitTesting(hovered).padding(.trailing, 3)
         }
-        .frame(height: 26 * textScale)
+        .frame(height: PaneTitleMetrics.slipHeight(textScale))
         .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(selected ? WeiBeiTheme.accentSoft : hoveredID == item.id ? WeiBeiTheme.paperInset : Color.clear)
+            let slip = SlipShape()
+            slip.fill(paper)
+                .overlay { slip.fill(WeiBeiTheme.ink.opacity(selected ? 0 : hovered ? 0.035 : 0.075)) }
+                .overlay { slip.stroke(WeiBeiTheme.hairline.opacity(0.58), lineWidth: 0.75) }
+                .overlay(alignment: .topTrailing) {
+                    Path { p in
+                        p.addLines([.zero, CGPoint(x: 6, y: 6), CGPoint(x: 0, y: 6)])
+                        p.closeSubpath()
+                    }.fill((selected ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk).opacity(selected ? 0.84 : 0.38))
+                        .frame(width: 6, height: 6)
+                }
+                .overlay(alignment: .topLeading) {
+                    if selected { Capsule().fill(WeiBeiTheme.accent).frame(width: 15, height: 2).padding(.leading, 8) }
+                }
+                .allowsHitTesting(false)
         }
-        .contentShape(Rectangle())
+        .contentShape(SlipShape())
         .contextMenu { Button(closeLabel, action: close) }
         .onHover { inside in
             if inside { hoveredID = item.id } else if hoveredID == item.id { hoveredID = nil }
+        }
+    }
+
+    private struct SlipShape: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path { p in
+                p.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+                p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + 5))
+                p.addQuadCurve(to: CGPoint(x: rect.minX + 5, y: rect.minY), control: rect.origin)
+                p.addLine(to: CGPoint(x: rect.maxX - 6, y: rect.minY))
+                p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + 6))
+                p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+                p.closeSubpath()
+            }
         }
     }
 }

@@ -1207,13 +1207,14 @@ enum CatalystBusinessCheck {
             probe.toolbarVisible == false && abs(probe.bounds.height - PaneTitleMetrics.height(store.interfaceTextScale.multiplier)) <= pixel
         }
         let frame = rect(probe, in: window), gap = frame.minY - toolbarBottom
-        let expectedGap = CatalystPaneToolbarPlacement.minimumGap
+        let slipHeight = PaneTitleMetrics.slipHeight(store.interfaceTextScale.multiplier)
+        let expectedGap = CatalystPaneToolbarPlacement.minimumGap + slipHeight
         try require(abs(gap - expectedGap) <= pixel, "READ gap is \(gap), expected \(expectedGap): \(frame), bottom \(toolbarBottom)")
 
         let action = "contextual-material-list-button", readPoint = CGPoint(x: frame.midX, y: frame.midY)
         var evidence: [String: Any] = ["read_frame": String(describing: frame), "workspace_bottom_pt": Double(toolbarBottom), "gap_pt": Double(gap)]
-        let below = CGPoint(x: frame.midX, y: frame.maxY + frame.height / 2)
-        try await sendWorkspacePointer(to: below)
+        let slipPoint = CGPoint(x: frame.midX, y: frame.minY - slipHeight / 2)
+        try await sendWorkspacePointer(to: slipPoint)
         try await sleep(300)
         try require(!probe.inside && probe.toolbarVisible == false, "hidden tabs intercepted the document")
         try await sendWorkspacePointer(to: readPoint)
@@ -1222,8 +1223,8 @@ enum CatalystBusinessCheck {
         try require(probe.toolbarVisible == true, "READ closed under a stationary pointer")
         if hasTabs {
             evidence["read_with_tabs_center"] = try await verifyTitleCenter("READ", row: frame, tolerance: pixel)
-            try await until("open tabs extend the active surface below READ") { rect(probe, in: window).contains(below) }
-            try await sendWorkspacePointer(to: below)
+            try await until("visible paper tabs extend the active surface above READ") { rect(probe, in: window).contains(slipPoint) }
+            try await sendWorkspacePointer(to: slipPoint)
             try await sleep(300)
             try require(probe.inside && probe.toolbarVisible == true, "moving into the tabs dismissed READ")
             try await sendWorkspacePointer(to: readPoint)
@@ -1247,7 +1248,7 @@ enum CatalystBusinessCheck {
             _ = try await ui("screenshot", "Full-screen workspace toolbar")
         } else {
             _ = try await ui("screenshot", window.windowScene?.isFullScreen == true ? "Full-screen split reading toolbar" : "Windowed reading toolbar")
-            try await sendWorkspacePointer(to: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
+            try await sendWorkspacePointer(to: CGPoint(x: frame.midX, y: toolbarBottom + CatalystPaneToolbarPlacement.minimumGap / 2))
             try await until("READ closes in the gap between toolbars") {
                 guard !probe.inside, probe.toolbarVisible == false else { return false }
                 return try await el(action, ready: true)?["hittable"] != "true"
@@ -1272,7 +1273,7 @@ enum CatalystBusinessCheck {
         evidence["window_received_click"] = bridge.toolbarClickReceiptForCheck()
         _ = try await ui("screenshot", workspaceBar == nil ? "Windowed material picker after first READ click" : "Material picker after first READ click")
         store.materialPickerPresented = false
-        try await sendWorkspacePointer(to: CGPoint(x: frame.midX, y: toolbarBottom + gap / 2))
+        try await sendWorkspacePointer(to: CGPoint(x: frame.midX, y: toolbarBottom + CatalystPaneToolbarPlacement.minimumGap / 2))
         try await sendWorkspacePointer(to: readPoint)
         let colors = "reader-document-colors-button"
         try await until("returning to the PDF exposes the color button") { try await el(colors)?["enabled"] == "true" }
