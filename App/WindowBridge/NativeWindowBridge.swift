@@ -208,6 +208,7 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap(win.standardWindowButton)
         return [
             "toolbar_visible": "\(tb.isVisible)", "hover_attached": "\(ctrl.hoverRegion.window != nil)",
+            "navigation_width": "\(views.first?.bounds.width ?? 0)",
             "content_layout_rect": NSStringFromRect(win.contentLayoutRect),
             "window_buttons_hidden": all(buttons, button: true) { $0 < 0.01 }, "window_buttons_shown": all(buttons, button: true) { $0 > 0.99 },
             "all_hidden": all(views) { $0 < 0.01 }, "all_shown": all(views) { $0 > 0.99 }

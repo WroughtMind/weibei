@@ -548,6 +548,34 @@ enum CatalystBusinessCheck {
                 }
                 let scene = try unwrap(allScenes().first { $0.titlebar?.toolbar?.identifier == "weibei.workspace" }, "workspace window unavailable")
                 let window = try unwrap(scene.keyWindow, "workspace window unavailable")
+                let toolbar = try unwrap(scene.titlebar?.toolbar, "workspace toolbar unavailable")
+                let updates = AppDelegate.updates
+                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
+                try await until("hidden three-button navigation") { bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_hidden"] == "true" }
+                func captureUpdate(_ phase: String) async throws {
+                    _ = try await ui("screenshot", phase)
+                    let host = try unwrap(toolbarItems(in: toolbar).first?.uiView as? CatalystTopBar.HostingView, "navigation missing")
+                    var evidence = bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)
+                    evidence["status"] = updates.status.rawValue
+                    evidence["version"] = updates.availableUpdate?.version
+                    evidence["shows"] = String(updates.showsToolbarControl)
+                    evidence["host_width"] = String(Double(host.bounds.width))
+                    evidence["ideal_width"] = String(Double(host.sizeThatFits(UIView.layoutFittingExpandedSize).width))
+                    result[phase] = evidence
+                    try write("running")
+                }
+                try await captureUpdate("before")
+                _ = try await URLSession.shared.data(from: URL(string: endpoint + "/publish-update")!)
+                try await until("Sparkle found update") { updates.showsToolbarControl }
+                try await captureUpdate("found")
+                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.safeAreaInsets.top / 2))
+                try await until("navigation revealed") { bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_shown"] == "true" }
+                try await captureUpdate("hover")
+                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
+                try await until("navigation hidden after exit") { bridge.toolbarAutoHideStateForCheck(toolbar: toolbar)["all_hidden"] == "true" }
+                updates.checkForUpdates()
+                try await captureUpdate("recheck")
+                try check("existing_update_keeps_toolbar_entry", updates.status == .available && updates.showsToolbarControl)
                 let notesURL = root.appendingPathComponent("阅读提纲.txt"), pdfURL = root.appendingPathComponent("阅读讲义.pdf")
                 try "阅读提纲".write(to: notesURL, atomically: true, encoding: .utf8)
                 try writeReadingCheckPDF(at: pdfURL)
