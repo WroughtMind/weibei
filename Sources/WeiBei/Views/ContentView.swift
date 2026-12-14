@@ -697,6 +697,7 @@ private struct UnifiedTopBarView: View {
 #if targetEnvironment(macCatalyst)
     @Environment(\.scenePhase) private var scenePhase
     @State private var revealingUpdate = false
+    @State private var lastRevealedRequest: Int?
     private var updateRevealRequest: Int? {
         guard scenePhase == .active, !store.settingsPresented, !store.courseWorkspacePresented, updateService.showsToolbarControl else { return nil }
         return updateService.toolbarFocusRequest
@@ -719,7 +720,13 @@ private struct UnifiedTopBarView: View {
             .task(id: updateRevealRequest) {
                 // Match the workspace's transient feedback. Pointer and keyboard focus
                 // keep their own lifetime, including when the user enters during reveal.
-                guard updateRevealRequest != nil else { revealingUpdate = false; return }
+                guard let request = updateRevealRequest else {
+                    revealingUpdate = false
+                    if !updateService.showsToolbarControl { lastRevealedRequest = nil }
+                    return
+                }
+                guard request != lastRevealedRequest else { return }
+                lastRevealedRequest = request
                 revealingUpdate = true
                 try? await Task.sleep(for: .seconds(2.4))
                 if !Task.isCancelled { revealingUpdate = false }

@@ -4,6 +4,18 @@ import Sparkle
 @testable import WeiBei
 
 final class WeiBeiUpdateServiceTests: XCTestCase {
+    @MainActor func testCheckingBeginsOnlyWhenSparkleAcceptsTheRequest() {
+        let service = WeiBeiUpdateService(startsUpdater: false)
+        service.checkForUpdates()
+        XCTAssertEqual(service.status, .idle)
+        XCTAssertFalse(service.isBusy)
+        service.showUserInitiatedUpdateCheck {}
+        XCTAssertEqual(service.status, .checking)
+        XCTAssertTrue(service.isBusy)
+        service.dismissUpdateInstallation()
+        XCTAssertFalse(service.isBusy)
+    }
+
     @MainActor func testRecheckingAnOfferedUpdateNeverHidesItOrStartsAnotherSession() {
         let update = WeiBeiAvailableUpdate(version: "1.2.3", releaseNotesLines: ["Notes"], informationOnly: false, informationURL: nil)
         let service = WeiBeiUpdateService(startsUpdater: false, availableUpdate: update)
