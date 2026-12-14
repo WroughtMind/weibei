@@ -136,10 +136,18 @@ final class ComposerDraftIsolationTests: XCTestCase {
         await task.value
         let suggestion = try XCTUnwrap(store.composerSuggestion(in: session.id))
         XCTAssertEqual(store.composerDraft(for: session.id), "")
+        store.saveComposerDraft("我自己打的字", for: session.id)
+        XCTAssertNil(store.composerSuggestion(in: session.id))
+        XCTAssertFalse(store.acceptComposerSuggestion(suggestion, in: session.id))
+        XCTAssertEqual(store.composerDraft(for: session.id), "我自己打的字")
+        store.saveComposerDraft("", for: session.id)
+        XCTAssertEqual(store.composerSuggestion(in: session.id), suggestion)
         XCTAssertTrue(store.acceptComposerSuggestion(suggestion, in: session.id))
         XCTAssertEqual(store.composerDraft(for: session.id), suggestion.text)
         XCTAssertNil(store.composerSuggestion(in: session.id))
         XCTAssertEqual(store.conversationMessages(in: session.id), history)
+        store.saveComposerDraft("", for: session.id)
+        XCTAssertNil(store.composerSuggestion(in: session.id))
         XCTAssertFalse(store.acceptComposerSuggestion(suggestion, in: session.id))
     }
 

@@ -845,6 +845,15 @@ enum CatalystBusinessCheck {
             try snap(window, "composer-prediction.png")
             let msgIDs = store.messages.map(\.id)
             try require(composer.isFirstResponder || composer.becomeFirstResponder(), "could not focus the composer to accept the prediction")
+            composer.insertText("问")
+            try await until("typing hides the suggestion") {
+                store.composerDraft(for: store.activeStudySessionID) == "问" && composer.acceptSuggestion == nil
+            }
+            composer.deleteBackward()
+            try await checkUntil("composer_prediction_after_deletion", "clear restores the same suggestion and keeps focus") {
+                composer.isFirstResponder && composer.text.isEmpty && composer.selectedRange.location == 0 &&
+                    composer.acceptSuggestion != nil && store.composerSuggestion(in: store.activeStudySessionID)?.text == followUp
+            }
             _ = try await ui("type-tab", "agent-composer-compact")
             try await until("Tab turns the suggestion into an editable draft") {
                 composer.text == followUp && composer.selectedRange.location == followUp.utf16.count && store.composerDraft(for: store.activeStudySessionID) == followUp
