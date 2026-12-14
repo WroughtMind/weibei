@@ -439,8 +439,15 @@ enum CatalystBusinessCheck {
         _ = try await ui("check-updates", store.ui("检查更新…", "Check for Updates…"))
         try await until("menu reveals existing update") { state()["all_shown"] == "true" }
         try require(updates.status == .available && !updates.isBusy && !bridge.updateNotesVisibleForCheck(), "recheck lost the update or opened notes")
-        try await run([.hover(button)])
-        try await until("hover opens update notes") { bridge.updateNotesVisibleForCheck() }
+        let location = try await ui("control-center", button)
+        guard let x = location["window_x"] as? Double, let y = location["window_y"] as? Double else { throw Failure("badge location unavailable") }
+        try await until("menu focus yields to auto-hide") { state()["all_hidden"] == "true" }
+        // A single move must reveal the controls and open notes even if the
+        // pointer then stays still. Don't send a second hover after the fade.
+        try await sendWorkspacePointer(to: CGPoint(x: x, y: y))
+        try await until("stationary pointer over hidden badge opens notes") {
+            state()["all_shown"] == "true" && bridge.updateNotesVisibleForCheck()
+        }
         try await run([.shot("Update notes")])
         _ = try await ui("click-control-center", button)
         try await until("first click downloads real bytes with notes closed") {

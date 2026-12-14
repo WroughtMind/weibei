@@ -399,10 +399,22 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         toolbarAutoHide.removeObject(forKey: tb)
         toolbarVisibility.removeObject(forKey: tb)
     }
-    @MainActor func observeToolbarPointer(toolbar: NSObject, changed: @MainActor @escaping (CGPoint, Bool) -> Void) -> NSObject? {
-        guard let tb = toolbar as? NSToolbar, let win = window(for: tb) else { return nil }
-        let sample: @MainActor (NSEvent?) -> Void = { [weak self, weak win] event in
+    @MainActor func observeToolbarPointer(anchor: NSObject, changed: @MainActor @escaping (CGPoint, Bool) -> Void) -> NSObject? {
+        let item = anchor as? NSToolbarItem
+        guard let tb = item?.toolbar ?? (anchor as? NSToolbar), let win = window(for: tb) else { return nil }
+        let sample: @MainActor (NSEvent?) -> Void = { [weak self, weak win, weak item] event in
             guard let win else { return }
+            // AppKit excludes transparent toolbar controls from hit testing. A pointer
+            // that stops there won't enter SwiftUI again when the controls fade in.
+            if let item {
+                guard item.toolbar?.isVisible == true, let view = item.view, let host = view.window else {
+                    changed(.zero, false)
+                    return
+                }
+                let loc = event?.window === host ? event!.locationInWindow : host.mouseLocationOutsideOfEventStream
+                changed(view.toUIKit(view.convert(loc, from: nil)), NSApp.isActive && win.isMainWindow && win.isVisible && win.isOnActiveSpace)
+                return
+            }
             let loc = event?.window === win ? event!.locationInWindow : win.mouseLocationOutsideOfEventStream
             let point = CGPoint(x: loc.x, y: win.frame.height - loc.y)
 #if WEIBEI_ACCEPTANCE_CHECKS

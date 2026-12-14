@@ -54,14 +54,13 @@ struct WeiBeiUpdateControl: View {
             .accessibilityIdentifier("workspace-update")
             .accessibilityLabel(updates.actionLabel(english: english))
             .accessibilityValue(updates.downloadProgress.map { "\(Int($0 * 100))%" } ?? "")
-            .onHover { hovering in
-                isHoveringButton = hovering
-                if !hovering { suppressNotesUntilExit = false }
-                updateNotesVisibility()
-            }
 #if targetEnvironment(macCatalyst)
-            .background { UpdateNotesPopover(isPresented: $showingNotes, content: notesPanel(update)) }
+            .background {
+                HoverPassThroughRegion(tracksToolbarItem: true, onHoverChange: buttonHoverChanged)
+                UpdateNotesPopover(isPresented: $showingNotes, content: notesPanel(update))
+            }
 #else
+            .onHover(perform: buttonHoverChanged)
             .popover(isPresented: $showingNotes, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { notesPanel(update).presentationBackground(.clear) }
 #endif
             .onDisappear {
@@ -69,6 +68,12 @@ struct WeiBeiUpdateControl: View {
                 (showingNotes, isHoveringButton, isHoveringNotes, suppressNotesUntilExit) = (false, false, false, false)
             }
         }
+    }
+
+    private func buttonHoverChanged(_ inside: Bool) {
+        isHoveringButton = inside && !store.settingsPresented
+        if !isHoveringButton { suppressNotesUntilExit = false }
+        updateNotesVisibility()
     }
 
     private func notesPanel(_ update: WeiBeiAvailableUpdate) -> some View {
@@ -232,11 +237,8 @@ struct UpdateNotesPopover<Content: View>: UIViewControllerRepresentable {
                 return
             }
             guard let window = view.window else { return }
-            let sourceItem = UIApplication.shared.connectedScenes
-                .compactMap { ($0 as? UIWindowScene)?.titlebar?.toolbar }.flatMap(\.items)
-                .compactMap { $0 as? NSUIViewToolbarItem }.first { view.isDescendant(of: $0.uiView) }
             let anchor: NSObject, rect: CGRect
-            if let sourceItem {
+            if let sourceItem = view.enclosingToolbarItem {
                 (anchor, rect) = (sourceItem, view.convert(view.bounds, to: sourceItem.uiView))
             } else if let toolbar = window.windowScene?.titlebar?.toolbar {
                 (anchor, rect) = (toolbar, view.convert(view.bounds, to: window))

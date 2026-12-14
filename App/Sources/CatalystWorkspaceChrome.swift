@@ -25,6 +25,10 @@ private extension UIView {
     }
 }
 
+extension UIView {
+    var enclosingToolbarItem: NSUIViewToolbarItem? { ancestor(of: CatalystTopBar.HostingView.self)?.toolbarItem }
+}
+
 extension View {
     func workspaceEnvironment(_ store: WorkspaceStore, includeReorder: Bool = true) -> some View {
         let base = environmentObject(store).environmentObject(store.paneState).environmentObject(store.interaction).environmentObject(store.libraryDrawer)
@@ -147,6 +151,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
             let host = HostingView(index: idx, content: contents[idx])
             hosts.add(host)
             let item = NSUIViewToolbarItem(itemIdentifier: id, uiView: host)
+            host.toolbarItem = item
             (item.autovalidates, item.isEnabled, item.isBordered, item.label, item.itemMenuFormRepresentation) =
                 (false, true, false, menus[idx].title, menus[idx])
             if idx == 2 { item.visibilityPriority = NSToolbarItem.VisibilityPriority.high }
@@ -156,6 +161,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
 
     final class HostingView: UIView {
         let index: Int, controller: UIHostingController<AnyView>
+        weak var toolbarItem: NSUIViewToolbarItem?
         private var isActive = true
 
         init(index: Int, content: AnyView) {
@@ -772,10 +778,11 @@ struct HoverPassThroughRegion: UIViewRepresentable {
     var fullScreenEdgeInset: CGFloat? = nil
     var identifier: String? = nil
     var toolbarVisible: Bool? = nil
+    var tracksToolbarItem = false
     var onHoverChange: (Bool) -> Void
     func makeUIView(context: Context) -> Probe {
         let p = Probe()
-        (p.fullScreenEdgeInset, p.toolbarVisible) = (fullScreenEdgeInset, toolbarVisible)
+        (p.fullScreenEdgeInset, p.toolbarVisible, p.tracksToolbarItem) = (fullScreenEdgeInset, toolbarVisible, tracksToolbarItem)
         return p
     }
     func updateUIView(_ view: Probe, context: Context) {
@@ -787,7 +794,8 @@ struct HoverPassThroughRegion: UIViewRepresentable {
 
     final class Probe: UIView, UIGestureRecognizerDelegate {
         var changed: ((Bool) -> Void)?, fullScreenEdgeInset: CGFloat?, toolbarVisible: Bool?
-        private weak var observedView: UIView?, observedToolbar: NSToolbar?, readerSurface: ReaderToolbarSurfaceView?
+        var tracksToolbarItem = false
+        private weak var observedView: UIView?, observedAnchor: NSObject?, readerSurface: ReaderToolbarSurfaceView?
         private var windowObserver: NSObject?
         private(set) var inside = false
         private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(moved(_:)))
@@ -796,8 +804,8 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             super.didMoveToWindow()
             detach()
             guard window != nil else { return }
-            if toolbarVisible != nil {
-                attachReaderSurface()
+            if toolbarVisible != nil || tracksToolbarItem {
+                if toolbarVisible != nil { attachReaderSurface() }
                 setNeedsLayout()
                 return
             }
@@ -807,14 +815,16 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             if toolbarVisible != nil, fullScreenEdgeInset == nil, readerSurface == nil { attachReaderSurface() }
-            guard toolbarVisible != nil, let window, let toolbar = window.windowScene?.titlebar?.toolbar, !bounds.isEmpty,
-                  windowObserver == nil || observedToolbar !== toolbar else { return }
+            guard toolbarVisible != nil || tracksToolbarItem, let window, !bounds.isEmpty else { return }
+            let item = tracksToolbarItem ? enclosingToolbarItem : nil
+            guard let anchor = (item as NSObject?) ?? window.windowScene?.titlebar?.toolbar,
+                  windowObserver == nil || observedAnchor !== anchor else { return }
             if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
-            observedToolbar = toolbar
-            windowObserver = CatalystDesktopWindow.shared.observeToolbarPointer(toolbar: toolbar) { [weak self] point, active in
-                guard let self, let window = self.window else { return }
+            observedAnchor = anchor
+            windowObserver = CatalystDesktopWindow.shared.observeToolbarPointer(anchor: anchor) { [weak self, weak item] point, active in
+                guard let self, let source = item?.uiView ?? self.window else { return }
                 let trigger = bounds.inset(by: UIEdgeInsets(top: fullScreenEdgeInset ?? 0, left: 0, bottom: 0, right: 0))
-                setInside(active && trigger.contains(convert(point, from: window)))
+                setInside(active && trigger.contains(convert(point, from: source)))
             }
         }
         private func attachReaderSurface() {
@@ -826,7 +836,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             if readerSurface?.region === self { readerSurface?.region = nil }
             if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
             observedView?.removeGestureRecognizer(hover)
-            (readerSurface, windowObserver, observedToolbar, observedView) = (nil, nil, nil, nil)
+            (readerSurface, windowObserver, observedAnchor, observedView) = (nil, nil, nil, nil)
             setInside(false)
         }
         private func setInside(_ next: Bool) {
