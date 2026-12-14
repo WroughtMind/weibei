@@ -13,6 +13,8 @@ parser.add_argument("--output", type=Path, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 answer_ready = Event()
+feed_ready = Event()
+download_ready = Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -22,6 +24,28 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        path = self.path.partition("?")[0]
+        if path in {"/v1/publish-update", "/v1/finish-download"}:
+            (feed_ready if path.endswith("publish-update") else download_ready).set()
+            self.send_response(204)
+            self.end_headers()
+            return
+        if path in {"/v1/appcast.xml", "/v1/update.zip"}:
+            file = args.output / Path(path).name
+            if not file.is_file() or not feed_ready.wait(60):
+                self.send_error(503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml" if file.suffix == ".xml" else "application/zip")
+            self.send_header("Content-Length", str(file.stat().st_size))
+            self.end_headers()
+            with file.open("rb") as stream:
+                self.wfile.write(stream.read(file.stat().st_size // 2))
+                if file.suffix == ".zip" and not download_ready.wait(60):
+                    self.close_connection = True
+                    return
+                self.wfile.write(stream.read())
+            return
         if self.path == "/v1/models" and self.headers.get("Authorization") != "Bearer catalyst-test-only":
             self.send_error(401)
             return

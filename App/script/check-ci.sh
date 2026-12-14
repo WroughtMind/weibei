@@ -63,10 +63,41 @@ WEIBEI_BUSINESS_CHECK_ENDPOINT="$(cat "$CHECK_DIR/endpoint.txt")"
 export WEIBEI_BUSINESS_CHECK_ENDPOINT
 export WEIBEI_BUNDLE_IDENTIFIER="com.changfenhuang.weibei.ci.$(uuidgen | tr '[:upper:]' '[:lower:]').businesscheck"
 export WEIBEI_ACCEPTANCE_CHECKS=1
+if [[ "$SCENARIO" == toolbar ]]; then
+  # An ephemeral feed and key are scoped to this uniquely identified check App.
+  export WEIBEI_SPARKLE_FEED_URL="$WEIBEI_BUSINESS_CHECK_ENDPOINT/appcast.xml"
+  WEIBEI_SPARKLE_PUBLIC_KEY="$(swift -e '
+    import Foundation
+    import CryptoKit
+    let key = Curve25519.Signing.PrivateKey()
+    try key.rawRepresentation.base64EncodedString().write(toFile: CommandLine.arguments[1], atomically: true, encoding: .utf8)
+    print(key.publicKey.rawRepresentation.base64EncodedString())
+  ' "$CHECK_DIR/key")"
+  export WEIBEI_SPARKLE_PUBLIC_KEY
+fi
 ./script/build_and_run.sh package
 export CHECK_APP="$ROOT/dist/acceptance/魏碑.app"
 export CHECK_SUPPORT="$HOME/Library/Application Support/$WEIBEI_BUNDLE_IDENTIFIER"
 export CHECK_SOURCE="$(git rev-parse HEAD)"
+if [[ "$SCENARIO" == toolbar ]]; then
+  # Offer the check App's own archive to a lower-build copy, stopping at Ready.
+  sign=.build/catalyst-packages/artifacts/sparkle/Sparkle/bin/sign_update
+  plist="$CHECK_APP/Contents/Info.plist"
+  ditto -c -k --keepParent "$CHECK_APP" "$CHECK_DIR/update.zip"
+  enclosure="$("$sign" --ed-key-file "$CHECK_DIR/key" "$CHECK_DIR/update.zip")"
+  cat > "$CHECK_DIR/appcast.xml" <<XML
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><item>
+<sparkle:version>$(plutil -extract CFBundleVersion raw "$plist")</sparkle:version>
+<sparkle:shortVersionString>$(cat VERSION) (CI)</sparkle:shortVersionString>
+<description>隔离验收版 · 顶栏更新入口与下载进度</description>
+<enclosure url="$WEIBEI_BUSINESS_CHECK_ENDPOINT/update.zip" type="application/octet-stream" $enclosure/>
+</item></channel></rss>
+XML
+  "$sign" --ed-key-file "$CHECK_DIR/key" "$CHECK_DIR/appcast.xml"
+  plutil -replace CFBundleVersion -string 0 "$plist"
+  codesign --force --sign - --preserve-metadata=entitlements,flags "$CHECK_APP"
+  codesign --verify --deep --strict "$CHECK_APP"
+fi
 mkdir -p App/Evidence
 python3 - <<'PY'
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -132,7 +163,8 @@ ui_result.check_returncode()
 if scenario in ('picker', 'toolbar'):
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    required = {'material_and_note_pickers_align'} if scenario == 'picker' else {'windowed_reader_pointer', 'full_screen_pdf_toolbar_handoff'}
+    required = {'material_and_note_pickers_align'} if scenario == 'picker' else {
+        'windowed_reader_pointer', 'full_screen_pdf_toolbar_handoff', 'dynamic_update_toolbar', 'full_screen_update_focus'}
     assert required <= focused['checks'].keys()
     shutil.copy2(business_path, evidence / f'ci-{scenario}-diagnostic.json')
     print(f'{scenario} 定向诊断通过。')

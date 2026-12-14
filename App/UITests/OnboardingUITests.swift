@@ -157,7 +157,10 @@ final class OnboardingUITests: XCTestCase {
                 start.press(forDuration: 0.1, thenDragTo: end)
             case "copy-selection":
                 app.typeKey("c", modifierFlags: .command)
-            case "click-control-center":
+            case "check-updates":
+                app.menuBars.firstMatch.menuBarItems["魏碑"].click()
+                app.menuItems[id].click()
+            case "control-center", "click-control-center":
                 let window = app.windows.matching(identifier: "SceneWindow").firstMatch
                 guard window.exists, element.exists, element.isEnabled, !element.frame.isEmpty else {
                     throw DriverFailure(errorDescription: "Missing mounted button: " + id)
@@ -167,13 +170,14 @@ final class OnboardingUITests: XCTestCase {
                 let center = CGPoint(x: target.midX, y: target.midY)
                 guard bounds.contains(center) else { throw DriverFailure(errorDescription: "Button outside workspace: " + id) }
                 let point = CGVector(dx: center.x - bounds.minX, dy: center.y - bounds.minY)
+                response["window_x"] = Double(point.dx)
+                response["window_y"] = Double(point.dy)
+                if action == "control-center" { break }
                 let coordinate = window.coordinate(withNormalizedOffset: .zero).withOffset(point)
                 guard CGWarpMouseCursorPosition(center) == .success else {
                     throw DriverFailure(errorDescription: "Could not move the system pointer onto " + id)
                 }
                 coordinate.hover()
-                response["window_x"] = Double(point.dx)
-                response["window_y"] = Double(point.dy)
                 response["accessibility_hittable"] = element.isHittable
                 coordinate.press(forDuration: 0.08)
             case "hover-window-point", "click-window-point", "drag-window-point":

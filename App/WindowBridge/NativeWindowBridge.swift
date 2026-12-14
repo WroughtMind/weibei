@@ -91,13 +91,15 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         updateToolbarBackground(in: window)
         let toolbar = window.toolbar, fullScreen = window.styleMask.contains(.fullScreen)
         let desiredVisible = toolbar.flatMap { toolbarVisibility.object(forKey: $0)?.boolValue }
-        let attached = (toolbar?.items ?? []).compactMap { $0.view?.window }, firstItemWindow = attached.first
+        let items = toolbar?.items ?? [], attached = items.compactMap { $0.view?.window }, firstItemWindow = attached.first
+        let navigation = items.first { $0.itemIdentifier.rawValue == "weibei.navigation" }?.view
         let isGlass = Self.materialSpecs[mode] != nil
         let needsStyle = !window.acceptsMouseMovedEvents || (isGlass && window.styleMask.contains(.titled) && materials.object(forKey: window)?.superview == nil)
         let toolbarID = toolbar.map(ObjectIdentifier.init), hostID = firstItemWindow.map(ObjectIdentifier.init)
         var key = SyncKey(
             toolbar: .init(size: window.frame.size, fullScreen: fullScreen, toolbarID: toolbarID,
-                           visible: toolbar?.isVisible ?? false, attachedItems: attached.count, hostID: hostID, desiredVisible: desiredVisible),
+                           visible: toolbar?.isVisible ?? false, attachedItems: attached.count, hostID: hostID, desiredVisible: desiredVisible,
+                           navigationID: navigation.map(ObjectIdentifier.init), navigationFrame: navigation?.frame),
             drops: .init(delegateID: window.delegate.map(ObjectIdentifier.init), revision: fileDropRevision, toolbarID: toolbarID, hostID: hostID),
             style: .init(mode: mode, intensity: intensity, fullScreen: fullScreen))
         let entry = cache(for: window), prev = entry.syncKey
@@ -208,6 +210,7 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap(win.standardWindowButton)
         return [
             "toolbar_visible": "\(tb.isVisible)", "hover_attached": "\(ctrl.hoverRegion.window != nil)",
+            "navigation_width": "\(views.first?.bounds.width ?? 0)",
             "content_layout_rect": NSStringFromRect(win.contentLayoutRect),
             "window_buttons_hidden": all(buttons, button: true) { $0 < 0.01 }, "window_buttons_shown": all(buttons, button: true) { $0 > 0.99 },
             "all_hidden": all(views) { $0 < 0.01 }, "all_shown": all(views) { $0 > 0.99 }
@@ -381,11 +384,13 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         fileDrops.removeValue(forKey: id)?.detach()
         fileDropRevision &+= 1
     }
-    @MainActor func setWorkspaceToolbarVisible(_ visible: Bool, toolbar: NSObject, reduceMotion: Bool) {
+    @MainActor func setWorkspaceToolbarVisible(_ visible: Bool, toolbar: NSObject, reduceMotion: Bool, revealingUpdate: Bool) {
         guard let tb = toolbar as? NSToolbar else { return }
         let changed = toolbarVisibility.object(forKey: tb)?.boolValue != visible
         toolbarVisibility.setObject(NSNumber(value: visible), forKey: tb)
-        getOrInsert(toolbarAutoHide, for: tb) { WorkspaceToolbarAutoHide(toolbar: tb, reduceMotion: reduceMotion) }.reduceMotion = reduceMotion
+        let controller = getOrInsert(toolbarAutoHide, for: tb) { WorkspaceToolbarAutoHide(toolbar: tb, reduceMotion: reduceMotion) }
+        controller.reduceMotion = reduceMotion
+        controller.revealingUpdate = revealingUpdate
         NSApp.windows.filter { $0.toolbar === tb }.forEach { apply(to: $0, force: changed) }
     }
     @MainActor func unregisterWorkspaceToolbar(toolbar: NSObject) {
@@ -394,10 +399,22 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         toolbarAutoHide.removeObject(forKey: tb)
         toolbarVisibility.removeObject(forKey: tb)
     }
-    @MainActor func observeToolbarPointer(toolbar: NSObject, changed: @MainActor @escaping (CGPoint, Bool) -> Void) -> NSObject? {
-        guard let tb = toolbar as? NSToolbar, let win = window(for: tb) else { return nil }
-        let sample: @MainActor (NSEvent?) -> Void = { [weak self, weak win] event in
+    @MainActor func observeToolbarPointer(anchor: NSObject, changed: @MainActor @escaping (CGPoint, Bool) -> Void) -> NSObject? {
+        let item = anchor as? NSToolbarItem
+        guard let tb = item?.toolbar ?? (anchor as? NSToolbar), let win = window(for: tb) else { return nil }
+        let sample: @MainActor (NSEvent?) -> Void = { [weak self, weak win, weak item] event in
             guard let win else { return }
+            // AppKit excludes transparent toolbar controls from hit testing. A pointer
+            // that stops there won't enter SwiftUI again when the controls fade in.
+            if let item {
+                guard item.toolbar?.isVisible == true, let view = item.view, let host = view.window else {
+                    changed(.zero, false)
+                    return
+                }
+                let loc = event?.window === host ? event!.locationInWindow : host.mouseLocationOutsideOfEventStream
+                changed(view.toUIKit(view.convert(loc, from: nil)), NSApp.isActive && win.isMainWindow && win.isVisible && win.isOnActiveSpace)
+                return
+            }
             let loc = event?.window === win ? event!.locationInWindow : win.mouseLocationOutsideOfEventStream
             let point = CGPoint(x: loc.x, y: win.frame.height - loc.y)
 #if WEIBEI_ACCEPTANCE_CHECKS
@@ -464,9 +481,10 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
     @MainActor func observeUpdates(_ observer: @escaping (NSDictionary) -> Void) {
         updateObservation = updateService.$status.combineLatest(
             updateService.$availableUpdate, updateService.$downloadProgress, updateService.$errorDescription
-        ).sink { status, update, progress, error in
+        ).combineLatest(updateService.$toolbarFocusRequest).sink { fields, focus in
+            let (status, update, progress, error) = fields
             let base: [String: Any?] = [
-                "status": status.rawValue, "progress": progress, "error": error,
+                "status": status.rawValue, "progress": progress, "error": error, "focus": focus,
                 "version": update?.version, "notes": update?.releaseNotesLines,
                 "informationOnly": update?.informationOnly, "informationURL": update?.informationURL, "date": update?.publishedDate
             ]
@@ -489,7 +507,10 @@ private struct TitlebarKey: Equatable {
     let hostID: ObjectIdentifier?, fullScreen: Bool, size: CGSize, appearance: NSAppearance.Name?, itemCount: Int, frameChildCount: Int
 }
 private struct SyncKey: Equatable {
-    struct ToolbarState: Equatable { var size: CGSize, fullScreen: Bool, toolbarID: ObjectIdentifier?, visible: Bool, attachedItems: Int, hostID: ObjectIdentifier?, desiredVisible: Bool? }
+    struct ToolbarState: Equatable {
+        var size: CGSize, fullScreen: Bool, toolbarID: ObjectIdentifier?, visible: Bool, attachedItems: Int, hostID: ObjectIdentifier?, desiredVisible: Bool?
+        var navigationID: ObjectIdentifier?, navigationFrame: CGRect?
+    }
     struct DropState: Equatable { var delegateID: ObjectIdentifier?, revision: Int, toolbarID: ObjectIdentifier?, hostID: ObjectIdentifier? }
     struct StyleState: Equatable { var mode: String, intensity: Double, fullScreen: Bool }
     var toolbar: ToolbarState, drops: DropState, style: StyleState

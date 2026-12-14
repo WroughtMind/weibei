@@ -25,6 +25,10 @@ private extension UIView {
     }
 }
 
+extension UIView {
+    var enclosingToolbarItem: NSUIViewToolbarItem? { ancestor(of: CatalystTopBar.HostingView.self)?.toolbarItem }
+}
+
 extension View {
     func workspaceEnvironment(_ store: WorkspaceStore, includeReorder: Bool = true) -> some View {
         let base = environmentObject(store).environmentObject(store.paneState).environmentObject(store.interaction).environmentObject(store.libraryDrawer)
@@ -64,16 +68,17 @@ private func fitProposal(_ p: ProposedViewSize, to v: UIView) -> CGSize { CGSize
 /// titlebar leaves AppKit's window double-click handling over those controls.
 struct CatalystTopBar: UIViewControllerRepresentable {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
-    let leading: AnyView, center: AnyView, trailing: AnyView, overflowMenus: [UIMenu], isVisible: Bool, isFullScreen: Bool
+    let leading: AnyView, center: AnyView, trailing: AnyView, overflowMenus: [UIMenu], isVisible: Bool, isFullScreen: Bool, revealingUpdate: Bool
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ c: Controller, context: Context) {
-        c.update([leading, center, trailing], menus: overflowMenus, isVisible: isVisible, isFullScreen: isFullScreen, reduceMotion: reduceMotion)
+        c.update([leading, center, trailing], menus: overflowMenus, isVisible: isVisible, isFullScreen: isFullScreen,
+                 reduceMotion: reduceMotion, revealingUpdate: revealingUpdate && !isFullScreen)
     }
     static func dismantleUIViewController(_ c: Controller, coordinator: ()) { c.tearDown() }
 
     final class Controller: UIViewController, NSToolbarDelegate {
-        private struct State: Equatable { var visible = true, fullScreen = false, reduceMotion = false }
+        private struct State: Equatable { var visible = true, fullScreen = false, reduceMotion = false, revealingUpdate = false }
         private let identifiers = ["weibei.navigation", "weibei.panes", "weibei.actions"].map { NSToolbarItem.Identifier(rawValue: $0) }
         private let hosts = NSHashTable<HostingView>.weakObjects(), toolbar = NSToolbar(identifier: "weibei.workspace")
         private var contents = Array(repeating: AnyView(EmptyView()), count: 3), menus = (0..<3).map { _ in UIMenu(children: []) }
@@ -88,7 +93,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
                 (self, .iconOnly, false, [identifiers[1]])
         }
 
-        func update(_ contents: [AnyView], menus: [UIMenu], isVisible: Bool, isFullScreen: Bool, reduceMotion: Bool) {
+        func update(_ contents: [AnyView], menus: [UIMenu], isVisible: Bool, isFullScreen: Bool, reduceMotion: Bool, revealingUpdate: Bool) {
             loadViewIfNeeded()
             (self.menus, self.contents) = (menus, contents)
             hosts.allObjects.forEach { $0.update(contents[$0.index]) }
@@ -97,7 +102,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
                 if item.label != menus[idx].title { item.label = menus[idx].title }
                 item.itemMenuFormRepresentation = menus[idx]
             }
-            let next = State(visible: isVisible, fullScreen: isFullScreen, reduceMotion: reduceMotion), changed = state != next
+            let next = State(visible: isVisible, fullScreen: isFullScreen, reduceMotion: reduceMotion, revealingUpdate: revealingUpdate), changed = state != next
             state = next
             if changed || scene !== view.window?.windowScene || appliedState == nil { attach() }
         }
@@ -119,7 +124,8 @@ struct CatalystTopBar: UIViewControllerRepresentable {
             }
             guard sceneChanged || appliedState != state else { return }
             appliedState = state
-            CatalystDesktopWindow.shared.setWorkspaceToolbarVisible(state.visible, toolbar: toolbar, reduceMotion: state.reduceMotion)
+            CatalystDesktopWindow.shared.setWorkspaceToolbarVisible(state.visible, toolbar: toolbar, reduceMotion: state.reduceMotion,
+                                                                    revealingUpdate: state.revealingUpdate)
         }
 
         func detach() {
@@ -145,6 +151,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
             let host = HostingView(index: idx, content: contents[idx])
             hosts.add(host)
             let item = NSUIViewToolbarItem(itemIdentifier: id, uiView: host)
+            host.toolbarItem = item
             (item.autovalidates, item.isEnabled, item.isBordered, item.label, item.itemMenuFormRepresentation) =
                 (false, true, false, menus[idx].title, menus[idx])
             if idx == 2 { item.visibilityPriority = NSToolbarItem.VisibilityPriority.high }
@@ -154,6 +161,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
 
     final class HostingView: UIView {
         let index: Int, controller: UIHostingController<AnyView>
+        weak var toolbarItem: NSUIViewToolbarItem?
         private var isActive = true
 
         init(index: Int, content: AnyView) {
@@ -207,8 +215,9 @@ struct CatalystTopBar: UIViewControllerRepresentable {
 }
 
 struct CatalystFullScreenToolbar: View {
-    let leading: AnyView, center: AnyView, trailing: AnyView, height: CGFloat
-    @State private var visible = false
+    let leading: AnyView, center: AnyView, trailing: AnyView, height: CGFloat, revealingUpdate: Bool
+    @State private var hovered = false
+    private var visible: Bool { hovered || revealingUpdate }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -219,7 +228,7 @@ struct CatalystFullScreenToolbar: View {
         .padding(.horizontal, CGFloat(TopBarLeadingInset.value(isFullScreen: true)))
         .overlay { center }.frame(height: height)
         .opacity(visible ? 1 : 0).weiBeiFadeWhenReducingMotion(visible).accessibilityHidden(!visible)
-        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", fullScreenEdgeInset: 4, controlsInteractive: visible, visible: $visible))
+        .modifier(ToolbarHoverRegion(identifier: "fullscreen-toolbar-hover", fullScreenEdgeInset: 4, controlsInteractive: visible, visible: $hovered))
     }
 }
 
@@ -769,10 +778,11 @@ struct HoverPassThroughRegion: UIViewRepresentable {
     var fullScreenEdgeInset: CGFloat? = nil
     var identifier: String? = nil
     var toolbarVisible: Bool? = nil
+    var tracksToolbarItem = false
     var onHoverChange: (Bool) -> Void
     func makeUIView(context: Context) -> Probe {
         let p = Probe()
-        (p.fullScreenEdgeInset, p.toolbarVisible) = (fullScreenEdgeInset, toolbarVisible)
+        (p.fullScreenEdgeInset, p.toolbarVisible, p.tracksToolbarItem) = (fullScreenEdgeInset, toolbarVisible, tracksToolbarItem)
         return p
     }
     func updateUIView(_ view: Probe, context: Context) {
@@ -784,7 +794,8 @@ struct HoverPassThroughRegion: UIViewRepresentable {
 
     final class Probe: UIView, UIGestureRecognizerDelegate {
         var changed: ((Bool) -> Void)?, fullScreenEdgeInset: CGFloat?, toolbarVisible: Bool?
-        private weak var observedView: UIView?, observedToolbar: NSToolbar?, readerSurface: ReaderToolbarSurfaceView?
+        var tracksToolbarItem = false
+        private weak var observedView: UIView?, observedAnchor: NSObject?, readerSurface: ReaderToolbarSurfaceView?
         private var windowObserver: NSObject?
         private(set) var inside = false
         private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(moved(_:)))
@@ -793,8 +804,8 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             super.didMoveToWindow()
             detach()
             guard window != nil else { return }
-            if toolbarVisible != nil {
-                attachReaderSurface()
+            if toolbarVisible != nil || tracksToolbarItem {
+                if toolbarVisible != nil { attachReaderSurface() }
                 setNeedsLayout()
                 return
             }
@@ -804,14 +815,16 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             if toolbarVisible != nil, fullScreenEdgeInset == nil, readerSurface == nil { attachReaderSurface() }
-            guard toolbarVisible != nil, let window, let toolbar = window.windowScene?.titlebar?.toolbar, !bounds.isEmpty,
-                  windowObserver == nil || observedToolbar !== toolbar else { return }
+            guard toolbarVisible != nil || tracksToolbarItem, let window, !bounds.isEmpty else { return }
+            let item = tracksToolbarItem ? enclosingToolbarItem : nil
+            guard let anchor = (item as NSObject?) ?? window.windowScene?.titlebar?.toolbar,
+                  windowObserver == nil || observedAnchor !== anchor else { return }
             if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
-            observedToolbar = toolbar
-            windowObserver = CatalystDesktopWindow.shared.observeToolbarPointer(toolbar: toolbar) { [weak self] point, active in
-                guard let self, let window = self.window else { return }
+            observedAnchor = anchor
+            windowObserver = CatalystDesktopWindow.shared.observeToolbarPointer(anchor: anchor) { [weak self, weak item] point, active in
+                guard let self, let source = item?.uiView ?? self.window else { return }
                 let trigger = bounds.inset(by: UIEdgeInsets(top: fullScreenEdgeInset ?? 0, left: 0, bottom: 0, right: 0))
-                setInside(active && trigger.contains(convert(point, from: window)))
+                setInside(active && trigger.contains(convert(point, from: source)))
             }
         }
         private func attachReaderSurface() {
@@ -823,7 +836,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
             if readerSurface?.region === self { readerSurface?.region = nil }
             if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
             observedView?.removeGestureRecognizer(hover)
-            (readerSurface, windowObserver, observedToolbar, observedView) = (nil, nil, nil, nil)
+            (readerSurface, windowObserver, observedAnchor, observedView) = (nil, nil, nil, nil)
             setInside(false)
         }
         private func setInside(_ next: Bool) {
