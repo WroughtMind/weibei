@@ -887,6 +887,7 @@ struct ReaderView: View {
         let toggleColors = { withAnimation(WeiBeiMotion.appearance) { store.toggleImportedDocumentColorAdaptation() } }
         let fade = WeiBeiMotionTokens.easeOut.animation(WeiBeiMotionTokens.durationControl)
         let toolTransition: AnyTransition = reduceMotion ? .identity : .asymmetric(insertion: .opacity.animation(fade.delay(0.04)), removal: .opacity.animation(fade))
+        let compactSize = ReaderMaterialTabs.compactControlSize * textScale
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 ContextualContentListButton(kind: .material)
@@ -904,20 +905,24 @@ struct ReaderView: View {
 #endif
                 }
             }.fixedSize(horizontal: true, vertical: false)
-            Menu {
-                Button { store.showContextualBrowser(.material) } label: { Label(store.ui("选择其他资料", "Choose another material"), systemImage: "list.bullet") }
-                if !asked.isEmpty {
-                    Button(store.ui("已问 · \(asked.count)", "Asked · \(asked.count)")) { showsAskedSelections = true }
-                }
-                if let excerpt {
-                    Button { store.openExcerptBook(courseID: store.excerptCourseID(for: excerpt), at: excerpt.id) } label: {
-                        Label(store.ui("本篇摘抄", "Document excerpts"), systemImage: "text.book.closed")
+            // Keep the native menu out of ViewThatFits' repeated size probes.
+            // Only the chosen compact control needs a UIKit button.
+            Color.clear.frame(width: compactSize, height: compactSize).overlay {
+                Menu {
+                    Button { store.showContextualBrowser(.material) } label: { Label(store.ui("选择其他资料", "Choose another material"), systemImage: "list.bullet") }
+                    if !asked.isEmpty {
+                        Button(store.ui("已问 · \(asked.count)", "Asked · \(asked.count)")) { showsAskedSelections = true }
                     }
-                }
-                if showsDocumentColors { Button(action: toggleColors) { Label(adaptLabel, systemImage: "eyeglasses") } }
-            } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WeiBeiIconButtonStyle(size: ReaderMaterialTabs.compactControlSize))
-                .accessibilityLabel(store.ui("阅读工具", "Reading tools")).help(store.ui("阅读工具", "Reading tools"))
+                    if let excerpt {
+                        Button { store.openExcerptBook(courseID: store.excerptCourseID(for: excerpt), at: excerpt.id) } label: {
+                            Label(store.ui("本篇摘抄", "Document excerpts"), systemImage: "text.book.closed")
+                        }
+                    }
+                    if showsDocumentColors { Button(action: toggleColors) { Label(adaptLabel, systemImage: "eyeglasses") } }
+                } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WeiBeiIconButtonStyle(size: ReaderMaterialTabs.compactControlSize))
+                    .accessibilityLabel(store.ui("阅读工具", "Reading tools")).help(store.ui("阅读工具", "Reading tools"))
+            }
         }
         .weiBeiChoicePanel(isPresented: $showsAskedSelections, width: 320) {
             WeiBeiChoiceList(choices: asked.map {
