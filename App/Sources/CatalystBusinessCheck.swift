@@ -591,15 +591,33 @@ enum CatalystBusinessCheck {
                 try require(panes.allSatisfy { paneFadeValid($0, in: window, expectedBottom: inFullScreen ? max(window.safeAreaInsets.top, $0.fullScreenToolbarHeight) : window.safeAreaInsets.top) },
                             "toolbar reading gradient disappeared during hover")
             }
-            let readerHover = try await verifyReaderToolbarHover(store, in: window, toolbarBottom: toolbarBottom)
-            let probes = try ["READ", "CHAT", "NOTE"].map { mark in
+            var readerHover = try await verifyReaderToolbarHover(store, in: window, toolbarBottom: toolbarBottom)
+            let marks = ["READ", "CHAT", "NOTE"]
+            let probes = try marks.map { mark in
                 try unwrap(first(HoverPassThroughRegion.Probe.self, in: window) {
                     $0.accessibilityIdentifier == "\(mark)-title-hover" && !$0.bounds.isEmpty
                 }, "\(mark) hover target is missing")
             }
-            let tops = probes.map { rect($0, in: window).minY }
-            try require(tops.allSatisfy { abs($0 - tops[0]) <= 1 / window.traitCollection.displayScale },
-                        "Pane title hover targets have different top edges: \(tops)")
+            let rows = probes.map { rect($0, in: window) }, pixel = 1 / window.traitCollection.displayScale
+            try require(rows.allSatisfy { abs($0.minY - rows[0].minY) <= pixel && abs($0.height - rows[0].height) <= pixel },
+                        "Pane activation rows are misaligned: \(rows)")
+            // Compare the rendered lettering, not just transparent hit rectangles.
+            var centers = [Double]()
+            for (index, mark) in marks.enumerated() {
+                let row = rows[index]
+                try await sendWorkspacePointer(to: CGPoint(x: row.midX, y: row.midY))
+                try await until("the pointer reveals \(mark) alone") {
+                    probes.enumerated().allSatisfy { $0.element.toolbarVisible == ($0.offset == index) }
+                }
+                let label = "\(mark)-title-mark"
+                try await until("visible \(mark) label") { try await el(label)?["mid_y"] != nil }
+                let position = try await el(label)?["mid_y"]
+                centers.append(try unwrap(position.flatMap(Double.init), "missing \(mark) center"))
+            }
+            try require(centers.allSatisfy { abs($0 - centers[0]) <= Double(pixel) }, "Pane labels are misaligned: \(centers)")
+            readerHover["visible_label_centers"] = centers
+            try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
+            try await until("all pane headers release the document") { probes.allSatisfy { $0.toolbarVisible == false } }
             try require(hosts.map { rect($0, in: window) } == initialFrames && scrollViews.map(\.contentOffset) == initialOffsets, "reading viewport moved during the toolbar handoff")
             try check(name, Set(states.compactMap { $0["content_layout_rect"] }).count == 1)
             return readerHover
@@ -1161,7 +1179,7 @@ enum CatalystBusinessCheck {
         store.openContextualItem(originalMaterial.id, kind: .material)
         store.openContextualItem(pdf.id, kind: .material)
         store.paneState.setDocumentPanes(reader: true, agent: false, notes: false)
-        try await until("full-width PDF with its paper tabs") {
+        try await until("full-width PDF with its material tabs") {
             guard let split = first(StableDocumentSplitView.self, in: window), let reader = split.roleHosts[.reader] else { return false }
             return reader.bounds.width >= split.bounds.width - 1 && store.readerTabMaterials.count >= 2
                 && descendants(PDFView.self, in: reader).contains { $0.currentPage != nil }
@@ -1169,24 +1187,41 @@ enum CatalystBusinessCheck {
         let toolbar = fullScreenHover(in: window)
         try require(window.windowScene?.isFullScreen != true || toolbar != nil, "full-screen toolbar is missing above the PDF")
         return try await verifyReaderToolbarHover(store, in: window, toolbarBottom: toolbar.map { rect($0, in: window).maxY } ?? window.safeAreaInsets.top,
-                                                  workspaceBar: toolbar, hasPaperTabs: true)
+                                                  workspaceBar: toolbar, hasTabs: true)
     }
 
     private static func verifyReaderToolbarHover(
         _ store: WorkspaceStore, in window: UIWindow, toolbarBottom: CGFloat,
-        workspaceBar: HoverPassThroughRegion.Probe? = nil, hasPaperTabs: Bool = false
+        workspaceBar: HoverPassThroughRegion.Probe? = nil, hasTabs: Bool = false
     ) async throws -> [String: Any] {
         let probe = try unwrap(first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "READ-title-hover" && !$0.bounds.isEmpty }, "READ hover target is missing")
-        let frame = rect(probe, in: window), gap = frame.minY - toolbarBottom, pixel = 1 / window.traitCollection.displayScale
-        let expectedGap = CatalystPaneToolbarPlacement.minimumGap + (hasPaperTabs ? 0 : ReaderMaterialTabs.titleOnlyTopInset)
+        try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
+        let pixel = 1 / window.traitCollection.displayScale
+        try await until("hidden READ activates on its title row only") {
+            probe.toolbarVisible == false && abs(probe.bounds.height - PaneTitleMetrics.height(store.interfaceTextScale.multiplier)) <= pixel
+        }
+        let frame = rect(probe, in: window), gap = frame.minY - toolbarBottom
+        let expectedGap = CatalystPaneToolbarPlacement.minimumGap
         try require(abs(gap - expectedGap) <= pixel, "READ gap is \(gap), expected \(expectedGap): \(frame), bottom \(toolbarBottom)")
 
         let action = "contextual-material-list-button", readPoint = CGPoint(x: frame.midX, y: frame.midY)
         var evidence: [String: Any] = ["read_frame": String(describing: frame), "workspace_bottom_pt": Double(toolbarBottom), "gap_pt": Double(gap)]
+        let below = CGPoint(x: frame.midX, y: frame.maxY + frame.height / 2)
+        try await sendWorkspacePointer(to: below)
+        try await sleep(300)
+        try require(!probe.inside && probe.toolbarVisible == false, "hidden tabs intercepted the document")
         try await sendWorkspacePointer(to: readPoint)
         try await until("the system pointer reveals READ at \(frame)") { probe.toolbarVisible == true }
         try await until("the visible READ exposes its material button") { try await el(action)?["enabled"] == "true" }
         try require(probe.toolbarVisible == true, "READ closed under a stationary pointer")
+        if hasTabs {
+            try await until("open tabs extend the active surface below READ") { rect(probe, in: window).contains(below) }
+            try await sendWorkspacePointer(to: below)
+            try await sleep(300)
+            try require(probe.inside && probe.toolbarVisible == true, "moving into the tabs dismissed READ")
+            try await sendWorkspacePointer(to: readPoint)
+            evidence["tabs_active_only_when_visible"] = true
+        }
         if let workspaceBar {
             try require(workspaceBar.toolbarVisible == false, "the workspace toolbar intercepted the PDF toolbar")
             _ = try await ui("screenshot", "Full-screen PDF reading toolbar")
@@ -1211,7 +1246,7 @@ enum CatalystBusinessCheck {
                 return try await el(action, ready: true)?["hittable"] != "true"
             }
         }
-        guard hasPaperTabs else { return evidence }
+        guard hasTabs else { return evidence }
         try await sendWorkspacePointer(to: readPoint)
         try await until("returning to READ restores its buttons") { probe.toolbarVisible == true && workspaceBar?.toolbarVisible != true }
         let click = try await ui("click-control-center", action)

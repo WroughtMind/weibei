@@ -1210,7 +1210,6 @@ final class WorkspaceStore: ObservableObject {
     var navigableItems: [StudyItem] { librarySearchFiltered(courseMaterials) }
     var selectedItem: StudyItem? { selectedItemID.flatMap(item(withID:)) }
     var selectedMaterialItem: StudyItem? { selectedItem.flatMap { $0.isCourseMaterial ? $0 : nil } }
-    var hasReaderPaperTabs: Bool { !materialPickerPresented && readerTabMaterials.count >= 2 }
 
     var readerTabMaterials: [StudyItem] {
         readerTabIDs.compactMap { id in
