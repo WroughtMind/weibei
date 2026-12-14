@@ -607,7 +607,6 @@ enum CatalystBusinessCheck {
                 }
                 let scene = try unwrap(allScenes().first { $0.titlebar?.toolbar?.identifier == "weibei.workspace" }, "workspace window unavailable")
                 let window = try unwrap(scene.keyWindow, "workspace window unavailable")
-                try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-start"))
                 result["update_widths"] = try await verifyUpdateToolbar(store, window: window, endpoint: endpoint)
                 try check("dynamic_update_toolbar", true)
                 let notesURL = root.appendingPathComponent("阅读提纲.txt"), pdfURL = root.appendingPathComponent("阅读讲义.pdf")
@@ -628,7 +627,6 @@ enum CatalystBusinessCheck {
                 try await run([.hover("workspace-update")])
                 try await until("full-screen update notes") { bridge.updateNotesVisibleForCheck() }
                 try await run([.shot("Full-screen update notes")])
-                try Data().write(to: LabMetrics.directory.appendingPathComponent("demo-stop"))
                 try check("full_screen_update_focus", true)
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
