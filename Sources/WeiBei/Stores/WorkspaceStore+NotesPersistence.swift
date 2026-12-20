@@ -442,8 +442,7 @@ extension WorkspaceStore {
 
     func scheduleOrphanAttachmentGC(afterPersistingNoteAt noteURL: URL, markdown: String) {
         let justWrittenPath = noteURL.standardizedFileURL.path
-        let hasDir = markdown.contains(MarkdownAttachmentGC.notebookAssetsDirectoryName) || markdown.contains(MarkdownAttachmentGC.appOwnedAttachmentsDirectoryName)
-        let currentRefs = hasDir ? MarkdownAttachmentGC.referencedRelativePaths(inMarkdownBodies: [markdown]) : []
+        let currentRefs = MarkdownAttachmentGC.referencedRelativePaths(in: markdown)
         if let previousRefs = Self.lastPersistedAttachmentRefsByPath.updateValue(currentRefs, forKey: justWrittenPath), previousRefs.isSubset(of: currentRefs) { return }
         let noteAssets = noteURL.deletingLastPathComponent().appendingPathComponent(MarkdownAttachmentGC.notebookAssetsDirectoryName, isDirectory: true)
         let appOwned = workspaceDirectory.appendingPathComponent("Files/\(MarkdownAttachmentGC.appOwnedAttachmentsDirectoryName)", isDirectory: true)
@@ -459,7 +458,10 @@ extension WorkspaceStore {
         if hasNoteAssets { roots.append((noteAssets, MarkdownAttachmentGC.notebookAssetsDirectoryName, false)) }
         if hasAppOwned { roots.append((appOwned, MarkdownAttachmentGC.appOwnedAttachmentsDirectoryName, true)) }
         let now = Date()
-        Task.detached(priority: .utility) { sweepOrphanMarkdownAttachments(markdownBodies: bodies, notebookURLsToRead: urlsToRead, roots: roots, now: now) }
+        Task.detached(priority: .utility) { [contentSourceTrashMover] in
+            sweepOrphanMarkdownAttachments(markdownBodies: bodies, notebookURLsToRead: urlsToRead, roots: roots,
+                                           now: now, moveToTrash: contentSourceTrashMover)
+        }
     }
 
     func retainExternalModificationConflict(_ markdown: String, itemID: String, url: URL) { _ = try? waitForCourseFileOperation { await self.retainExternalModificationConflictAsync(markdown, itemID: itemID, url: url) } }
@@ -590,7 +592,11 @@ extension WorkspaceStore {
     }
 }
 
-private func sweepOrphanMarkdownAttachments(markdownBodies: [String], notebookURLsToRead: [URL], roots: [(directory: URL, relativeName: String, skipIfAnyUnread: Bool)], now: Date) {
+func sweepOrphanMarkdownAttachments(
+    markdownBodies: [String], notebookURLsToRead: [URL],
+    roots: [(directory: URL, relativeName: String, skipIfAnyUnread: Bool)], now: Date,
+    moveToTrash: (URL) throws -> URL
+) {
     var bodies = markdownBodies, unreadParents = Set<String>(), anyUnread = false
     for url in notebookURLsToRead {
         switch CourseProjectFileWorker.entryPresence(at: url) {
@@ -618,7 +624,14 @@ private func sweepOrphanMarkdownAttachments(markdownBodies: [String], notebookUR
             return MarkdownAttachmentFile(url: url, relativePath: "\(root.relativeName)/\(name)", timestamp: [v.creationDate, v.contentModificationDate].compactMap { $0 }.max() ?? .distantPast)
         }
     }
-    let doomed = MarkdownAttachmentGC.urlsEligibleForDeletion(files: files, referencedRelativePaths: refs, now: now)
-    for url in doomed { try? FileManager.default.removeItem(at: url) }
-    if !doomed.isEmpty { WeiBeiLog.workspace.notice("code=attachment_orphan_collected count=\(doomed.count, privacy: .public)") }
+    var moved = 0
+    for url in MarkdownAttachmentGC.urlsEligibleForDeletion(files: files, referencedRelativePaths: refs, now: now) {
+        do {
+            _ = try moveToTrash(url)
+            moved += 1
+        } catch {
+            WeiBeiLog.workspace.notice("code=attachment_trash_failed underlying=\(WeiBeiLog.code(error), privacy: .public)")
+        }
+    }
+    if moved > 0 { WeiBeiLog.workspace.notice("code=attachment_orphan_collected count=\(moved, privacy: .public)") }
 }
