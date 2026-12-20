@@ -259,9 +259,6 @@ private struct ReaderMaterialTabs: View {
                     }.fill((selected ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk).opacity(selected ? 0.84 : 0.38))
                         .frame(width: 6, height: 6)
                 }
-                .overlay(alignment: .topLeading) {
-                    if selected { Capsule().fill(WeiBeiTheme.accent).frame(width: 15, height: 2).padding(.leading, 8) }
-                }
                 .allowsHitTesting(false)
         }
         .contentShape(SlipShape())
