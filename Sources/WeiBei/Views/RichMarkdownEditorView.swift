@@ -651,7 +651,12 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
             case "sourceReferenceActivated": if let ref = body?["reference"] as? String { parent.onSourceReference(ref) }
             case "imageAttachmentRequested":
                 if parent.isEditable, let body, let id = body["id"] as? String {
-                    resolveAttachmentResult(saveImageAttachment(from: body), requestID: id, resolve: "resolveAttachment", reject: "rejectAttachment")
+                    let url = body["dataURL"] as? String, name = body["name"] as? String ?? "", mime = body["mime"] as? String ?? ""
+                    enqueueImagePaste(requestID: id) { directory, base in
+                        guard let url else { throw MarkdownAttachmentStore.attachmentError(code: 9, message: "图片数据不完整") }
+                        return try MarkdownAttachmentStore.save(dataURL: url, originalName: name, mime: mime,
+                                                                attachmentDirectory: directory, markdownBaseURLString: base)
+                    }
                 }
             case "imagePickerRequested":
                 if parent.isEditable, let id = body?["id"] as? String { presentImagePicker(requestID: id, documentID: documentID) }
@@ -948,33 +953,53 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
             }
         }
 
+        private var pendingImagePaste: Task<Void, Never>?
+
         func pasteImageFromClipboard() -> Bool {
-            guard parent.isEditable, let session = parent.editingSession else { return false }
+            guard parent.isEditable, parent.editingSession != nil else { return false }
 #if targetEnvironment(macCatalyst)
-            guard !UIPasteboard.general.hasStrings, let data = UIPasteboard.general.image?.pngData() else { return false }
+            let board = UIPasteboard.general
+            guard !board.hasStrings, !board.types.contains(UTType.html.identifier),
+                  let type = board.types.first(where: { UTType($0)?.conforms(to: .image) == true }),
+                  let bytes = board.data(forPasteboardType: type) else { return false }
 #else
-            guard NSPasteboard.general.string(forType: .string) == nil, NSPasteboard.general.types?.contains(.html) != true,
-                  let tiff = NSImage(pasteboard: .general)?.tiffRepresentation,
-                  let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return false }
+            let board = NSPasteboard.general
+            guard board.string(forType: .string) == nil, board.types?.contains(.html) != true,
+                  let type = board.types?.first(where: { UTType($0.rawValue)?.conforms(to: .image) == true }),
+                  let bytes = board.data(forType: type) else { return false }
 #endif
-            switch saveImageAttachment(from: ["dataURL": "data:image/png;base64,\(data.base64EncodedString())", "name": "pasted-image.png", "mime": "image/png"]) {
-            case .success(let a):
-                dispatchSession(.insertStructuredBlock, minimumRevision: session.currentRevision,
-                                payload: NoteEditorMarkdownPayload(markdown: MarkdownAttachmentStore.markdownImage(for: a)))
-            case .failure(let err): callEditorStrings("notifyImageFailure", err.localizedDescription)
+            enqueueImagePaste { directory, base in
+                try MarkdownAttachmentStore.saveClipboardImage(bytes, attachmentDirectory: directory, markdownBaseURLString: base)
             }
             return true
         }
 
-        private func saveImageAttachment(from body: [String: Any]) -> Result<MarkdownAttachment, Error> {
-            guard let dir = parent.attachmentDirectory, let dataURL = body["dataURL"] as? String else {
-                return .failure(MarkdownAttachmentStore.attachmentError(code: 9, message: "图片数据不完整"))
-            }
-            return Result {
-                try MarkdownAttachmentStore.save(
-                    dataURL: dataURL, originalName: (body["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-                    mime: (body["mime"] as? String) ?? "", attachmentDirectory: dir, markdownBaseURLString: markdownBaseURLString
-                )
+        private func enqueueImagePaste(requestID: String? = nil,
+                                       save: @escaping @Sendable (URL, String) throws -> MarkdownAttachment) {
+            let session = parent.editingSession, generation = session?.documentGeneration, id = documentID
+            let directory = parent.attachmentDirectory, base = markdownBaseURLString, previous = pendingImagePaste
+            pendingImagePaste = Task { @MainActor [weak self] in
+                await previous?.value
+                guard self?.documentID == id, self?.parent.editingSession === session,
+                      self?.parent.editingSession?.documentGeneration == generation else { return }
+                let result = await Task.detached(priority: .userInitiated) {
+                    Result {
+                        guard let directory else { throw MarkdownAttachmentStore.attachmentError(code: 9, message: "无法找到笔记附件目录") }
+                        return try save(directory, base)
+                    }
+                }.value
+                guard let self, self.parent.isEditable, self.documentID == id, self.parent.editingSession === session,
+                      self.parent.editingSession?.documentGeneration == generation else { return }
+                if let requestID {
+                    self.resolveAttachmentResult(result, requestID: requestID, resolve: "resolveAttachment", reject: "rejectAttachment")
+                } else if let session {
+                    switch result {
+                    case .success(let a):
+                        self.dispatchSession(.insertStructuredBlock, minimumRevision: session.currentRevision,
+                                             payload: NoteEditorMarkdownPayload(markdown: MarkdownAttachmentStore.markdownImage(for: a)))
+                    case .failure(let err): self.callEditorStrings("notifyImageFailure", err.localizedDescription)
+                    }
+                }
             }
         }
 
