@@ -105,6 +105,23 @@ final class MarkdownResourceSafetyTests: XCTestCase {
         XCTAssertNil(weakHandler)
     }
 
+    func testClipboardImagesPreservePNGAndConvertTIFFWithoutOverwriting() throws {
+        let root = try makeFixtureDirectory()
+        let frame = try makeImage(width: 80, height: 50)
+        let png = try encodeFrames(type: .png, images: [frame])
+        let tiff = try encodeFrames(type: .tiff, images: [frame])
+        func paste(_ data: Data) throws -> URL {
+            let a = try MarkdownAttachmentStore.saveClipboardImage(data, attachmentDirectory: root, markdownBaseURLString: root.absoluteString)
+            return root.appendingPathComponent(a.src)
+        }
+        let first = try paste(png), second = try paste(tiff)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(try Data(contentsOf: first), png)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(second as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
+        XCTAssertThrowsError(try paste(Data([0, 1, 2])))
+    }
+
     func testAttachmentStoreRejectsOversizedImageBeforeWriting() throws {
         let fixture = try makeFixtureDirectory()
         XCTAssertThrowsError(
