@@ -763,7 +763,7 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
     }
 
     private func insertChunk(itemID: String, sortOrder: Int, location: String, text: String, in db: SQLiteDB) -> Bool {
-        db.run("INSERT INTO chunks (item_id, sort_order, location, text, terms) VALUES (?, ?, ?, ?, ?)", [.text(itemID), .int(sortOrder), .text(location), .text(text), .text(Self.searchTerms(in: text).joined(separator: " "))])
+        db.run("INSERT INTO chunks (item_id, sort_order, location, text, terms) VALUES (?, ?, ?, ?, ?)", [.text(itemID), .int(sortOrder), .text(location), .text(text), .text(Self.searchTerms(in: text, indexSingleCharacters: true).joined(separator: " "))])
             && db.run("INSERT INTO chunk_index (chunk_rowid, item_id, sort_order) VALUES (?, ?, ?)", [.int64(db.lastInsertRowID()), .text(itemID), .int(sortOrder)])
     }
 
@@ -912,7 +912,7 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
     }
 
     private static func signature(for kind: StudyItemKind, metadata: FileMetadata) -> String {
-        "\(([StudyItemKind.markdown: "md8", .html: "html8", .pdf: "pdf7"][kind] ?? "v6"))#\(kind.rawValue)#\(metadata.modified)#\(metadata.size)"
+        "\(([StudyItemKind.markdown: "md9", .html: "html9", .pdf: "pdf8"][kind] ?? "v7"))#\(kind.rawValue)#\(metadata.modified)#\(metadata.size)"
     }
     private static func fileSignature(for item: StudyItem) -> String? { VerifiedRegularFile(item: item).map { signature(for: item.kind, metadata: $0.metadata) } }
     private static func sha256Hex(_ value: String) -> String { SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined() }
@@ -1041,7 +1041,7 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
         terms.map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"\(prefix ? "*" : "")" }.joined(separator: " \(op) ")
     }
 
-    static func scanSearchTerms(in text: String, _ emit: (String, Bool) -> Bool) {
+    static func scanSearchTerms(in text: String, indexSingleCharacters: Bool = true, _ emit: (String, Bool) -> Bool) {
         let lower = text.lowercased(), scalars = lower.unicodeScalars
         var wordStart: String.UnicodeScalarView.Index?, cjk: [Character] = [], idx = scalars.startIndex
         func flushWord(_ end: String.UnicodeScalarView.Index) -> Bool {
@@ -1054,6 +1054,10 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             guard !cjk.isEmpty else { return true }
             defer { cjk.removeAll(keepingCapacity: true) }
             if cjk.count <= 20, !emit(String(cjk), true) { return false }
+            // 建索引时补齐单字。多字查询保留原有词组，避免仅同一个字也命中。
+            if indexSingleCharacters, cjk.count > 1 {
+                for ch in cjk where !emit(String(ch), true) { return false }
+            }
             for i in 0..<max(0, cjk.count - 1) where !emit(String(cjk[i...i + 1]), true) { return false }
             return true
         }
@@ -1062,15 +1066,15 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             if termWordScalars.contains(s) {
                 if wordStart == nil { wordStart = idx }
             } else if !flushWord(idx) { return }
-            if (0x4E00...0x9FFF).contains(s.value) { cjk.append(Character(s)) } else if !flushCJK() { return }
+            if s.properties.isIdeographic || (0xF900...0xFAFF).contains(s.value) || (0x2F800...0x2FA1F).contains(s.value) { cjk.append(Character(s)) } else if !flushCJK() { return }
             idx = scalars.index(after: idx)
         }
         if flushWord(scalars.endIndex) { _ = flushCJK() }
     }
 
-    static func searchTerms(in text: String) -> [String] {
+    static func searchTerms(in text: String, indexSingleCharacters: Bool = false) -> [String] {
         var words: [String] = [], cjk: [String] = [], seen = Set<String>()
-        scanSearchTerms(in: text) { term, isCJK in
+        scanSearchTerms(in: text, indexSingleCharacters: indexSingleCharacters) { term, isCJK in
             if isCJK { cjk.append(term) } else { words.append(term) }
             return true
         }
