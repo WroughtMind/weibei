@@ -212,3 +212,19 @@ final class WorkspaceSearchSafetyTests: XCTestCase {
         return imported.item
     }
 }
+
+final class HanIndexTests: XCTestCase {
+    func testEmbeddedHanCharacterSearchDoesNotBroadenLongerQueries() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("lecture.md")
+        try "# 第一讲\n矩阵秩、信息熵与𠀀字例。".write(to: url, atomically: true, encoding: .utf8)
+        let item = StudyItem(id: "lecture", title: "lecture", subtitle: "", kind: .markdown, urlPath: url.path, isSample: false)
+        let index = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("index.sqlite"))
+        for query in ["熵", "秩", "𠀀", "矩阵秩", "信息熵"] {
+            XCTAssertTrue(index.lookup(items: [item], query: query)[item.id]?.text?.contains(query) == true, query)
+        }
+        XCTAssertNil(index.lookup(items: [item], query: "秩序")[item.id]?.text)
+    }
+}
