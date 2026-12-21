@@ -94,11 +94,22 @@ struct CourseRecordsView: View {
 struct CourseMemoryWorkspaceView: View {
     @EnvironmentObject private var store: WorkspaceStore
     let search: String
+    @State private var showProfile = false
 
     var body: some View {
         Group {
             if let courseID = store.courseWorkspaceCourseID {
-                LearningMemoryListSection(scope: .course(courseID), title: store.ui("学习记忆", "Study memory"), search: search, centerEmptyState: true)
+                VStack(spacing: 0) {
+                    Picker(store.ui("学习记忆", "Study memory"), selection: $showProfile) {
+                        Text(store.ui("学习记忆", "Study memory")).tag(false)
+                        Text(store.ui("知识点与目标", "Concepts & goals")).tag(true)
+                    }.pickerStyle(.segmented).frame(maxWidth: 360).padding(14)
+                    if showProfile {
+                        CourseProgressView(courseID: courseID, search: search).id(courseID)
+                    } else {
+                        LearningMemoryListSection(scope: .course(courseID), title: store.ui("学习记忆", "Study memory"), search: search, centerEmptyState: true)
+                    }
+                }
             } else {
                 centeredCourseEmpty(store.ui("先选择一门课程", "Choose a course first"),
                                     detail: store.ui("学习记忆按当前课程单独保存。", "Study memory is stored separately for each course."), icon: "brain.head.profile")
@@ -114,6 +125,7 @@ struct LearningMemoryListSection: View {
     let title: String
     var search = ""
     var centerEmptyState = false
+    var kindFilter: LearningMemoryKind? = nil
     @State private var editingMemory: LearningMemoryEntry?
     @State private var memoryPendingDeletion: LearningMemoryEntry?
 
@@ -121,7 +133,7 @@ struct LearningMemoryListSection: View {
 
     var body: some View {
         let sessionTitles = Dictionary(uniqueKeysWithValues: store.studySessions.map { ($0.id, $0.title) })
-        let all = store.orderedLearningMemoryEntries(in: scope)
+        let all = store.orderedLearningMemoryEntries(in: scope).filter { kindFilter == nil || kindFilter == $0.kind }
         let memories = cleanedSearch.isEmpty ? all : all.filter { memory in
             store.learningMemoryKindLabel(memory.kind).localizedCaseInsensitiveContains(cleanedSearch)
                 || memory.text.localizedCaseInsensitiveContains(cleanedSearch) || memory.evidence.localizedCaseInsensitiveContains(cleanedSearch)
@@ -239,5 +251,100 @@ private struct LearningMemoryEditSheet: View {
             }
         }
         .padding(22).frame(width: 460).foregroundStyle(WeiBeiTheme.ink).background(WeiBeiTheme.paper).weiBeiFittedSheet()
+    }
+}
+
+private struct CourseProgressView: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    let courseID: UUID
+    let search: String
+    @State private var goal = ""
+    @State private var saving = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Label(store.ui("知识点掌握状态", "Concept mastery"), systemImage: "graduationcap")
+                    .weiBeiText(15, weight: .semibold).padding(.horizontal, 16)
+                ConceptEditor(courseID: courseID, entry: nil)
+                let entries = store.courseKnowledgeProfiles.first { $0.courseID == courseID }?.entries ?? []
+                ForEach(entries.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }, id: \.id) { entry in
+                    CourseHairline()
+                    ConceptEditor(courseID: courseID, entry: entry)
+                }
+                Divider().padding(.vertical, 4)
+                HStack {
+                    TextField(store.ui("新的学习目标", "New learning goal"), text: $goal)
+                        .textFieldStyle(.roundedBorder).onSubmit(addGoal)
+                    Button(store.ui("添加目标", "Add goal"), action: addGoal)
+                        .disabled(saving || goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.padding(.horizontal, 16)
+                LearningMemoryListSection(scope: .course(courseID), title: store.ui("学习目标", "Learning goals"), search: search, kindFilter: .goal)
+            }.padding(.vertical, 16).frame(maxWidth: 660, alignment: .leading).frame(maxWidth: .infinity)
+        }
+    }
+
+    private func addGoal() {
+        guard !saving else { return }
+        let original = goal
+        saving = true
+        Task {
+            if await store.addLearningGoal(original, in: courseID), goal == original { goal = "" }
+            saving = false
+        }
+    }
+}
+
+private struct ConceptEditor: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    let courseID: UUID
+    let entry: CourseKnowledgeProfileEntry?
+    @State private var draft = ""
+    @State private var status = ""
+    @State private var saving = false
+    @State private var confirmRemoval = false
+    private let states = [("已掌握", "Mastered"), ("练习中", "Practicing"), ("需巩固", "Needs review")]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            TextField(store.ui("知识点与备注", "Concept and notes"), text: $draft, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+            Menu {
+                ForEach(states, id: \.0) { item in Button(store.ui(item.0, item.1)) { status = item.0 } }
+            } label: {
+                Text(states.first { $0.0 == status }.map { store.ui($0.0, $0.1) } ?? store.ui("掌握状态", "Mastery"))
+            }.fixedSize()
+            Button(entry == nil ? store.ui("添加", "Add") : store.ui("保存", "Save")) {
+                save(text)
+            }.disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text == entry?.text)
+            if entry != nil {
+                Button { confirmRemoval = true } label: { Image(systemName: "trash") }
+                    .buttonStyle(WeiBeiIconButtonStyle(size: 24))
+                    .accessibilityLabel(store.ui("删除知识点", "Delete concept"))
+                    .confirmationDialog(store.ui("删除这个知识点？", "Delete this concept?"), isPresented: $confirmRemoval) {
+                        Button(store.ui("删除", "Delete"), role: .destructive) { save(nil) }
+                    }
+            }
+        }
+        .disabled(saving).padding(.horizontal, 16)
+        .onChange(of: entry?.text, initial: true) { _, value in
+            var raw = value ?? ""
+            if raw.hasPrefix("用户自述：") { raw.removeFirst("用户自述：".count) }
+            status = states.first { raw.hasPrefix($0.0 + "：") }?.0 ?? ""
+            draft = status.isEmpty ? raw : String(raw.dropFirst(status.count + 1))
+        }
+    }
+
+    private var text: String {
+        "用户自述：" + (status.isEmpty ? "" : status + "：") + draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func save(_ value: String?) {
+        let original = text
+        saving = true
+        Task {
+            if await store.saveCourseConcept(entry, text: value, in: courseID), entry == nil, text == original { draft = ""; status = "" }
+            saving = false
+        }
     }
 }
