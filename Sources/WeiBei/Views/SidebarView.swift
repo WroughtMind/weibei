@@ -29,6 +29,7 @@ struct SidebarView: View {
                     sidebarCourseActionItems(store: store, courseID: targetCourseID, language: model.interfaceLanguage)
                     Divider()
                     Button(ui("新建课程…", "New Course…")) { courseEntry = CourseProjectEntryPresentation() }
+                    if store.courseLibraryRootURL != nil { SampleCourseButton(store: store) }
                 }
                 .help(ui("新建笔记、导入文稿或新建课程", "Create note, import files, or add course"))
             }

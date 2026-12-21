@@ -35,6 +35,7 @@
 		0F140575A7E125E6A4FB9C3E /* SelectionPopoverAnchor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3963B746660AA068E194F5D /* SelectionPopoverAnchor.swift */; };
 		108DF9197F40D6420D13422F /* WorkspaceViewSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4DECE1968935604B8E2CB07 /* WorkspaceViewSupport.swift */; };
 		116D9E917B11D356389080AE /* WorkspaceStore+Startup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BD620A25B1F764E5801D4BC /* WorkspaceStore+Startup.swift */; };
+		1324A3B03E39EFD34684C217 /* WorkspaceStore+SampleCourse.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9547D275B2FF99BE16DA6316 /* WorkspaceStore+SampleCourse.swift */; };
 		12EB9E42DF2FD8D5172FB892 /* AgentTurnReadingPosition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C8FBC4457BB01D65F5B4F3E /* AgentTurnReadingPosition.swift */; };
 		133AFB84DE6D8C6E8174E0BD /* NativeAgentLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2982B9601758C42353EADB2F /* NativeAgentLedger.swift */; };
 		14907F96CC2BA5EA280F9156 /* SOURCES.md in Resources */ = {isa = PBXBuildFile; fileRef = FD7373826FAD5979B3D11A95 /* SOURCES.md */; };
@@ -220,6 +221,7 @@
 		DDC76DED2BFA19180F5AF2B8 /* CourseDocumentPassage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E08D00DB025C254B8D14BA1 /* CourseDocumentPassage.swift */; };
 		DFC22DB505B91BD64B929FBD /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 786BE10BE224F94F6FEB0B99 /* SidebarView.swift */; };
 		E1105BFEBABF071CBD2E515E /* Editor in Resources */ = {isa = PBXBuildFile; fileRef = 32C245CD2CC84C2F2CE3198E /* Editor */; };
+		0B5DAF078E58F0E1C49E75E8 /* SampleCourse in Resources */ = {isa = PBXBuildFile; fileRef = 5924B07EA0059665FEDF2CDC /* SampleCourse */; };
 		E2A930C9BADF30856ECC07C3 /* WorkspaceStore+NotesPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FB801ABB9BE25818268419F /* WorkspaceStore+NotesPersistence.swift */; };
 		E3C57A914FAF086CBC2EE87E /* NativeToolSchemaValidation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B804330B9F87807BF475EB80 /* NativeToolSchemaValidation.swift */; };
 		E498931F372E542246CCF1E8 /* lanting-observe-kinds.png in Resources */ = {isa = PBXBuildFile; fileRef = A19EDFF7CF12F407B045AAFC /* lanting-observe-kinds.png */; };
@@ -351,6 +353,7 @@
 		76A177ACDF21462310E21DF2 /* NotePDFRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotePDFRenderer.swift; sourceTree = "<group>"; };
 		3182D144EA522AB5D660975B /* CourseLibraryVolatilityBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CourseLibraryVolatilityBanner.swift; sourceTree = "<group>"; };
 		32C245CD2CC84C2F2CE3198E /* Editor */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Editor; path = ../Sources/WeiBei/Resources/Editor; sourceTree = SOURCE_ROOT; };
+		5924B07EA0059665FEDF2CDC /* SampleCourse */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SampleCourse; path = ../Sources/WeiBei/Resources/SampleCourse; sourceTree = SOURCE_ROOT; };
 		343CB37ECF7BC6AFFA2D37D5 /* AgentComposerTextEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentComposerTextEditor.swift; sourceTree = "<group>"; };
 		34B9F879EC63031CEEA300B6 /* AgentSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSettingsView.swift; sourceTree = "<group>"; };
 		A7C3E91B4D2F6081B5E04C77 /* ProviderLogo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderLogo.swift; sourceTree = "<group>"; };
@@ -364,6 +367,7 @@
 		3897F22789F4D06837AF58FA /* ThirdPartyNotices.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = ThirdPartyNotices.txt; sourceTree = "<group>"; };
 		391E7CC83B40193184D70D4E /* NoteTabDisplayTitle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteTabDisplayTitle.swift; sourceTree = "<group>"; };
 		3BD620A25B1F764E5801D4BC /* WorkspaceStore+Startup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceStore+Startup.swift"; sourceTree = "<group>"; };
+		9547D275B2FF99BE16DA6316 /* WorkspaceStore+SampleCourse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceStore+SampleCourse.swift"; sourceTree = "<group>"; };
 		3CA222798F14870B9307D012 /* AgentResources */ = {isa = PBXFileReference; lastKnownFileType = folder; name = AgentResources; path = ../Sources/WeiBeiCore/AgentResources; sourceTree = SOURCE_ROOT; };
 		3E73D78FF30845E50524C3B1 /* WorkspaceStore+SessionMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceStore+SessionMessages.swift"; sourceTree = "<group>"; };
 		3CF453C08CC7FE075BE53DB1 /* WorkspaceStore+SelectionChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceStore+SelectionChat.swift"; sourceTree = "<group>"; };
@@ -633,6 +637,7 @@
 				5BF617840FA3436FFFF504FA /* WorkspaceStore+SessionTitle.swift */,
 				C2736E07206739804FBB5FDA /* WorkspaceStore+SnapshotRecovery.swift */,
 				3BD620A25B1F764E5801D4BC /* WorkspaceStore+Startup.swift */,
+				9547D275B2FF99BE16DA6316 /* WorkspaceStore+SampleCourse.swift */,
 				6431F30C5B59646B8FE0F909 /* WorkspaceStore+StatusFeedback.swift */,
 				E735763B3C23E6288BBF68C9 /* WorkspaceStore+WorkResume.swift */,
 				2C457B4D0A7711A1F0FA2CF0 /* WorkspaceUserFailures.swift */,
@@ -975,6 +980,7 @@
 			children = (
 				692D91C568D58082BFA5DDD2 /* ProviderMarks.xcassets */,
 				32C245CD2CC84C2F2CE3198E /* Editor */,
+				5924B07EA0059665FEDF2CDC /* SampleCourse */,
 				ED88B9D6F5730A4FD0467B53 /* Fonts */,
 				EF4F5B2280039DF184FE8267 /* genui.css */,
 				9728A6162237E35605EC9A86 /* genui.html */,
@@ -1148,6 +1154,7 @@
 				A8EB41E75050821C1D0FA4A3 /* AgentResources in Resources */,
 				8A9219A259D300D0D865E45D /* AppIcon.icon in Resources */,
 				E1105BFEBABF071CBD2E515E /* Editor in Resources */,
+				0B5DAF078E58F0E1C49E75E8 /* SampleCourse in Resources */,
 				5045DA838A430343F7575716 /* Fonts in Resources */,
 				B27EA9DA746F1D2CC4D6F834 /* Mermaid-LICENSE.txt in Resources */,
 				14907F96CC2BA5EA280F9156 /* SOURCES.md in Resources */,
@@ -1424,6 +1431,7 @@
 				4ECFD2CCA6543550AE5EBE76 /* WorkspaceStore+SessionTitle.swift in Sources */,
 				9B832BBFF5F603DDA7533402 /* WorkspaceStore+SnapshotRecovery.swift in Sources */,
 				116D9E917B11D356389080AE /* WorkspaceStore+Startup.swift in Sources */,
+				1324A3B03E39EFD34684C217 /* WorkspaceStore+SampleCourse.swift in Sources */,
 				64F73F6F8B2F8C0D18258461 /* WorkspaceStore+StatusFeedback.swift in Sources */,
 				57521F3615397A93AD96B32A /* WorkspaceStore+WorkResume.swift in Sources */,
 				D8B5BA6E3F2C57B1EF3FCD5C /* WorkspaceStore.swift in Sources */,

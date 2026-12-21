@@ -104,4 +104,51 @@ final class OnboardingCourseTests: XCTestCase {
         XCTAssertEqual(pane.readerSearchResultIndex, -1)
         XCTAssertEqual(pane.readerSearchNavigationRequest, 1)
     }
+
+    @MainActor
+    func testSampleCourseReopen() async throws {
+        setenv("WEIBEI_SAFETY_TEST_MODE", "1", 1)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = root.appendingPathComponent("Workspace")
+        let library = root.appendingPathComponent("Library")
+        let store = WorkspaceStore(workspaceDirectory: workspace, startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        try await store.configureCourseLibraryAsync(at: library)
+        let courseID = try await store.openSampleCourse()
+        let pdf = try XCTUnwrap(store.selectedMaterialItem)
+        let note = try XCTUnwrap(store.activeNoteItem)
+        XCTAssertEqual(store.linkedSourceIDs(for: note.id), [pdf.id])
+        let folder = try XCTUnwrap(note.url?.deletingLastPathComponent())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent(".weibei-assets/harmonic-wave-plate.png").path))
+        XCTAssertEqual(Set(store.excerpts(in: courseID).compactMap { $0.documentAnchor?.pdf?.pageIndex }), [0, 1])
+        XCTAssertTrue(store.showReader && store.showNotes && !store.showAgent)
+        let url = try XCTUnwrap(note.url)
+        try "自己的学习笔记".write(to: url, atomically: true, encoding: .utf8)
+        let reopened = try await store.openSampleCourse()
+        XCTAssertEqual(reopened, courseID)
+        XCTAssertEqual(store.excerpts(in: courseID).count, 2)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "自己的学习笔记")
+    }
+
+    @MainActor
+    func testExistingUserFolderIsNotAdoptedAsSample() async throws {
+        setenv("WEIBEI_SAFETY_TEST_MODE", "1", 1)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = WorkspaceStore(workspaceDirectory: root.appendingPathComponent("Workspace"), startsCourseFileMaintenance: false)
+        let library = root.appendingPathComponent("Library")
+        let existing = library.appendingPathComponent(WorkspaceStore.sampleCourseTitle)
+        try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
+        let original = existing.appendingPathComponent("自己的文件.txt")
+        try "我的课程".write(to: original, atomically: true, encoding: .utf8)
+        try await store.configureCourseLibraryAsync(at: library)
+        let before = try FileManager.default.contentsOfDirectory(atPath: existing.path).sorted()
+        do {
+            try await store.openSampleCourse()
+            XCTFail("不能将用户目录当作示例课")
+        } catch CourseProjectRootError.rootMustNotExist {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: existing.path).sorted(), before)
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "我的课程")
+    }
 }

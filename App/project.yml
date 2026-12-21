@@ -47,8 +47,11 @@ targets:
       - path: ../Sources/WeiBei/Resources/Editor
         type: folder
         buildPhase: resources
+      - path: ../Sources/WeiBei/Resources/SampleCourse
+        type: folder
+        buildPhase: resources
       - path: ../Sources/WeiBei/Resources
-        excludes: [Fonts, Editor, NativeChat]
+        excludes: [Fonts, Editor, NativeChat, SampleCourse]
         buildPhase: resources
       - path: Resources
         excludes: [实验说明.txt]
