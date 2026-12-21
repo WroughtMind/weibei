@@ -67,6 +67,34 @@ final class WeiBeiUpdateService: NSObject, ObservableObject {
         return english ? pair.1 : pair.0
     }
 
+    nonisolated static func installLocationIssue(bundleURL: URL, isReadOnlyVolume: Bool? = nil, english: Bool = false) -> String? {
+        guard isReadOnlyVolume == true || bundleURL.pathComponents.contains("AppTranslocation") else { return nil }
+        return english
+            ? "WeiBei is running from a read-only volume or a temporary macOS location. Drag WeiBei into Applications, open it there, then check for updates."
+            : "当前正在安装盘或系统临时隔离位置运行，请先把「魏碑」拖入「应用程序」文件夹后再检查更新。"
+    }
+
+    private func canUpdateInPlace() -> Bool {
+        let url = Bundle.main.bundleURL
+        let volume = try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey])
+#if targetEnvironment(macCatalyst)
+        let english = AppDelegate.workspace.interfaceLanguage == .english
+#else
+        let english = !(Locale.preferredLanguages.first?.hasPrefix("zh") ?? true)
+#endif
+        guard let issue = Self.installLocationIssue(bundleURL: url, isReadOnlyVolume: volume?.volumeIsReadOnly,
+                                                  english: english) else { return true }
+        errorDescription = issue
+        status = .failed
+#if targetEnvironment(macCatalyst)
+        // A menu-bar check can fail before there is an update to show in the toolbar.
+        if !AppDelegate.workspace.settingsPresented && availableUpdate == nil {
+            AppDelegate.workspace.showImportantOperationError(issue)
+        }
+#endif
+        return false
+    }
+
 #if targetEnvironment(macCatalyst)
     override init() {
         super.init()
@@ -88,9 +116,12 @@ final class WeiBeiUpdateService: NSObject, ObservableObject {
             if let focus = snapshot["focus"] as? Int, toolbarFocusRequest != focus { toolbarFocusRequest = focus }
         }
     }
-    func checkForUpdates() { CatalystDesktopWindow.shared.checkForUpdates() }
+    func checkForUpdates() {
+        guard showsToolbarControl || (!isBusy && canUpdateInPlace()) else { return }
+        CatalystDesktopWindow.shared.checkForUpdates()
+    }
     func installAvailableUpdate() {
-        guard !isBusy else { return }
+        guard let update = availableUpdate, !isBusy, update.informationOnly || canUpdateInPlace() else { return }
         CatalystDesktopWindow.shared.installAvailableUpdate { [weak self] completion in
             Task { @MainActor in completion(await self?.prepareForInstallation?() ?? false) }
         }
@@ -113,7 +144,7 @@ final class WeiBeiUpdateService: NSObject, ObservableObject {
         if showsToolbarControl { return showUpdateInFocus() }
         // Sparkle can decline a check while a scheduled session is starting.
         // Only its user-initiated callback owns the transition to checking.
-        guard !isBusy, updater.canCheckForUpdates else { return }
+        guard !isBusy, canUpdateInPlace(), updater.canCheckForUpdates else { return }
         updater.checkForUpdates()
     }
 
@@ -123,6 +154,7 @@ final class WeiBeiUpdateService: NSObject, ObservableObject {
             if let url = update.informationURL { NSWorkspace.shared.open(url) }
             return
         }
+        guard canUpdateInPlace() else { return }
         errorDescription = nil
         if readyToInstall {
             status = .saving

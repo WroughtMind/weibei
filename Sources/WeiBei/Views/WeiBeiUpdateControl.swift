@@ -32,6 +32,9 @@ struct WeiBeiUpdateControl: View {
                 hoverTask?.cancel()
                 (suppressNotesUntilExit, showingNotes) = (isHoveringButton, false)
                 updates.installAvailableUpdate()
+                if updates.status == .failed {
+                    (suppressNotesUntilExit, showingNotes) = (false, true)
+                }
             } label: {
                 HStack(spacing: 6) {
                     statusBadge
