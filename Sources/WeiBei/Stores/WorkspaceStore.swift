@@ -1842,15 +1842,37 @@ final class WorkspaceStore: ObservableObject {
         let markdown = noteText
         guard blankNoteDraftMaterialID == materialID, let material = item(withID: materialID), !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let (title, courseIDs) = (suggestedNotebookTitle(for: material), courseMembershipIndex.courseIDs(for: materialID))
-        let noteID: String? = (courseIDs.count == 1 ? courseIDs.first : nil).flatMap { courseRootURL(for: $0) != nil ? $0 : nil } != nil
-            ? await createCourseNotebookNote(courseID: courseIDs[0], title: title, markdown: markdown)
-            : createNotebookNote(sourceItem: material, title: title, initialMarkdown: markdown)?.id
+        let courseID = courseIDs.count == 1 ? courseIDs.first : nil
+        let root = courseID.flatMap { courseRootURL(for: $0) }
+        let noteID: String?
+        var saved = markdown
+        if let courseID, let root {
+            do {
+                let folder = try await courseProjectFileWorker.ensureRealDirectory(root.appendingPathComponent(CourseOwnedFileRole.note.directoryName), inside: root)
+                saved = try await courseProjectFileWorker.relocatingImages(in: markdown, from: nil, to: folder, workspace: workspaceDirectory)
+            } catch {
+                showImportantOperationError(ui("附图无法安全复制，已保留当前草稿。请检查图片后再保存。", "Could not copy the images safely. Your draft was kept. Check the images and save again."))
+                return
+            }
+            noteID = await createCourseNotebookNote(courseID: courseID, title: title, markdown: saved)
+        } else {
+            noteID = createNotebookNote(sourceItem: material, title: title, initialMarkdown: markdown)?.id
+        }
         guard let noteID else { return }
-        let latestMarkdown = pendingBlankNoteText
+        var latest = pendingBlankNoteText
         (blankNoteDraftMaterialID, pendingBlankNoteText) = (nil, "")
         rememberMaterialNotePair(materialID: materialID, noteID: noteID)
         addNoteSourceLink(noteItemID: noteID, sourceItemID: materialID)
-        if latestMarkdown != markdown { updateNote(latestMarkdown, for: noteID) }
+        guard latest != markdown else { return }
+        if let root {
+            do {
+                let directory = root.appendingPathComponent(CourseOwnedFileRole.note.directoryName)
+                latest = try await courseProjectFileWorker.relocatingImages(in: latest, from: nil, to: directory, workspace: workspaceDirectory)
+            } catch {
+                showImportantOperationError(ui("最新输入的附图未能复制，已保留正文和原始图片引用。", "Could not copy a newly added image. Your text and original references were kept."))
+            }
+        }
+        if activeNoteItemID != noteID || noteText == saved { updateNote(latest, for: noteID) }
     }
 
     func waitForBlankNoteMaterialization() async -> Bool {
