@@ -259,7 +259,17 @@ struct CourseSidebarList: View {
         }
         .buttonStyle(SidebarRowStyle(selected: selected))
         .contextMenu {
-            if opensNotebook { NotePDFExportMenuItem(itemID: item.id) }
+            if opensNotebook {
+                NotePDFExportMenuItem(itemID: item.id)
+                let destinations = store.courses.filter { $0.id != item.storage.ownerCourseID }
+                if !destinations.isEmpty, !item.isSample, item.storage.ownerCourseID != nil || store.courseIDs(for: item.id).isEmpty {
+                    Menu(ui("移动到课程…", "Move to Course…")) {
+                        ForEach(destinations) { target in
+                            Button(target.title) { store.setCourseIDs([target.id], for: item.id) }
+                        }
+                    }
+                }
+            }
             Button(ui("在访达中显示", "Show in Finder")) { store.revealCourseFolder(containing: item.id, in: courseID) }
             if let courseID { Button(ui("从本课程移除", "Remove from This Course")) { store.removeItem(item.id, fromCourseID: courseID) } }
             Divider()

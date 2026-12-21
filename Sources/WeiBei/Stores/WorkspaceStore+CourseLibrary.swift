@@ -403,7 +403,7 @@ extension WorkspaceStore {
 
     @discardableResult
     func moveCommonItemIntoCourse(itemID: String, courseID: UUID, conflictResolution: CourseFileConflictResolution = .cancel) async throws -> CourseOwnedFileImportResult {
-        guard let item = importedItems.first(where: { $0.id == itemID }), item.storage == .common(relativePath: ""), let sourceURL = item.url else { throw CourseOwnedFileError.sourceMustBeRegularFile }
+        guard let item = importedItems.first(where: { $0.id == itemID }), case .common = item.storage, !item.isNotebookNote || self.courseIDs(for: itemID).isEmpty, let sourceURL = item.url else { throw CourseOwnedFileError.sourceMustBeRegularFile }
         return try await moveExistingItem(item, sourceURL: sourceURL, toCourseID: courseID, additionalCourseIDs: [], conflictResolution: conflictResolution)
     }
 
@@ -414,8 +414,34 @@ extension WorkspaceStore {
     }
 
     private func moveExistingItem(_ item: StudyItem, sourceURL: URL, toCourseID courseID: UUID, additionalCourseIDs: Set<UUID>, conflictResolution: CourseFileConflictResolution) async throws -> CourseOwnedFileImportResult {
+        try await prepareNoteForMove(item)
         let sourceInfo = try await courseProjectFileWorker.validatedRegularSource(sourceURL)
-        return try await transactCourseOwnedFile(courseID: courseID, role: CourseOwnedFileRole(item: item), fileName: sourceInfo.url.lastPathComponent, sourceURL: sourceInfo.url, sourceIdentity: sourceInfo.identity, generatedData: nil, conflictResolution: conflictResolution, preservingItemID: item.id, additionalCourseIDs: additionalCourseIDs)
+        let role = CourseOwnedFileRole(item: item)
+        return try await transactCourseOwnedFile(courseID: courseID, role: role, fileName: sourceInfo.url.lastPathComponent, sourceURL: sourceInfo.url, sourceIdentity: sourceInfo.identity, generatedData: nil, conflictResolution: conflictResolution, preservingItemID: item.id, additionalCourseIDs: additionalCourseIDs)
+    }
+
+    private func prepareNoteForMove(_ item: StudyItem) async throws {
+        guard item.isNotebookNote else { return }
+        if activeNoteItemID == item.id {
+            guard await freshActiveNoteEditorSnapshot() else { throw CourseOwnedFileError.itemBusy }
+        }
+        await flushPendingNotePersistenceAsync(for: item.id)
+        await courseNoteWriteTasksByItemID[item.id]?.value
+        guard self.item(withID: item.id)?.url == item.url, noteReadyToMove(item.id) else { throw CourseOwnedFileError.itemBusy }
+    }
+
+    private func noteReadyToMove(_ id: String) -> Bool {
+        noteEditorRecoveryConflictsByItemID[id] == nil && pendingNoteWritesByItemID[id] == nil &&
+            pendingNotePersistenceByItemID[id] == nil && !courseNoteWritesInFlight.contains(id) &&
+            (activeNoteItemID != id || !noteEditingSession.dirty)
+    }
+
+    private func acceptMovedNote(_ id: String, data: Data?, snapshot: CourseFileSnapshot) {
+        noteBackingContentDigestsByItemID[id] = snapshot.sha256
+        guard let data, let markdown = String(data: data, encoding: .utf8) else { return }
+        loadedCourseNoteTextByItemID[id] = markdown
+        if notesByItemID[id] != nil { setNoteDraft(markdown, for: id) }
+        if activeNoteItemID == id && noteReadyToMove(id) { noteText = markdown }
     }
 
     private func resolveOwnedCourseItemSource(_ itemID: String, excludingCourseID: UUID? = nil) throws -> (itemIndex: Int, membershipIndex: Int, ownerCourseID: UUID, ownerRoot: URL, sourceURL: URL, libraryRoot: URL, role: CourseOwnedFileRole) {
@@ -430,17 +456,20 @@ extension WorkspaceStore {
         return (itemIndex, membershipIndex, ownerCourseID, ownerRoot, sourceURL, libraryRoot, role)
     }
 
-    private func prepareCommonPromotion(sourceURL: URL, role: CourseOwnedFileRole, libraryRoot: URL, conflictResolution: CourseFileConflictResolution) async throws -> (sourceInfo: CourseFileSourceInfo, sourceSnapshot: CourseFileSnapshot, commonDir: URL, commonDirID: ImportedFileIdentity, targetURL: URL) {
+    private func prepareCommonPromotion(sourceURL: URL, role: CourseOwnedFileRole, libraryRoot: URL, conflictResolution: CourseFileConflictResolution) async throws -> (sourceInfo: CourseFileSourceInfo, sourceSnapshot: CourseFileSnapshot, data: Data?, payload: CourseFileSnapshot, commonDir: URL, commonDirID: ImportedFileIdentity, targetURL: URL) {
         let sourceInfo = try await courseProjectFileWorker.validatedRegularSource(sourceURL)
         let sourceSnapshot = try await courseProjectFileWorker.stableSnapshot(at: sourceInfo.url, expectedIdentity: sourceInfo.identity)
         let commonDir = try await courseProjectFileWorker.ensureRealDirectory(libraryRoot.appendingPathComponent(role.commonDirectoryName, isDirectory: true), inside: libraryRoot)
         let targetURL = try resolvedCourseImportTarget(fileName: sourceURL.lastPathComponent, destinationDirectory: commonDir, role: role, conflictResolution: conflictResolution)
         guard !FileManager.default.fileExists(atPath: targetURL.path), let commonDirID = importedFileIdentityResolver(commonDir) else { throw CourseOwnedFileError.replacementTargetIsShared }
-        return (sourceInfo, sourceSnapshot, commonDir, commonDirID, targetURL)
+        let data = role == .note ? try await courseProjectFileWorker.movedNoteData(at: sourceURL, snapshot: sourceSnapshot, to: commonDir, workspace: workspaceDirectory) : nil
+        let payload: CourseFileSnapshot
+        if let data { payload = await courseProjectFileWorker.snapshot(of: data) } else { payload = sourceSnapshot }
+        return (sourceInfo, sourceSnapshot, data, payload, commonDir, commonDirID, targetURL)
     }
 
-    private func stageAndPlaceInCommon(sourceURL: URL, payloadURL: URL, targetURL: URL, libraryRoot: URL, commonDir: URL, commonDirID: ImportedFileIdentity, snapshot: CourseFileSnapshot, afterStagingHook: CourseProjectMutationStage? = nil, afterPlacementHook: CourseProjectMutationStage? = nil, onStaged: (ImportedFileIdentity) -> Void = { _ in }) async throws -> ImportedFileIdentity {
-        let stagedID = try await courseProjectFileWorker.copyAndVerify(from: sourceURL, generatedData: nil, to: payloadURL, expectedSnapshot: snapshot)
+    private func stageAndPlaceInCommon(sourceURL: URL, payloadURL: URL, targetURL: URL, libraryRoot: URL, commonDir: URL, commonDirID: ImportedFileIdentity, data: Data?, snapshot: CourseFileSnapshot, afterStagingHook: CourseProjectMutationStage? = nil, afterPlacementHook: CourseProjectMutationStage? = nil, onStaged: (ImportedFileIdentity) -> Void = { _ in }) async throws -> ImportedFileIdentity {
+        let stagedID = try await courseProjectFileWorker.copyAndVerify(from: sourceURL, generatedData: data, to: payloadURL, expectedSnapshot: snapshot)
         onStaged(stagedID)
         if let afterStagingHook { try courseProjectMutationHook(afterStagingHook) }
         let placedID = try await courseProjectFileWorker.placeWithoutReplacement(from: payloadURL, to: targetURL, courseRoot: libraryRoot, destinationDirectory: commonDir, expectedDestinationIdentity: commonDirID, expectedSnapshot: snapshot)
@@ -474,6 +503,7 @@ extension WorkspaceStore {
             try await linkSharedItem(itemID: itemID, toCourseID: addedCourseID, conflictResolution: conflictResolution)
             return
         }
+        try await prepareNoteForMove(item)
         let ctx = try resolveOwnedCourseItemSource(itemID, excludingCourseID: addedCourseID)
         guard let addedRoot = courseRootURL(for: addedCourseID) else { throw CourseOwnedFileError.courseRootUnavailable }
         try await withCourseFileMutation(courseIDs: [ctx.ownerCourseID, addedCourseID], itemIDs: [itemID]) {
@@ -497,11 +527,11 @@ extension WorkspaceStore {
                 guard dirsMatch, [prep.commonDir, ownerDir, addedDir].allSatisfy({ PathPolicy.isSame($0, $0.resolvingSymlinksInPath()) }),
                       FileWorker.identity(at: ctx.sourceURL) == ownerID, FileWorker.symbolicLink(at: ctx.sourceURL, pointsTo: prep.targetURL),
                       FileWorker.identity(at: addedLinkURL) == addedID, FileWorker.symbolicLink(at: addedLinkURL, pointsTo: prep.targetURL) else { throw CourseOwnedFileError.verificationFailed }
-                return try await courseProjectFileWorker.stableMetadata(at: prep.targetURL, expectedIdentity: sharedID, expectedSnapshot: prep.sourceSnapshot)
+                return try await courseProjectFileWorker.stableMetadata(at: prep.targetURL, expectedIdentity: sharedID, expectedSnapshot: prep.payload)
             }
 
             do {
-                let placedSharedID = try await stageAndPlaceInCommon(sourceURL: ctx.sourceURL, payloadURL: payloadURL, targetURL: prep.targetURL, libraryRoot: ctx.libraryRoot, commonDir: prep.commonDir, commonDirID: prep.commonDirID, snapshot: prep.sourceSnapshot, afterStagingHook: .afterSharedSameVolumeStagingJournal, afterPlacementHook: .afterSharedFilePlacementBeforeJournal, onStaged: { sharedIdentity = $0 })
+                let placedSharedID = try await stageAndPlaceInCommon(sourceURL: ctx.sourceURL, payloadURL: payloadURL, targetURL: prep.targetURL, libraryRoot: ctx.libraryRoot, commonDir: prep.commonDir, commonDirID: prep.commonDirID, data: prep.data, snapshot: prep.payload, afterStagingHook: .afterSharedSameVolumeStagingJournal, afterPlacementHook: .afterSharedFilePlacementBeforeJournal, onStaged: { sharedIdentity = $0 })
                 guard await courseProjectFileWorker.isolateWithoutReplacement(from: ctx.sourceURL, to: sourceQuarantineURL) else { throw CourseOwnedFileError.verificationFailed }
                 try courseProjectMutationHook(.afterSharedSourceIsolationBeforeJournal)
                 _ = try await courseProjectFileWorker.stableSnapshot(at: sourceQuarantineURL, expectedIdentity: prep.sourceInfo.identity, expectedSnapshot: prep.sourceSnapshot)
@@ -517,7 +547,13 @@ extension WorkspaceStore {
                 applyCommonStorageMetadata(itemIndex: ctx.itemIndex, targetURL: prep.targetURL, identity: placedSharedID, relativePath: sharedRel, info: sharedInfo, updateSubtitle: false)
                 (courseItemMemberships[ctx.membershipIndex].entryIdentity, courseItemMemberships[ctx.membershipIndex].documentIdentifier) = (preparedOwner, nil)
                 courseItemMemberships.append(CourseItemMembership(courseID: addedCourseID, itemID: itemID, courseRelativePath: addedRel, entryIdentity: preparedAdded, documentIdentifier: nil))
+                if ctx.role == .note {
+                    guard noteReadyToMove(itemID) else { throw CourseOwnedFileError.itemBusy }
+                    importedItems[ctx.itemIndex].contentDigest = prep.payload.sha256
+                    importedItems[ctx.itemIndex].contentRevision &+= 1
+                }
                 guard await persistWorkspaceNow() else { throw CourseOwnedFileError.workspaceSaveFailed }
+                if ctx.role == .note { acceptMovedNote(itemID, data: prep.data, snapshot: prep.payload) }
                 workspaceCommitted = true
                 try courseProjectMutationHook(.afterSharedWorkspaceSaveBeforeSourceCleanup)
                 if (try? await revalidateArtifacts(sharedID: placedSharedID, ownerID: preparedOwner, addedID: preparedAdded)) != nil {
@@ -537,7 +573,7 @@ extension WorkspaceStore {
                         (preparedAddedLinkURL, txDir.appendingPathComponent("prepared-added-link-cleanup"), addedLinkIdentity), (preparedOwnerLinkURL, txDir.appendingPathComponent("prepared-owner-link-cleanup"), ownerLinkIdentity),
                     ], destinationURL: prep.targetURL)
                     if !FileManager.default.fileExists(atPath: ctx.sourceURL.path) { _ = await courseProjectFileWorker.restoreIsolatedFile(from: sourceQuarantineURL, to: ctx.sourceURL) }
-                    if let sharedIdentity { await cleanupVerifiedFiles([prep.targetURL, payloadURL], in: prep.commonDir, expectedIdentity: sharedIdentity, expectedSnapshot: prep.sourceSnapshot) }
+                    if let sharedIdentity { await cleanupVerifiedFiles([prep.targetURL, payloadURL], in: prep.commonDir, expectedIdentity: sharedIdentity, expectedSnapshot: prep.payload) }
                 }
                 await safelyRemoveTransactionDirectoryInBackground(txDir, expectedIdentity: txDirID, allowedNames: Self.sharedTxCleanupNames)
                 throw error
@@ -649,7 +685,12 @@ extension WorkspaceStore {
             } else if let generatedData { sourceSnapshot = await courseProjectFileWorker.snapshot(of: generatedData) }
             else { throw CourseOwnedFileError.verificationFailed }
             let payloadData: Data?
-            if let sourceURL { payloadData = try await courseProjectFileWorker.prepareHTMLImport(at: sourceURL) ?? generatedData } else { payloadData = generatedData }
+            let movingNote = role == .note && preservingItemID != nil && sourceURL != nil
+            if movingNote, let sourceURL {
+                payloadData = try await courseProjectFileWorker.movedNoteData(at: sourceURL, snapshot: sourceSnapshot, to: destinationDir, workspace: workspaceDirectory)
+            } else if let sourceURL {
+                payloadData = try await courseProjectFileWorker.prepareHTMLImport(at: sourceURL) ?? generatedData
+            } else { payloadData = generatedData }
             let payloadSnapshot: CourseFileSnapshot
             if let payloadData { payloadSnapshot = await courseProjectFileWorker.snapshot(of: payloadData) } else { payloadSnapshot = sourceSnapshot }
 
@@ -718,7 +759,7 @@ extension WorkspaceStore {
                     id: committedItemID, title: resolvedTarget.deletingPathExtension().lastPathComponent, subtitle: resolvedTarget.lastPathComponent,
                     kind: StudyItemKind.detect(from: resolvedTarget), urlPath: resolvedTarget.path, importedFileIdentity: targetIdentity,
                     isSample: false, isNotebookNote: role == .note, appearsInMaterials: role == .material, storage: itemStorage,
-                    contentRevision: replacingItemIndex == nil ? (prevRev ?? 1) : (prevRev ?? 0) &+ 1,
+                    contentRevision: replacingItemIndex == nil && !movingNote ? (prevRev ?? 1) : (prevRev ?? 0) &+ 1,
                     contentDigest: payloadSnapshot.sha256, fileByteCount: targetInfo.byteCount, fileModificationTimeNanoseconds: targetInfo.modificationTimeNanoseconds
                 )
                 let membership = CourseItemMembership(courseID: courseID, itemID: committedItemID, courseRelativePath: targetRel, entryIdentity: targetIdentity, documentIdentifier: targetInfo.identity == targetIdentity ? courseFileDocumentIdentifier(at: resolvedTarget) : nil)
@@ -731,10 +772,27 @@ extension WorkspaceStore {
 
                 try courseProjectMutationHook(.beforeCourseFileWorkspaceSave)
                 try await revalidateTarget()
+                if movingNote, let sourceURL, let sourceIdentity, let preservingItemID {
+                    guard noteReadyToMove(preservingItemID) else { throw CourseOwnedFileError.itemBusy }
+                    _ = try await courseProjectFileWorker.stableSnapshot(at: sourceURL, expectedIdentity: sourceIdentity, expectedSnapshot: sourceSnapshot)
+                }
                 guard await persistWorkspaceNow() else { throw CourseOwnedFileError.workspaceSaveFailed }
                 workspaceCommitted = true
 
                 var sourceCleanupPending = false
+                if movingNote, let sourceURL, let sourceIdentity {
+                    acceptMovedNote(committedItemID, data: payloadData, snapshot: payloadSnapshot)
+                    // Never remove an external file that was only referenced from the library.
+                    if let library = courseLibraryRootURL, PathPolicy.contains(library, sourceURL, includingRoot: false) {
+                        let trash = contentSourceTrashMover
+                        let quarantine = sourceURL.deletingLastPathComponent().appendingPathComponent(".weibei-move-\(UUID().uuidString)")
+                        let cleanup = await courseProjectFileWorker.isolateAndRemoveVerifiedFile(at: sourceURL, quarantineURL: quarantine, expectedIdentity: sourceIdentity, expectedSnapshot: sourceSnapshot, remover: { _ = try trash($0) })
+                        if case .removed = cleanup {} else {
+                            sourceCleanupPending = true
+                            showImportantOperationError(ui("笔记已移入目标课程，旧位置的副本未能移入废纸篓。", "The note was moved, but its previous copy could not be trashed."))
+                        }
+                    }
+                }
                 if let rollbackID = replacedRollbackIdentity, let replacedSnap = replacedTargetSnapshot {
                     do { try await courseProjectFileWorker.removeVerifiedFile(at: replacementRollbackURL, expectedIdentity: rollbackID, expectedSnapshot: replacedSnap, beforeRemoval: { try self.courseProjectMutationHook(.afterCourseFileCleanupValidationBeforeIsolation) }) } catch { sourceCleanupPending = true }
                 }
@@ -1461,7 +1519,9 @@ extension WorkspaceStore {
 
     // MARK: - Promotion to Common, Course Relations & Item Trash
 
-    private func promoteCourseOwnedItemToCommon(itemID: String, conflictResolution: CourseFileConflictResolution) async throws {
+    func promoteCourseOwnedItemToCommon(itemID: String, conflictResolution: CourseFileConflictResolution) async throws {
+        guard let item = item(withID: itemID) else { throw CourseOwnedFileError.unsupportedFile }
+        try await prepareNoteForMove(item)
         let ctx = try resolveOwnedCourseItemSource(itemID)
         try await withCourseFileMutation(courseIDs: [ctx.ownerCourseID], itemIDs: [itemID]) {
             let prep = try await prepareCommonPromotion(sourceURL: ctx.sourceURL, role: ctx.role, libraryRoot: ctx.libraryRoot, conflictResolution: conflictResolution)
@@ -1469,13 +1529,19 @@ extension WorkspaceStore {
             let prev = (importedItems, courseItemMemberships)
             var sharedIdentity: ImportedFileIdentity?, workspaceCommitted = false
             do {
-                let placedID = try await stageAndPlaceInCommon(sourceURL: ctx.sourceURL, payloadURL: payloadURL, targetURL: prep.targetURL, libraryRoot: ctx.libraryRoot, commonDir: prep.commonDir, commonDirID: prep.commonDirID, snapshot: prep.sourceSnapshot)
+                let placedID = try await stageAndPlaceInCommon(sourceURL: ctx.sourceURL, payloadURL: payloadURL, targetURL: prep.targetURL, libraryRoot: ctx.libraryRoot, commonDir: prep.commonDir, commonDirID: prep.commonDirID, data: prep.data, snapshot: prep.payload)
                 sharedIdentity = placedID
-                let targetInfo = try await courseProjectFileWorker.stableMetadata(at: prep.targetURL, expectedIdentity: placedID, expectedSnapshot: prep.sourceSnapshot)
+                let targetInfo = try await courseProjectFileWorker.stableMetadata(at: prep.targetURL, expectedIdentity: placedID, expectedSnapshot: prep.payload)
                 guard let sharedRel = PathPolicy.relativePath(of: prep.targetURL, inside: ctx.libraryRoot) else { throw CourseOwnedFileError.unsafeCoursePath }
                 applyCommonStorageMetadata(itemIndex: ctx.itemIndex, targetURL: prep.targetURL, identity: placedID, relativePath: sharedRel, info: targetInfo, updateSubtitle: true)
                 courseItemMemberships.removeAll { $0.itemID == itemID && $0.courseID == ctx.ownerCourseID }
+                if ctx.role == .note {
+                    guard noteReadyToMove(itemID) else { throw CourseOwnedFileError.itemBusy }
+                    importedItems[ctx.itemIndex].contentDigest = prep.payload.sha256
+                    importedItems[ctx.itemIndex].contentRevision &+= 1
+                }
                 guard await persistWorkspaceNow() else { throw CourseOwnedFileError.workspaceSaveFailed }
+                if ctx.role == .note { acceptMovedNote(itemID, data: prep.data, snapshot: prep.payload) }
                 workspaceCommitted = true
                 let cleanup = await courseProjectFileWorker.isolateAndRemoveVerifiedFile(at: ctx.sourceURL, quarantineURL: ctx.sourceURL.deletingLastPathComponent().appendingPathComponent(".\(ctx.sourceURL.lastPathComponent).weibei-promote-cleanup-\(opTag)"), expectedIdentity: prep.sourceInfo.identity, expectedSnapshot: prep.sourceSnapshot, remover: courseFileSourceRemover)
                 if case .removed = cleanup {} else { showImportantOperationError(ui("课程关系已移除，但课程文件夹中的旧副本未能清理。", "The course relation was removed, but the old course copy could not be cleaned up.")) }
@@ -1484,7 +1550,7 @@ extension WorkspaceStore {
             } catch {
                 if !workspaceCommitted {
                     (importedItems, courseItemMemberships) = prev
-                    if let sharedIdentity { await cleanupVerifiedFiles([prep.targetURL], in: prep.commonDir, expectedIdentity: sharedIdentity, expectedSnapshot: prep.sourceSnapshot) }
+                    if let sharedIdentity { await cleanupVerifiedFiles([prep.targetURL], in: prep.commonDir, expectedIdentity: sharedIdentity, expectedSnapshot: prep.payload) }
                     else if FileManager.default.fileExists(atPath: payloadURL.path) { try? FileManager.default.removeItem(at: payloadURL) }
                 }
                 throw error
