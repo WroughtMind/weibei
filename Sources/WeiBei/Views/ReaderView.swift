@@ -329,6 +329,7 @@ struct ReaderView: View {
         var browseMode: PDFBrowseMode = .scroll, pageIndex = 0, pageCount = 0, documentUnreadable = false
         var controlsHovering = false, controlsExpanded = false, controlsCollapseTask: Task<Void, Never>?
         var pendingRestoration: PDFPageRestorationRequest?, hasSelectableText: Bool?
+        var chapters: [ReaderPDFChapter] = [], chapterTarget: ReaderPDFChapter?
         var contentRailItems: [ContentRailItem] = [], railTargetPageIndex: Int?, railHoveredPageIndex: Int?
     }
     private struct HTMLState {
@@ -522,6 +523,7 @@ struct ReaderView: View {
         let isVirtualPDF = store.selectedMaterialItem?.kind == .pdf && store.selectedMaterialItem?.url == nil
         (pdf.pageIndex, pdf.pageCount, pdf.hasSelectableText, pdf.documentUnreadable) = (0, isVirtualPDF ? 1 : 0, isVirtualPDF ? true : nil, false)
         (pdf.contentRailItems, pdf.railTargetPageIndex, pdf.railHoveredPageIndex) = ([], nil, nil)
+        (pdf.chapters, pdf.chapterTarget) = ([], nil)
         tr.bilingualPDFParagraphPositions.removeAll()
         setBilingualReading(false)
         syncSelectedMaterialLocation()
@@ -965,26 +967,44 @@ struct ReaderView: View {
             .accessibilityLabel(Text(store.ui("切换 PDF 浏览方式，当前\(modeLabel)", "Switch PDF browsing mode. Current: \(modeLabel)")))
             .help(store.ui("切换到\(pdf.browseMode.toggled.help(language: store.interfaceLanguage))", "Switch to \(pdf.browseMode.toggled.help(language: store.interfaceLanguage))"))
         }
-        if (pdf.browseMode == .page || pdfBilingualEnabled), pdf.pageCount > 1 {
-            Group {
-                if !compact { Rectangle().fill(WeiBeiTheme.hairline.opacity(0.55)).frame(width: 1, height: 16).padding(.horizontal, 2) }
-                pdfPageButton("chevron.left", shortcut: "[", label: store.ui("上一页", "Previous page"), to: PageNavigator.previous(pdf.pageIndex))
-                if !compact {
-                    Text(PageNavigator.display(pdf.pageIndex, pageCount: pdf.pageCount))
-                        .weiBeiText(12, weight: .medium, design: .monospaced).foregroundStyle(WeiBeiTheme.secondaryInk).frame(width: 50, height: 22)
+        if !pdf.chapters.isEmpty {
+            Menu {
+                ForEach(pdf.chapters) { chapter in
+                    Button(String(repeating: "　", count: chapter.level) + chapter.title + "  ·  \(chapter.pageIndex + 1)") {
+                        jumpToPage(chapter.pageIndex, chapter: chapter)
+                    }
                 }
-                pdfPageButton("chevron.right", shortcut: "]", label: store.ui("下一页", "Next page"), to: PageNavigator.next(pdf.pageIndex, pageCount: pdf.pageCount))
-            }.transition(WeiBeiTransition.floating)
+            } label: {
+                Image(systemName: "list.bullet.indent").frame(width: 24, height: 24)
+            }
+            .menuIndicator(.hidden)
+            .accessibilityLabel(store.ui("章节目录", "Table of contents")).help(store.ui("章节目录", "Table of contents"))
         }
+        if pdf.pageCount > 1 {
+            let arrows = pdf.browseMode == .page || pdfBilingualEnabled
+            if arrows {
+                pdfPageButton("chevron.left", shortcut: "[", label: store.ui("上一页", "Previous page"), to: PageNavigator.previous(pdf.pageIndex))
+            }
+            PDFPageInput(index: pdf.pageIndex, count: pdf.pageCount, label: store.ui("跳转到页码", "Go to page")) { jumpToPage($0) }
+                .id(store.selectedMaterialItem?.id)
+            if arrows {
+                pdfPageButton("chevron.right", shortcut: "]", label: store.ui("下一页", "Next page"), to: PageNavigator.next(pdf.pageIndex, pageCount: pdf.pageCount))
+            }
+        }
+    }
+
+    private func jumpToPage(_ target: Int, chapter: ReaderPDFChapter? = nil) {
+        guard (0..<pdf.pageCount).contains(target) else { return }
+        schedulePDFControlsCollapse(after: 1.25, expand: true)
+        store.recordReaderPageNavigationPoint()
+        pdf.chapterTarget = chapter
+        pdf.railTargetPageIndex = chapter == nil && pdf.browseMode == .scroll ? target : nil
+        setVisiblePDFPage(target)
     }
 
     private func pdfPageButton(_ image: String, shortcut: KeyEquivalent, label: String, to target: Int) -> some View {
         Button {
-            schedulePDFControlsCollapse(after: 1.25, expand: true)
-            guard target != pdf.pageIndex else { return }
-            store.recordReaderPageNavigationPoint()
-            if pdf.browseMode == .scroll { pdf.railTargetPageIndex = target }
-            setVisiblePDFPage(target)
+            if target != pdf.pageIndex { jumpToPage(target) }
         } label: { Image(systemName: image) }
             .buttonStyle(WeiBeiIconButtonStyle(size: 22)).keyboardShortcut(shortcut, modifiers: [.command, .option])
             .accessibilityLabel(Text(label)).help(label)
@@ -1035,7 +1055,8 @@ struct ReaderView: View {
                                     tr.pdfPage = (item.id, item.contentRevision, page)
                                 }
                             },
-                            onDocumentTap: clearHighlight, onDocumentReadabilityChange: { pdf.documentUnreadable = !$0 }
+                            onDocumentTap: clearHighlight, onDocumentReadabilityChange: { pdf.documentUnreadable = !$0 },
+                            chapterTarget: $pdf.chapterTarget, onChapters: { pdf.chapters = $0 }
                         ) { text, anchor, selectionPageIndex, documentAnchor in
                             let ownerTitle = pdfPageTitle(item, page: selectionPageIndex)
                             store.updateReaderLocationTitle(ownerTitle)
@@ -1193,7 +1214,84 @@ struct WebReaderContentRailActiveChange {
     var reason: WebReaderContentRailEventReason
 }
 
+struct ReaderPDFChapter: Equatable, Identifiable, Sendable {
+    let id: Int
+    let title: String
+    let level: Int
+    let pageIndex: Int
+    let point: CGPoint
+
+    static func read(_ document: PDFDocument) -> [Self] {
+        guard let root = document.outlineRoot else { return [] }
+        var chapters: [Self] = []
+        var visited = Set<ObjectIdentifier>()
+        func visit(_ parent: PDFOutline, depth: Int) {
+            guard visited.insert(ObjectIdentifier(parent)).inserted else { return }
+            for index in 0..<parent.numberOfChildren {
+                guard let node = parent.child(at: index) else { continue }
+                let title = node.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let start = chapters.count
+                if !title.isEmpty, let destination = node.destination ?? (node.action as? PDFActionGoTo)?.destination,
+                   let page = destination.page, page.document === document {
+                    let position = document.index(for: page)
+                    if (0..<document.pageCount).contains(position) {
+                        chapters.append(Self(id: start, title: title, level: depth, pageIndex: position, point: destination.point))
+                    }
+                }
+                let hasDestination = chapters.count > start
+                visit(node, depth: depth + (title.isEmpty ? 0 : 1))
+                // A section without its own destination opens its first navigable child.
+                if !title.isEmpty, !hasDestination, chapters.count > start {
+                    let child = chapters[start]
+                    chapters.insert(Self(id: chapters.count, title: title, level: depth, pageIndex: child.pageIndex, point: child.point), at: start)
+                }
+            }
+        }
+        visit(root, depth: 0)
+        return chapters
+    }
+}
+
+private struct PDFPageInput: View {
+    let index: Int
+    let count: Int
+    let label: String
+    let jump: (Int) -> Void
+    @State private var input = ""
+    @State private var editing = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Group {
+            if editing {
+                TextField("1–\(count)", text: $input)
+                    .textFieldStyle(.plain).multilineTextAlignment(.center)
+                    .focused($focused).onAppear { focused = true }
+                    .foregroundStyle(!input.isEmpty && PDFPageJumpPlan.inputIndex(input, count: count) == nil ? Color.red : WeiBeiTheme.ink)
+                    .onSubmit {
+                        guard let page = PDFPageJumpPlan.inputIndex(input, count: count) else { focused = true; return }
+                        editing = false
+                        jump(page)
+                    }
+                    .weiBeiOnExitCommand { editing = false }
+                    .onChange(of: focused) { _, active in if !active { editing = false } }
+            } else {
+                Button(PageNavigator.display(index, pageCount: count)) { input = ""; editing = true }
+                    .foregroundStyle(WeiBeiTheme.secondaryInk)
+            }
+        }
+        .weiBeiText(12, weight: .medium, design: .monospaced)
+        .frame(minWidth: 48, idealWidth: 64, maxWidth: 92, minHeight: 24)
+        .accessibilityLabel(label).help(label)
+    }
+}
+
 struct PDFPageJumpPlan: Equatable {
+    static func inputIndex(_ input: String, count: Int) -> Int? {
+        guard let number = Int(input.trimmingCharacters(in: .whitespacesAndNewlines)), number > 0, number <= count else { return nil }
+        return number - 1
+    }
+
     var browseMode: PDFBrowseMode, pageIndex: Int, railTargetPageIndex: Int?
     static func resolve(targetPageIndex: Int, pageCount: Int, browseMode: PDFBrowseMode) -> PDFPageJumpPlan {
         let resolved = min(max(targetPageIndex, 0), max(pageCount - 1, 0))
@@ -1335,6 +1433,8 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
     var onSelectableTextChange: (Bool?) -> Void = { _ in }
     var onTranslationPageChange: ((ReaderPDFTranslationPage) -> Void)?
     var onDocumentTap: () -> Void = {}, onDocumentReadabilityChange: (Bool) -> Void = { _ in }
+    var chapterTarget: Binding<ReaderPDFChapter?> = .constant(nil)
+    var onChapters: ([ReaderPDFChapter]) -> Void = { _ in }
     var onSelectionChange: (String, SelectionPopoverAnchor?, Int, PDFSelectionAnchor?) -> Void
     private var customAccent: WeiBeiAccentColor? { WeiBeiThemeRuntime.customAccent }
 
@@ -1394,6 +1494,12 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             DispatchQueue.main.async { if railTargetPageIndex == target { railTargetPageIndex = nil } }
         }
 
+        if let target = chapterTarget.wrappedValue, let page = view.document?.page(at: target.pageIndex) {
+            view.go(to: PDFDestination(page: page, at: target.point))
+            DispatchQueue.main.async {
+                if chapterTarget.wrappedValue == target { chapterTarget.wrappedValue = nil }
+            }
+        }
         c.applyRestorationIfNeeded(in: view)
         c.applySearch(search.query, targetPageIndex: searchTargetPageIndex, in: view, navigationRequest: search.navigationRequest,
                       requestedIndex: search.requestedIndex, sessionID: search.sessionID, returnRequest: search.returnRequest)
@@ -1421,6 +1527,7 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
         var onRemarkMarkActivate: (String, SelectionPopoverAnchor?) -> Void = { _, _ in }
         var onSearchResults: (String, [ReaderSearchResult], Int) -> Void = { _, _, _ in }
         var onDocumentTap: () -> Void = {}, onDocumentReadabilityChange: (Bool) -> Void = { _ in }
+        var onChapters: ([ReaderPDFChapter]) -> Void = { _ in }
         var onRestorationFinished: (PDFPageRestorationRequest, Int?, PDFPageRestorationFinishResolution) -> Void = { _, _, _ in }
         var appearanceMode: WeiBeiAppearanceMode = .paper, customAccent: WeiBeiAccentColor?
         var remarkHits: [PDFRemarkMarkHit] = [], hoveredRemarkRecordID: String?, activeRemarkRecordID: String?
@@ -1508,6 +1615,7 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             (pageIndex, pageCount, appearanceMode, customAccent) = (parent.$pageIndex, parent.$pageCount, parent.appearanceMode, parent.customAccent)
             (onSelectableTextChange, onSelectionChange, onSearchResults) = (parent.onSelectableTextChange, parent.onSelectionChange, parent.search.onResults)
             (onAskUnderlineActivate, onRemarkMarkActivate, onDocumentTap) = (parent.onAskUnderlineActivate, parent.onRemarkMarkActivate, parent.onDocumentTap)
+            onChapters = parent.onChapters
             (onDocumentReadabilityChange, onRestorationFinished) = (parent.onDocumentReadabilityChange, parent.onRestorationFinished)
             if restorationRequest != parent.restorationRequest {
                 cancelRestorationConfirmation()
@@ -1605,6 +1713,7 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             }) { c, view, loaded in
                 guard c.loadedURL == normalizedURL else { return }
                 let (doc, inspection, isReadable, firstHasText) = loaded
+                c.onChapters([])
                 c.onDocumentReadabilityChange(isReadable)
                 disablePDFAccessibilityTree(view)
                 c.ocrDocument = doc?.allowsCopying == true ? inspection : nil
@@ -1630,6 +1739,11 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
 
         private func finishLoadOffMain(document: PDFDocument, generation: Int, in view: PDFView) {
             ocrQueue.addOperation { [weak self, weak view] in
+                let chapters = ReaderPDFChapter.read(document)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.loadGeneration == generation else { return }
+                    self.onChapters(chapters)
+                }
                 let nativeIndexes = PDFReaderOpenSafety.nativeTextPageIndexes(in: document)
                 let prefetch = PDFReaderOpenSafety.ocrCandidatePageIndexes(in: document)
                 DispatchQueue.main.async {
