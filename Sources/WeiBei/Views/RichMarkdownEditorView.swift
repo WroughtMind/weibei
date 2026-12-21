@@ -977,19 +977,12 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         private func enqueueImagePaste(requestID: String? = nil,
                                        save: @escaping @Sendable (URL, String) throws -> MarkdownAttachment) {
             let session = parent.editingSession, generation = session?.documentGeneration, id = documentID
-            let directory = parent.attachmentDirectory, base = markdownBaseURLString, previous = pendingImagePaste
+            let previous = pendingImagePaste
             pendingImagePaste = Task { @MainActor [weak self] in
                 await previous?.value
-                guard self?.documentID == id, self?.parent.editingSession === session,
-                      self?.parent.editingSession?.documentGeneration == generation else { return }
-                let result = await Task.detached(priority: .userInitiated) {
-                    Result {
-                        guard let directory else { throw MarkdownAttachmentStore.attachmentError(code: 9, message: "无法找到笔记附件目录") }
-                        return try save(directory, base)
-                    }
-                }.value
-                guard let self, self.parent.isEditable, self.documentID == id, self.parent.editingSession === session,
-                      self.parent.editingSession?.documentGeneration == generation else { return }
+                guard let self, self.documentID == id, self.parent.editingSession === session,
+                      session?.documentGeneration == generation,
+                      let result = await self.saveImageForCurrentNote(save) else { return }
                 if let requestID {
                     self.resolveAttachmentResult(result, requestID: requestID, resolve: "resolveAttachment", reject: "rejectAttachment")
                 } else if let session {
@@ -1001,6 +994,27 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
                     }
                 }
             }
+        }
+
+        // Moving a note can change its folder without changing its editor session.
+        // Only insert a relative link returned for the folder that still owns the note.
+        @MainActor
+        func saveImageForCurrentNote(_ save: @escaping @Sendable (URL, String) throws -> MarkdownAttachment) async -> Result<MarkdownAttachment, Error>? {
+            let id = documentID, session = parent.editingSession, generation = session?.documentGeneration
+            while parent.isEditable && !Task.isCancelled {
+                let directory = parent.attachmentDirectory, base = markdownBaseURLString
+                guard let directory else {
+                    let message = parent.interfaceLanguage.text("图片无法写入本地附件目录", "Image could not be written to the local attachments folder")
+                    return .failure(MarkdownAttachmentStore.attachmentError(code: 9, message: message))
+                }
+                let result = await Task.detached(priority: .userInitiated) {
+                    Result { try save(directory, base) }
+                }.value
+                guard documentID == id, parent.editingSession === session, session?.documentGeneration == generation,
+                      parent.isEditable, !Task.isCancelled else { return nil }
+                if directory == parent.attachmentDirectory && base == markdownBaseURLString { return result }
+            }
+            return nil
         }
 
         private func resolveAttachmentResult(_ result: Result<MarkdownAttachment, Error>, requestID: String, resolve: String, reject: String, fallback: String? = nil) {
@@ -1036,25 +1050,20 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         private func completeImagePicker(url: URL?, requestID: String, documentID requestedDocID: String) {
             guard documentID == requestedDocID else { return callEditorStrings("discardImagePicker", requestID) }
             guard let fileURL = url else { return callEditorStrings("cancelImagePicker", requestID) }
-            guard let dir = parent.attachmentDirectory else {
-                return callEditorStrings("rejectImagePicker", requestID, parent.interfaceLanguage.text("图片无法写入本地附件目录", "Image could not be written to the local attachments folder"))
-            }
-            let base = markdownBaseURLString, scoped = fileURL.startAccessingSecurityScopedResource()
+            let scoped = fileURL.startAccessingSecurityScopedResource()
             let fallback = parent.interfaceLanguage.text("图片读取或写入失败，请检查文件与附件目录权限", "Image could not be read or saved. Check the file and attachments folder permissions.")
-            DispatchQueue.global(qos: .userInitiated).async {
+            Task { @MainActor [weak self] in
                 defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
-                let result = Result {
+                guard let self, self.documentID == requestedDocID else { return }
+                let result = await self.saveImageForCurrentNote { dir, base in
                     let data = try CourseProjectFileWorker.readBoundedRegularFile(at: fileURL, maximumByteCount: MarkdownAttachmentStore.saveMaximumImageByteCount)
                     return try MarkdownAttachmentStore.save(
                         data: data, originalName: fileURL.lastPathComponent, mime: MarkdownAttachmentStore.mimeType(forFileExtension: fileURL.pathExtension),
                         attachmentDirectory: dir, markdownBaseURLString: base
                     )
                 }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    guard self.documentID == requestedDocID else { return self.callEditorStrings("discardImagePicker", requestID) }
-                    self.resolveAttachmentResult(result, requestID: requestID, resolve: "resolveImagePicker", reject: "rejectImagePicker", fallback: fallback)
-                }
+                guard let result else { return self.callEditorStrings("discardImagePicker", requestID) }
+                self.resolveAttachmentResult(result, requestID: requestID, resolve: "resolveImagePicker", reject: "rejectImagePicker", fallback: fallback)
             }
         }
 
