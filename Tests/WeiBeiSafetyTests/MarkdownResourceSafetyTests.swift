@@ -122,6 +122,52 @@ final class MarkdownResourceSafetyTests: XCTestCase {
         XCTAssertThrowsError(try paste(Data([0, 1, 2])))
     }
 
+    @MainActor
+    func testImageSaveFollowsMovedNoteButNeverAnotherDocument() async throws {
+        let root = try makeFixtureDirectory()
+        let source = root.appendingPathComponent("a"), target = root.appendingPathComponent("b")
+        let dest = target.appendingPathComponent(".weibei-assets")
+        let png = try encodeFrames(type: .png, images: [try makeImage(width: 9, height: 6)])
+        let other = try encodeFrames(type: .png, images: [try makeImage(width: 2, height: 3)])
+        let existing = try MarkdownAttachmentStore.saveClipboardImage(other, attachmentDirectory: dest, markdownBaseURLString: target.absoluteString)
+        let session = NoteEditingSession(documentID: "note")
+        let editor = RichMarkdownEditorView(
+            documentID: "note", markdown: "", command: .constant(nil), editingSession: session,
+            markdownBaseURL: source, attachmentDirectory: source.appendingPathComponent(".weibei-assets"),
+            onSelectionChange: { _, _ in }, onAskAgentWithSelection: { _, _ in }
+        )
+        for switched in [false, true] {
+            let coordinator = editor.makeCoordinator()
+            let written = expectation(description: "Original folder received the image")
+            let resume = DispatchSemaphore(value: 0)
+            let saving = Task {
+                await coordinator.saveImageForCurrentNote { directory, base in
+                    let image = try MarkdownAttachmentStore.saveClipboardImage(png, attachmentDirectory: directory, markdownBaseURLString: base)
+                    if base == source.absoluteString {
+                        written.fulfill()
+                        guard resume.wait(timeout: .now() + 3) == .success else { throw CocoaError(.fileWriteUnknown) }
+                    }
+                    return image
+                }
+            }
+            await fulfillment(of: [written], timeout: 3)
+            if switched { session.replaceDocument(with: "other") }
+            coordinator.parent.markdownBaseURL = target
+            coordinator.parent.attachmentDirectory = dest
+            resume.signal()
+            let result = await saving.value
+            if switched {
+                XCTAssertNil(result)
+            } else {
+                let saved = try XCTUnwrap(result).get()
+                XCTAssertNotEqual(saved.src, existing.src)
+                XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(saved.src)), png)
+            }
+            XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent(existing.src)), other)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dest.path).count, 2)
+        }
+    }
+
     func testAttachmentStoreRejectsOversizedImageBeforeWriting() throws {
         let fixture = try makeFixtureDirectory()
         XCTAssertThrowsError(
