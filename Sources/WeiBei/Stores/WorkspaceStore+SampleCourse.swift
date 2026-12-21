@@ -15,6 +15,8 @@ extension WorkspaceStore {
     @discardableResult
     func openSampleCourse() async throws -> UUID {
         guard let library = courseLibraryRootURL else { throw CourseProjectRootError.unavailableLibrary }
+        pauseCourseFileWatchingForMutation()
+        defer { resumeCourseFileWatchingForMutation() }
         let root = library.appendingPathComponent(Self.sampleCourseTitle, isDirectory: true)
         let manager = FileManager.default
         let marker = ".weibei-reading-tour"
@@ -46,7 +48,14 @@ extension WorkspaceStore {
             try manager.moveItem(at: staging, to: root)
         }
         let id = try await adoptCourseFolderAsync(at: root, title: Self.sampleCourseTitle)
-        _ = await reconcileCourseFilesNow(courseID: id)
+        // Folder adoption also schedules a scan. Wait for its real result before looking up the two files.
+        while courseReconciliationInFlight {
+            await withCheckedContinuation { courseReconciliationWaiters.append($0) }
+            try Task.checkCancellation()
+        }
+        if courseMaterials(in: id).isEmpty || courseNotes(in: id).isEmpty {
+            guard await reconcileCourseFilesNow(courseID: id) else { throw CourseProjectRootError.workspaceSaveFailed }
+        }
         guard let material = courseMaterials(in: id).first(where: { $0.url?.lastPathComponent == pdf.lastPathComponent }),
               let notebook = courseNotes(in: id).first(where: { $0.url?.lastPathComponent == note.lastPathComponent }) else {
             throw CocoaError(.fileNoSuchFile)

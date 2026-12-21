@@ -115,6 +115,8 @@ final class OnboardingCourseTests: XCTestCase {
         let store = WorkspaceStore(workspaceDirectory: workspace, startsAtBlankEntries: true, startsCourseFileMaintenance: false)
         try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
         try await store.configureCourseLibraryAsync(at: library)
+        store.startCourseFileMaintenance()
+        defer { store.stopCourseFileMaintenance() }
         let courseID = try await store.openSampleCourse()
         let pdf = try XCTUnwrap(store.selectedMaterialItem)
         let note = try XCTUnwrap(store.activeNoteItem)
