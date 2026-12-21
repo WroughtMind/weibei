@@ -1003,7 +1003,7 @@ actor CourseProjectFileWorker {
 
     private static let noteImagePaths = [
         try! NSRegularExpression(pattern: #"!\[\[([^\]|\r\n]+?)(?:\\?\|[^\]\r\n]*)?\]\]"#),
-        try! NSRegularExpression(pattern: #"!\[(?:[^\[\]\\]|\\.|\[[^\]\r\n]*\])*\]\(\s*(?:<([^>\r\n]+)>|((?:\([^\s()]*\)|[^\s()])+))"#),
+        try! NSRegularExpression(pattern: #"!\[(?:[^\[\]\\]|\\.|\[[^\]\r\n]*\])*\]\(\s*(?:<([^>\r\n]+)>|((?:\([^\s()]*\)|[^\s)])+)(?=\s|\)))"#),
         try! NSRegularExpression(pattern: #"(?i)<img(?=\s)(?:"[^"]*"|'[^']*'|[^"'<>])*?\ssrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>]+))"#)
     ]
 

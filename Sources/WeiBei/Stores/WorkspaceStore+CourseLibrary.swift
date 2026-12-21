@@ -1599,7 +1599,7 @@ extension WorkspaceStore {
         if case .courseOwned(let ownerCourseID, _) = item.storage, added.count == 1, let courseID = added.first, let sourceURL = item.url {
             let movesOwnership = removed.contains(ownerCourseID)
             let verb = movesOwnership ? ui("移到另一门课程", "Move to Another Course") : ui("转为\(role.commonDirectoryName)", "Move to common content")
-            guard await confirmManagedCourseMove(sourceURL: sourceURL, courseID: courseID, role: role, verb: verb) else { return }
+            guard await confirmManagedCourseMove(sourceURL: sourceURL, courseID: courseID, role: role, verb: verb, isSharing: !movesOwnership) else { return }
             let sharedTarget = movesOwnership ? nil : courseLibraryRootURL?.appendingPathComponent(role.commonDirectoryName, isDirectory: true).appendingPathComponent(sourceURL.lastPathComponent)
             guard let resolution = await courseImportConflictResolution(sourceURL: sourceURL, courseID: courseID, role: role, allowsReplace: movesOwnership, additionalProtectedTarget: sharedTarget) else { return }
             runRelationTask(operation: movesOwnership ? "move_course_owned_item" : "share_course_owned_item", path: sourceURL, courseID: courseID, shouldContain: true) {
@@ -1609,7 +1609,11 @@ extension WorkspaceStore {
         }
         if case .courseOwned(let ownerCourseID, _) = item.storage, added.isEmpty, removed == [ownerCourseID], let sourceURL = item.url, let libraryRoot = courseLibraryRootURL {
             let commonTarget = libraryRoot.appendingPathComponent(role.commonDirectoryName, isDirectory: true).appendingPathComponent(sourceURL.lastPathComponent)
-            guard await confirmDialog(title: ui("从本课程移除", "Remove from This Course"), message: ui("原文件会先复制到通用目录，再解除课程关系。\n来源：\(sourceURL.path)\n目标：\(commonTarget.path)", "The source will be copied to common content before its course relation is removed.\nSource: \(sourceURL.path)\nTarget: \(commonTarget.path)"), action: ui("移除关系", "Remove Relation")) else { return }
+            let message = role == .note
+                ? ui("「\(sourceURL.lastPathComponent)」和引用的附图会保存到通用笔记。其他笔记使用的原图会保留。",
+                     "“\(sourceURL.lastPathComponent)” and its images will be saved in Common Notes. Images used by other notes will be kept.")
+                : ui("原文件会先复制到通用目录，再解除课程关系。\n来源：\(sourceURL.path)\n目标：\(commonTarget.path)", "The source will be copied to common content before its course relation is removed.\nSource: \(sourceURL.path)\nTarget: \(commonTarget.path)")
+            guard await confirmDialog(title: ui("从本课程移除", "Remove from This Course"), message: message, action: ui("移除关系", "Remove Relation")) else { return }
             let resolution: CourseFileConflictResolution
             if FileManager.default.fileExists(atPath: commonTarget.path) {
                 let suggested = CourseKeepBothNaming.suggestedFileName(originalName: sourceURL.lastPathComponent, conflictingTargets: [commonTarget])
@@ -1730,8 +1734,13 @@ extension WorkspaceStore {
         }
     }
 
-    private func confirmManagedCourseMove(sourceURL: URL, courseID: UUID, role: CourseOwnedFileRole, verb: String) async -> Bool {
+    private func confirmManagedCourseMove(sourceURL: URL, courseID: UUID, role: CourseOwnedFileRole, verb: String, isSharing: Bool = false) async -> Bool {
         guard let root = courseRootURL(for: courseID) else { return false }
+        if role == .note, !isSharing, let course = course(withID: courseID) {
+            let message = ui("将「\(sourceURL.lastPathComponent)」移到「\(course.title)」？附图会一起复制，其他笔记使用的原图会保留。",
+                             "Move “\(sourceURL.lastPathComponent)” to “\(course.title)”? Its images will be copied and the originals kept for other notes.")
+            return await confirmDialog(title: verb, message: message, action: verb)
+        }
         let target = root.appendingPathComponent(role.directoryName, isDirectory: true).appendingPathComponent(sourceURL.lastPathComponent)
         return await confirmDialog(title: verb, message: "\(ui("来源", "Source"))：\(sourceURL.path)\n\(ui("目标", "Target"))：\(target.path)", action: verb)
     }

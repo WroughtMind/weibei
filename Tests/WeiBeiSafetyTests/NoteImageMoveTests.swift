@@ -114,6 +114,24 @@ final class NoteImageMoveTests: XCTestCase {
         XCTAssertEqual(store.courseIDs(for: id), [a])
     }
 
+    func testSharingKeepsTheCommonImageNextToTheNote() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (store, a, b) = try await fixture(root)
+        let text = MarkdownAttachmentStore.markdownImage(for: MarkdownAttachment(src: ".weibei-assets/graph (1).png", alt: "曲线"))
+        let result = await store.createCourseNotebookNote(courseID: a, title: "共享笔记", markdown: text, revealInWorkspace: false)
+        let id = try XCTUnwrap(result)
+        let original = try XCTUnwrap(store.item(withID: id)?.url)
+        let source = try image(".weibei-assets/graph (1).png", 9, in: original.deletingLastPathComponent())
+        try await store.shareCourseOwnedItem(itemID: id, withCourseID: b)
+        let shared = try XCTUnwrap(store.item(withID: id)?.url)
+        XCTAssertEqual(Set(store.courseIDs(for: id)), [a, b])
+        XCTAssertEqual(try Data(contentsOf: source), Data([9]))
+        let sharedImage = shared.deletingLastPathComponent().appendingPathComponent(".weibei-assets/graph (1).png")
+        XCTAssertEqual(try Data(contentsOf: sharedImage), Data([9]))
+        XCTAssertEqual(try String(contentsOf: shared, encoding: .utf8), "![曲线](.weibei-assets/graph%20%281%29.png)")
+    }
+
     func testWorkspaceDraftMovesIntoCourseWithoutOverwritingImage() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
