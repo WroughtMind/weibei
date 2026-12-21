@@ -380,6 +380,7 @@ final class WorkspaceStore: ObservableObject {
     private var studySessionScopeMigrationVersion = 0, learningMemoryScopeMigrationVersion = 0, isRestoringCourseResumePoint = true, legacyLearningMemoryEntries: [LearningMemoryEntry] = [], legacyLearningMemoryRevision: UInt64 = 0
     private var noteSourceRelationIndex = NoteSourceRelationIndex(links: []), courseWorkspaceReturnFocus: PaneFocus?, workspacePersistenceRemovingCourseID: UUID?, workspaceRemovalCommitObserved = false
     var courseMembershipIndex = CourseItemMemberships(), activeCourseSecurityScopes: [String: URL] = [:], activeCourseRemovalTokens: [UUID: UUID] = [:], activeCourseRemovalTransactionID: UUID?, pendingCourseTrashReceiptCleanups: [CourseTrashReceiptCleanup] = [], activeCourseFileMutationCounts: [UUID: Int] = [:], activeItemFileMutationIDs = Set<String>()
+    var courseReconciliationWaiters: [CheckedContinuation<Void, Never>] = []
     var resolvedCourseRootURLs: [UUID: URL] = [:], courseRootUnavailableReasons: [UUID: String] = [:], courseReconciliationTask: Task<Void, Never>?, courseReconciliationInFlight = false, lastCourseReconciliationLookupCount = 0
 
     // Lazy O(1) lookup caches — invalidated on array writes; never @Published.

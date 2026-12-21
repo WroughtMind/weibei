@@ -26,7 +26,12 @@ extension WorkspaceStore {
     func reconcileCourseFilesNow(courseID requestedCourseID: UUID? = nil, persistsChanges: Bool = true) async -> Bool {
         guard !courseReconciliationInFlight, !libraryMigrationInFlight else { return false }
         courseReconciliationInFlight = true
-        defer { courseReconciliationInFlight = false }
+        defer {
+            courseReconciliationInFlight = false
+            let waiters = courseReconciliationWaiters
+            courseReconciliationWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
         var succeeded = true
         func commitReconciledChanges() async {
             if persistsChanges, !(await persistWorkspaceNow()) { succeeded = false }

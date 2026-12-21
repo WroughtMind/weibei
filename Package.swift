@@ -47,6 +47,7 @@ let package = Package(
             exclude: ["WebEditor", "OfficeReader", "WebGenUI"],
             resources: [
                 .copy("Resources/Editor"),
+                .copy("Resources/SampleCourse"),
                 .process("Resources/Fonts"),
                 .process("Resources/Inspiration"),
                 .process("Resources/ProviderMarks.xcassets"),
