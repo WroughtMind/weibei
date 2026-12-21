@@ -3383,6 +3383,66 @@ final class WorkspaceStore: ObservableObject {
         invalidateAgentContext()
     }
 
+    @discardableResult
+    func saveCourseConcept(_ entry: CourseKnowledgeProfileEntry?, text: String?, in courseID: UUID) async -> Bool {
+        guard course(withID: courseID) != nil, activeCourseRemovalTokens[courseID] == nil,
+              let p = courseKnowledgeProfiles.firstIndex(where: { $0.courseID == courseID }) else { return false }
+        let previous = courseKnowledgeProfiles[p]
+        var profile = previous
+        let value = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value?.isEmpty != true else { return false }
+        if let entry {
+            guard let i = profile.entries.firstIndex(of: entry) else {
+                showImportantOperationError(ui("知识点已变化，请重新查看后再编辑。", "This concept changed. Review it and edit again."))
+                return false
+            }
+            if let value {
+                profile.entries[i].text = value
+                profile.entries[i].updatedAt = Date()
+            } else { profile.entries.remove(at: i) }
+        } else if let value {
+            if profile.entries.contains(where: { $0.text == value }) { return true }
+            profile.entries.append(CourseKnowledgeProfileEntry(kind: .concept, text: value))
+        } else { return false }
+        profile.revision &+= 1
+        profile.updatedAt = Date()
+        objectWillChange.send()
+        courseKnowledgeProfiles[p] = profile
+        return await persistManualStudyChange(courseID) {
+            guard let index = self.courseKnowledgeProfiles.firstIndex(of: profile) else { return }
+            self.objectWillChange.send()
+            self.courseKnowledgeProfiles[index] = previous
+        }
+    }
+
+    func addLearningGoal(_ raw: String, in courseID: UUID) async -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scope = LearningMemoryScope.course(courseID)
+        guard !text.isEmpty, course(withID: courseID) != nil, activeCourseRemovalTokens[courseID] == nil,
+              let i = learningMemoryStateIndex(for: scope, createIfMissing: true) else { return false }
+        let previous = learningMemoryStates[i]
+        if previous.entries.contains(where: { $0.kind == .goal && $0.status == .active && $0.text == text }) { return true }
+        var entry = LearningMemoryEntry(kind: .goal, text: text, evidence: ui("手动添加", "Added manually"), origin: .userStatement)
+        var state = previous
+        state.revision &+= 1
+        Self.appendLearningMemoryRevision(to: &entry, revision: state.revision, actor: .user, recordedAt: Date())
+        state.entries.append(entry)
+        learningMemoryStates[i] = state
+        return await persistManualStudyChange(courseID) {
+            if let index = self.learningMemoryStates.firstIndex(of: state) { self.learningMemoryStates[index] = previous }
+        }
+    }
+
+    private func persistManualStudyChange(_ courseID: UUID, rollback: () -> Void) async -> Bool {
+        dirtyPortableCourseIDs.insert(courseID)
+        invalidateAgentContext()
+        let result = await finishNativeScopedPersistence(courseID: courseID, requiresCourse: true,
+            logCode: "manual_study_change_failed", entityLabel: "学习记录",
+            successReceipt: NativeStorePersistReceipt(status: .saved, message: ""), rollback: rollback)
+        if result.status != .saved { showImportantOperationError(result.message) }
+        return result.status == .saved
+    }
+
     func updateLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope, kind: LearningMemoryKind, text rawText: String) -> Bool {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let loc = learningMemoryLocation(memoryID, in: scope) else { return false }
