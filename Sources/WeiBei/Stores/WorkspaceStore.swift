@@ -380,6 +380,7 @@ final class WorkspaceStore: ObservableObject {
     private var studySessionScopeMigrationVersion = 0, learningMemoryScopeMigrationVersion = 0, isRestoringCourseResumePoint = true, legacyLearningMemoryEntries: [LearningMemoryEntry] = [], legacyLearningMemoryRevision: UInt64 = 0
     private var noteSourceRelationIndex = NoteSourceRelationIndex(links: []), courseWorkspaceReturnFocus: PaneFocus?, workspacePersistenceRemovingCourseID: UUID?, workspaceRemovalCommitObserved = false
     var courseMembershipIndex = CourseItemMemberships(), activeCourseSecurityScopes: [String: URL] = [:], activeCourseRemovalTokens: [UUID: UUID] = [:], activeCourseRemovalTransactionID: UUID?, pendingCourseTrashReceiptCleanups: [CourseTrashReceiptCleanup] = [], activeCourseFileMutationCounts: [UUID: Int] = [:], activeItemFileMutationIDs = Set<String>()
+    var courseReconciliationWaiters: [CheckedContinuation<Void, Never>] = []
     var resolvedCourseRootURLs: [UUID: URL] = [:], courseRootUnavailableReasons: [UUID: String] = [:], courseReconciliationTask: Task<Void, Never>?, courseReconciliationInFlight = false, lastCourseReconciliationLookupCount = 0
 
     // Lazy O(1) lookup caches — invalidated on array writes; never @Published.
@@ -1210,7 +1211,6 @@ final class WorkspaceStore: ObservableObject {
     var navigableItems: [StudyItem] { librarySearchFiltered(courseMaterials) }
     var selectedItem: StudyItem? { selectedItemID.flatMap(item(withID:)) }
     var selectedMaterialItem: StudyItem? { selectedItem.flatMap { $0.isCourseMaterial ? $0 : nil } }
-    var hasReaderPaperTabs: Bool { !materialPickerPresented && readerTabMaterials.count >= 2 }
 
     var readerTabMaterials: [StudyItem] {
         readerTabIDs.compactMap { id in
@@ -1842,15 +1842,37 @@ final class WorkspaceStore: ObservableObject {
         let markdown = noteText
         guard blankNoteDraftMaterialID == materialID, let material = item(withID: materialID), !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let (title, courseIDs) = (suggestedNotebookTitle(for: material), courseMembershipIndex.courseIDs(for: materialID))
-        let noteID: String? = (courseIDs.count == 1 ? courseIDs.first : nil).flatMap { courseRootURL(for: $0) != nil ? $0 : nil } != nil
-            ? await createCourseNotebookNote(courseID: courseIDs[0], title: title, markdown: markdown)
-            : createNotebookNote(sourceItem: material, title: title, initialMarkdown: markdown)?.id
+        let courseID = courseIDs.count == 1 ? courseIDs.first : nil
+        let root = courseID.flatMap { courseRootURL(for: $0) }
+        let noteID: String?
+        var saved = markdown
+        if let courseID, let root {
+            do {
+                let folder = try await courseProjectFileWorker.ensureRealDirectory(root.appendingPathComponent(CourseOwnedFileRole.note.directoryName), inside: root)
+                saved = try await courseProjectFileWorker.relocatingImages(in: markdown, from: nil, to: folder, workspace: workspaceDirectory)
+            } catch {
+                showImportantOperationError(ui("附图无法安全复制，已保留当前草稿。请检查图片后再保存。", "Could not copy the images safely. Your draft was kept. Check the images and save again."))
+                return
+            }
+            noteID = await createCourseNotebookNote(courseID: courseID, title: title, markdown: saved)
+        } else {
+            noteID = createNotebookNote(sourceItem: material, title: title, initialMarkdown: markdown)?.id
+        }
         guard let noteID else { return }
-        let latestMarkdown = pendingBlankNoteText
+        var latest = pendingBlankNoteText
         (blankNoteDraftMaterialID, pendingBlankNoteText) = (nil, "")
         rememberMaterialNotePair(materialID: materialID, noteID: noteID)
         addNoteSourceLink(noteItemID: noteID, sourceItemID: materialID)
-        if latestMarkdown != markdown { updateNote(latestMarkdown, for: noteID) }
+        guard latest != markdown else { return }
+        if let root {
+            do {
+                let directory = root.appendingPathComponent(CourseOwnedFileRole.note.directoryName)
+                latest = try await courseProjectFileWorker.relocatingImages(in: latest, from: nil, to: directory, workspace: workspaceDirectory)
+            } catch {
+                showImportantOperationError(ui("最新输入的附图未能复制，已保留正文和原始图片引用。", "Could not copy a newly added image. Your text and original references were kept."))
+            }
+        }
+        if activeNoteItemID != noteID || noteText == saved { updateNote(latest, for: noteID) }
     }
 
     func waitForBlankNoteMaterialization() async -> Bool {
@@ -3381,6 +3403,66 @@ final class WorkspaceStore: ObservableObject {
         Self.appendLearningMemoryRevision(to: &entry, revision: revision, actor: .user, recordedAt: now)
         (learningMemoryStates[loc.stateIndex].entries[loc.entryIndex], learningMemoryStates[loc.stateIndex].revision) = (entry, revision)
         invalidateAgentContext()
+    }
+
+    @discardableResult
+    func saveCourseConcept(_ entry: CourseKnowledgeProfileEntry?, text: String?, in courseID: UUID) async -> Bool {
+        guard course(withID: courseID) != nil, activeCourseRemovalTokens[courseID] == nil,
+              let p = courseKnowledgeProfiles.firstIndex(where: { $0.courseID == courseID }) else { return false }
+        let previous = courseKnowledgeProfiles[p]
+        var profile = previous
+        let value = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value?.isEmpty != true else { return false }
+        if let entry {
+            guard let i = profile.entries.firstIndex(of: entry) else {
+                showImportantOperationError(ui("知识点已变化，请重新查看后再编辑。", "This concept changed. Review it and edit again."))
+                return false
+            }
+            if let value {
+                profile.entries[i].text = value
+                profile.entries[i].updatedAt = Date()
+            } else { profile.entries.remove(at: i) }
+        } else if let value {
+            if profile.entries.contains(where: { $0.text == value }) { return true }
+            profile.entries.append(CourseKnowledgeProfileEntry(kind: .concept, text: value))
+        } else { return false }
+        profile.revision &+= 1
+        profile.updatedAt = Date()
+        objectWillChange.send()
+        courseKnowledgeProfiles[p] = profile
+        return await persistManualStudyChange(courseID) {
+            guard let index = self.courseKnowledgeProfiles.firstIndex(of: profile) else { return }
+            self.objectWillChange.send()
+            self.courseKnowledgeProfiles[index] = previous
+        }
+    }
+
+    func addLearningGoal(_ raw: String, in courseID: UUID) async -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scope = LearningMemoryScope.course(courseID)
+        guard !text.isEmpty, course(withID: courseID) != nil, activeCourseRemovalTokens[courseID] == nil,
+              let i = learningMemoryStateIndex(for: scope, createIfMissing: true) else { return false }
+        let previous = learningMemoryStates[i]
+        if previous.entries.contains(where: { $0.kind == .goal && $0.status == .active && $0.text == text }) { return true }
+        var entry = LearningMemoryEntry(kind: .goal, text: text, evidence: ui("手动添加", "Added manually"), origin: .userStatement)
+        var state = previous
+        state.revision &+= 1
+        Self.appendLearningMemoryRevision(to: &entry, revision: state.revision, actor: .user, recordedAt: Date())
+        state.entries.append(entry)
+        learningMemoryStates[i] = state
+        return await persistManualStudyChange(courseID) {
+            if let index = self.learningMemoryStates.firstIndex(of: state) { self.learningMemoryStates[index] = previous }
+        }
+    }
+
+    private func persistManualStudyChange(_ courseID: UUID, rollback: () -> Void) async -> Bool {
+        dirtyPortableCourseIDs.insert(courseID)
+        invalidateAgentContext()
+        let result = await finishNativeScopedPersistence(courseID: courseID, requiresCourse: true,
+            logCode: "manual_study_change_failed", entityLabel: "学习记录",
+            successReceipt: NativeStorePersistReceipt(status: .saved, message: ""), rollback: rollback)
+        if result.status != .saved { showImportantOperationError(result.message) }
+        return result.status == .saved
     }
 
     func updateLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope, kind: LearningMemoryKind, text rawText: String) -> Bool {

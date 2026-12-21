@@ -6,6 +6,40 @@ import XCTest
 @testable import WeiBei
 
 final class PDFReaderOpenSafetyTests: XCTestCase {
+    func testPageInputDoesNotClampInvalidNumbers() {
+        XCTAssertEqual(PDFPageJumpPlan.inputIndex(" 1 ", count: 8), 0)
+        XCTAssertEqual(PDFPageJumpPlan.inputIndex("8", count: 8), 7)
+        for invalid in ["", "-1", "0", "9", "1.5", "三", "999999999999999999999999999999"] {
+            XCTAssertNil(PDFPageJumpPlan.inputIndex(invalid, count: 8))
+        }
+        XCTAssertNil(PDFPageJumpPlan.inputIndex("1", count: 0))
+    }
+
+    func testOutlineIncludesNestedDestinationsAndSkipsBrokenLinks() throws {
+        let doc = PDFDocument()
+        for i in 0..<3 { doc.insert(PDFPage(), at: i) }
+        XCTAssertTrue(ReaderPDFChapter.read(doc).isEmpty)
+        let root = PDFOutline(), group = PDFOutline(), section = PDFOutline(), next = PDFOutline(), broken = PDFOutline()
+        doc.outlineRoot = root
+        group.label = "第一部分"
+        root.insertChild(group, at: 0)
+        section.label = "示例"
+        group.insertChild(section, at: 0)
+        let target = PDFDestination(page: try XCTUnwrap(doc.page(at: 1)), at: CGPoint(x: 50, y: 220))
+        section.action = PDFActionGoTo(destination: target)
+        broken.label = "空书签"
+        root.insertChild(broken, at: 1)
+        next.label = "示例"
+        root.insertChild(next, at: 2)
+        next.destination = PDFDestination(page: try XCTUnwrap(doc.page(at: 2)), at: .zero)
+        let chapters = ReaderPDFChapter.read(doc)
+        XCTAssertEqual(chapters.map(\.title), ["第一部分", "示例", "示例"])
+        XCTAssertEqual(chapters.map(\.level), [0, 1, 0])
+        XCTAssertEqual(chapters.map(\.pageIndex), [1, 1, 2])
+        XCTAssertEqual(chapters.first?.point, target.point)
+        XCTAssertEqual(Set(chapters.map(\.id)).count, 3)
+    }
+
     @MainActor
     func testPDFSwitchDoesNotWriteReaderStateDuringLayout() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

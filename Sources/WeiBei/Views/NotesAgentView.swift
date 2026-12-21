@@ -154,6 +154,7 @@ private struct AccessibilityFrameProbe: NSViewRepresentable {
 #endif
 
 struct NotePaneView: View {
+    @Environment(\.weiBeiTextScale) private var titleScale
     @EnvironmentObject private var store: WorkspaceStore
     @EnvironmentObject private var paneState: WorkspacePaneState
     @AppStorage("weibei.notes.typewriterMode") private var notesTypewriterMode = false
@@ -214,9 +215,9 @@ struct NotePaneView: View {
                     ZStack(alignment: .top) {
                         ImmersiveHoverTitleView(mark: "NOTE", title: store.agentNoteTitle, appearanceMode: store.appearanceMode,
                                                 isPinned: store.notebookCreationDraft != nil, reorderRole: reorderRole,
-                                                alignsWithPaperTabs: paneState.showReader && store.hasReaderPaperTabs, titleRename: noteTabRename) { noteHeaderActions }
+                                                titleRename: noteTabRename) { noteHeaderActions }
                         if let draft = store.notebookCreationDraft {
-                            NotebookCreationPanel(draft: draft).padding(.horizontal, 10).frame(width: 420, height: 34).padding(.top, 42).transition(WeiBeiTransition.floating)
+                            NotebookCreationPanel(draft: draft).padding(.horizontal, 10).frame(maxWidth: 420).padding(.top, PaneTitleMetrics.slipHeight(titleScale) + PaneTitleMetrics.height(titleScale) + 6).transition(WeiBeiTransition.floating)
                         }
                     }
 #if targetEnvironment(macCatalyst)
@@ -600,8 +601,7 @@ struct AgentPaneView: View {
                     if showsPaneHeader {
                         LinearGradient(colors: [WeiBeiTheme.glassHighlight.opacity(0.18), .clear], startPoint: .top, endPoint: .bottom).frame(height: 10).allowsHitTesting(false)
                     } else if !railOnly {
-                        ImmersiveHoverTitleView(mark: "CHAT", title: store.agentConversationSubtitle, appearanceMode: store.appearanceMode, reorderRole: reorderRole,
-                                                alignsWithPaperTabs: paneState.showReader && store.hasReaderPaperTabs) { sessionMenu }
+                        ImmersiveHoverTitleView(mark: "CHAT", title: store.agentConversationSubtitle, appearanceMode: store.appearanceMode, reorderRole: reorderRole) { sessionMenu }
 #if targetEnvironment(macCatalyst)
                             .modifier(CatalystPaneToolbarPlacement())
 #endif

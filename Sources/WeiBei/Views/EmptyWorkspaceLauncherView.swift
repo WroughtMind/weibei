@@ -74,6 +74,10 @@ struct EmptyWorkspaceLauncherView: View {
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false).accessibilityElement(children: .contain)
+                if !requiresLibraryPlacement && store.courses.isEmpty {
+                    SampleCourseButton(store: store).buttonStyle(.plain)
+                        .weiBeiText(13, weight: .medium).foregroundStyle(WeiBeiTheme.accent)
+                }
                 if store.canContinueLastWork && !requiresLibraryPlacement {
                     Button(store.ui("继续上次", "Continue where you left off")) { store.continueLastWork() }
                         .buttonStyle(.plain).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).padding(.top, 8)
@@ -303,5 +307,26 @@ enum LibraryPlacementPicker {
             }
             return false
         }
+    }
+}
+
+struct SampleCourseButton: View {
+    let store: WorkspaceStore
+    @State private var opening = false
+    @AppStorage("weibei.libraryPlacementConfirmed") private var placementConfirmed = false
+
+    var body: some View {
+        Button(store.registeredSampleCourse == nil ? store.ui("体验 3 分钟示例课", "Try a 3-minute sample course") : store.ui("继续示例课", "Open sample course")) {
+            opening = true
+            Task {
+                defer { opening = false }
+                do {
+                    try await store.openSampleCourse()
+                    placementConfirmed = true
+                } catch is CancellationError {} catch { store.showImportantOperationError(error.localizedDescription) }
+            }
+        }
+        .disabled(opening || store.libraryLocationBusy)
+        .accessibilityIdentifier("open-sample-course")
     }
 }

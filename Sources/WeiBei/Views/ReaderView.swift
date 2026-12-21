@@ -56,55 +56,51 @@ private extension View {
 /// 浮动标题可选的行内重命名支持：传入后标题可点击进入编辑，提交 / 取消由调用方负责。
 struct HoverTitleRename { let draft: Binding<String>, isEditing: Bool, hint: String, begin, commit, cancel: () -> Void }
 
-private struct ImmersiveTitleMaterial: ViewModifier {
-    static let contentInset: CGFloat = 12, cornerRadius: CGFloat = 8
-    let isDark: Bool
-    var edge: Color { WeiBeiTheme.hairline.opacity(isDark ? 0.52 : 0.48) }
-    var shadow: Color { Color.black.opacity(isDark ? 0.42 : 0.08) }
-    var fill: Color { WeiBeiTheme.paperRaised.opacity(isDark ? 0.88 : 0.92) }
-    func body(content: Content) -> some View {
-        content.background { surface(RoundedRectangle(cornerRadius: Self.cornerRadius)).allowsHitTesting(false) }.shadow(color: shadow, radius: 9, y: 4)
-    }
-    func surface<Outline: Shape>(_ outline: Outline) -> some View { outline.fill(fill).overlay { outline.stroke(edge, lineWidth: 1) } }
+enum PaneTitleMetrics {
+    static let margin: CGFloat = 10, inset: CGFloat = 10, controlSize: CGFloat = 24
+    static func height(_ scale: CGFloat) -> CGFloat { ceil(26 * scale) + 10 }
+    static func slipHeight(_ scale: CGFloat) -> CGFloat { ceil(26 * scale) }
+    static func minimumWidth(_ scale: CGFloat) -> CGFloat { controlSize * scale + 2 * (margin + inset) }
 }
 
 struct ImmersiveHoverTitleView<Actions: View>: View {
     let mark: String, title: String, appearanceMode: WeiBeiAppearanceMode
     var isPinned = false, reorderRole: WorkspacePaneRole? = nil
-    var alignsWithPaperTabs = false
-    var titleRename: HoverTitleRename? = nil, readerTabHover: ReaderMaterialTabHover? = nil
+    var titleRename: HoverTitleRename? = nil
+    var readerTabs: [StudyItem] = []
     @ViewBuilder var actions: () -> Actions
+    @Environment(\.weiBeiTextScale) private var textScale
     @State private var visible = false
+    @State private var showingTabList = false
     @State private var renameFieldAlive = false
     @State private var reassertingFocus = false
     @FocusState private var titleFieldFocused: Bool
 
     var body: some View {
-        let showsTitle = visible || isPinned || titleRename?.isEditing == true
-        ZStack(alignment: .top) {
-            if let readerTabHover {
-                HStack(spacing: 0) {
-                    HStack(spacing: 8) {
-                        ViewThatFits(in: .horizontal) {
-                            hoverMark
-                            Color.clear.frame(width: 0, height: 0)
-                        }.layoutPriority(1)
-                        if !title.isEmpty { titleLabel(.middle).help(title) }
-                    }.padding(.trailing, 8).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
-                    actions().layoutPriority(1)
-                }
-                .padding(.horizontal, ImmersiveTitleMaterial.contentInset).contentShape(Rectangle())
-                .modifier(PaneHeaderReorderModifier(role: reorderRole, liftsContent: false))
-                .modifier(ReaderMaterialTabs(hover: readerTabHover, showsTitle: showsTitle))
-            } else {
-                titleControls.frame(height: 34).modifier(ImmersiveTitleMaterial(isDark: appearanceMode.isDark))
-                    .contentShape(Rectangle())
-                    .modifier(PaneHeaderReorderModifier(role: titleRename?.isEditing == true ? nil : reorderRole, liftsContent: false))
-                    .readerLayerVisible(showsTitle)
+        let showsTitle = visible || isPinned || showingTabList || titleRename?.isEditing == true
+        let rowHeight = PaneTitleMetrics.height(textScale)
+        let hasSlips = readerTabs.count > 1
+        let plate = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let paper = Color(weiBeiNativeColor: WeiBeiNativePalette.paperRaised(for: appearanceMode).withAlphaComponent(1))
+        VStack(spacing: 0) {
+            if hasSlips {
+                ReaderMaterialTabs(materials: readerTabs, paper: paper, showingList: $showingTabList)
+                    .padding(.horizontal, PaneTitleMetrics.inset)
             }
+            titleControls.frame(height: rowHeight).contentShape(Rectangle())
+                .background {
+                    plate.fill(paper).overlay { plate.strokeBorder(WeiBeiTheme.hairline.opacity(0.55), lineWidth: 0.75) }
+                        .shadow(color: .black.opacity(appearanceMode.isDark ? 0.23 : 0.10), radius: 7, y: 3)
+                        .allowsHitTesting(false)
+                }
         }
-        .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", controlsInteractive: showsTitle || readerTabHover?.expandedID != nil, visible: $visible))
-        .padding(.top, readerTabHover == nil && !alignsWithPaperTabs ? ReaderMaterialTabs.titleOnlyTopInset : 0)
+        .frame(minWidth: 0, maxWidth: 320 * textScale)
+        .readerLayerVisible(showsTitle)
+        .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", activationHeight: rowHeight, controlsInteractive: showsTitle, visible: $visible))
+        // Reserve the same space above each title, outside the pointer region.
+        // Removing the last extra tab must not move any of the three titles.
+        .padding(.top, hasSlips ? 0 : PaneTitleMetrics.slipHeight(textScale))
+        .padding(.horizontal, PaneTitleMetrics.margin)
         .frame(maxWidth: .infinity, alignment: .top).fixedSize(horizontal: false, vertical: true)
         .weiBeiFadeWhenReducingMotion(visible)
         .onChange(of: titleFieldFocused) { _, focused in
@@ -113,42 +109,40 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
     }
 
     private var titleControls: some View {
-        HStack(alignment: .center, spacing: 8) {
-            if let titleRename, titleRename.isEditing {
-                HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    hoverMark
+        HStack(spacing: 6) {
+            HStack(spacing: 9) {
+                ViewThatFits(in: .horizontal) {
+                    Text(mark).font(WeiBeiTypography.englishBrandFont(size: 10, weight: .semibold)).tracking(1.1)
+                        .lineLimit(1).fixedSize().foregroundStyle(WeiBeiTheme.accent)
+                        .accessibilityIdentifier("\(mark)-title-mark")
+                    Color.clear.frame(width: 0, height: 0)
+                }.layoutPriority(1)
+                if let titleRename, titleRename.isEditing {
                     TextField(title, text: titleRename.draft)
                         .textFieldStyle(.plain).weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.ink)
-                        .frame(width: 220).focused($titleFieldFocused)
+                        .focused($titleFieldFocused)
                         .onSubmit(titleRename.commit).weiBeiOnExitCommand(perform: titleRename.cancel).help(titleRename.hint)
                         .onAppear {
                             renameFieldAlive = true
                             focusTitleField()
                         }
                         .onDisappear { renameFieldAlive = false }
-                }.fixedSize(horizontal: true, vertical: false).transition(.opacity)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        hoverMark
-                        if !title.isEmpty {
-                            titleLabel(.tail).layoutPriority(-1).contentShape(Rectangle()).onTapGesture { titleRename?.begin() }.help(titleRename?.hint ?? "")
-                        }
-                    }.fixedSize(horizontal: true, vertical: false)
-                    hoverMark
-                }.frame(minWidth: 0, alignment: .leading).transition(.opacity)
+                } else if !title.isEmpty {
+                    let label = Text(title).weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.ink)
+                        .lineLimit(1).truncationMode(readerTabs.isEmpty ? .tail : .middle)
+                    if let titleRename {
+                        Button(action: titleRename.begin) { label.contentShape(Rectangle()) }
+                            .buttonStyle(.plain).help(titleRename.hint)
+                    } else {
+                        label.help(title)
+                    }
+                }
             }
-            actions()
-        }.padding(.horizontal, ImmersiveTitleMaterial.contentInset)
-    }
-
-    private func titleLabel(_ mode: Text.TruncationMode) -> some View {
-        Text(title).weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(1).truncationMode(mode)
-    }
-
-    private var hoverMark: some View {
-        Text(mark).font(WeiBeiTypography.englishBrandFont(size: 9.8, weight: .semibold)).tracking(1.15)
-            .baselineOffset(0.7).lineLimit(1).fixedSize(horizontal: true, vertical: false).foregroundStyle(WeiBeiTheme.accent.opacity(0.82))
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).clipped()
+            .modifier(PaneHeaderReorderModifier(role: titleRename?.isEditing == true ? nil : reorderRole, liftsContent: false))
+            actions().layoutPriority(1)
+        }
+        .padding(.horizontal, PaneTitleMetrics.inset)
     }
 
     private func focusTitleField() {
@@ -173,180 +167,119 @@ extension ImmersiveHoverTitleView where Actions == EmptyView {
     }
 }
 
-@MainActor @Observable
-final class ReaderMaterialTabHover {
-    enum Region: Hashable { case stack, unfolded }
-    private(set) var expandedID: String?
-    private(set) var isStackHovered = false
-    @ObservationIgnored private var hoveredIDs: [Region: String] = [:]
-    @ObservationIgnored private var foldTask: Task<Void, Never>?
+private struct ReaderMaterialTabs: View {
+    let materials: [StudyItem]
+    let paper: Color
+    @EnvironmentObject private var store: WorkspaceStore
+    @Environment(\.weiBeiTextScale) private var textScale
+    @State private var hoveredID: String?
+    @Binding var showingList: Bool
 
-    func updateStackPresence(_ hovering: Bool) { if isStackHovered != hovering { isStackHovered = hovering } }
+    var body: some View {
+        GeometryReader { viewport in
+            let gap: CGFloat = 3
+            // Leave room for a short title and a separate close target before scrolling.
+            let minimum = 88 * textScale
+            let equal = (viewport.size.width + gap) / CGFloat(materials.count) - gap
+            let overflow = equal < minimum
+            let width = max(equal, minimum)
+            HStack(spacing: gap) {
+                if !overflow || viewport.size.width >= minimum + PaneTitleMetrics.controlSize * textScale + gap {
+                    ScrollViewReader { scroll in
+                        ScrollView(.horizontal) {
+                            HStack(spacing: gap) {
+                                ForEach(materials) { item in
+                                    tab(item).frame(width: width).id(item.id)
+                                }
+                            }
+                        }
+                        .scrollBounceBehavior(.basedOnSize).scrollIndicators(.hidden)
+                        .onChange(of: store.selectedItemID, initial: true) { _, id in
+                            if overflow, let id { scroll.scrollTo(id) }
+                        }
+                        .onChange(of: viewport.size.width) { _, _ in
+                            if overflow, let id = store.selectedItemID { scroll.scrollTo(id) }
+                        }
+                    }
+                }
+                if overflow {
+                    Button { showingList = true } label: { Image(systemName: "chevron.down") }
+                        .buttonStyle(WeiBeiIconButtonStyle(size: PaneTitleMetrics.controlSize))
+                        .frame(height: PaneTitleMetrics.slipHeight(textScale))
+                        .background { SlipShape().fill(paper).allowsHitTesting(false) }
+                        .accessibilityLabel(listTitle).help(listTitle)
+                        .onDisappear { showingList = false }
+                        .weiBeiChoicePanel(isPresented: $showingList) {
+                            WeiBeiChoiceList(choices: materials.map {
+                                WeiBeiChoice(id: $0.id, title: store.displayTitle(for: $0), detail: store.readerTabProgressSummary(for: $0) ?? "")
+                            }, selected: store.selectedItemID, search: listTitle) { id in
+                                showingList = false
+                                store.selectReaderTab(id)
+                            }
+                        }
+                }
+            }.frame(maxWidth: .infinity, alignment: .center)
+        }
+        .frame(height: PaneTitleMetrics.slipHeight(textScale))
+        .accessibilityElement(children: .contain).accessibilityLabel(listTitle)
+    }
 
-    func update(_ hovering: Bool, itemID: String, in region: Region) {
-        if hovering {
-            guard region == .stack || expandedID == itemID else { return }
-            hoveredIDs[region] = itemID
-            foldTask?.cancel()
-            if expandedID != itemID { (hoveredIDs[.unfolded], expandedID) = (nil, itemID) }
-        } else if hoveredIDs[region] == itemID {
-            hoveredIDs[region] = nil
-            guard expandedID == itemID, !hoveredIDs.values.contains(itemID) else { return }
-            foldTask?.cancel()
-            let deadline = ContinuousClock.now + .milliseconds(80)
-            foldTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(until: deadline, clock: .continuous)
-                if !Task.isCancelled { self?.dismiss() }
-            }
+    private var listTitle: String { store.ui("已打开的资料", "Open materials") }
+
+    private func tab(_ item: StudyItem) -> some View {
+        let title = store.displayTitle(for: item), selected = store.selectedItemID == item.id
+        let closeLabel = store.ui("关闭\(title)", "Close \(title)")
+        let close = { store.closeReaderTab(item.id) }
+        let hovered = hoveredID == item.id
+        let closeSize: CGFloat = 20
+        return Button { store.selectReaderTab(item.id) } label: {
+            Text(title).weiBeiText(11.5, weight: .medium)
+                .foregroundStyle(selected || hovered ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk)
+                .lineLimit(1).truncationMode(.middle).padding(.leading, 8)
+                .padding(.trailing, closeSize * textScale + 3)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(named: Text(closeLabel), close).help(title + "\n" + store.displaySubtitle(for: item))
+        .overlay(alignment: .trailing) {
+            Button(action: close) { Image(systemName: "xmark").weiBeiText(9, weight: .medium) }
+                .buttonStyle(WeiBeiIconButtonStyle(size: closeSize)).accessibilityLabel(closeLabel).help(closeLabel)
+                .opacity(hovered ? 1 : 0).allowsHitTesting(hovered).padding(.trailing, 3)
+        }
+        .frame(height: PaneTitleMetrics.slipHeight(textScale))
+        .background {
+            let slip = SlipShape()
+            slip.fill(paper)
+                .overlay { slip.fill(WeiBeiTheme.ink.opacity(selected ? 0 : hovered ? 0.035 : 0.075)) }
+                .overlay { slip.stroke(WeiBeiTheme.hairline.opacity(0.58), lineWidth: 0.75) }
+                .overlay(alignment: .topTrailing) {
+                    Path { p in
+                        p.addLines([.zero, CGPoint(x: 6, y: 6), CGPoint(x: 0, y: 6)])
+                        p.closeSubpath()
+                    }.fill((selected ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk).opacity(selected ? 0.84 : 0.38))
+                        .frame(width: 6, height: 6)
+                }
+                .allowsHitTesting(false)
+        }
+        .contentShape(SlipShape())
+        .contextMenu { Button(closeLabel, action: close) }
+        .onHover { inside in
+            if inside { hoveredID = item.id } else if hoveredID == item.id { hoveredID = nil }
         }
     }
 
-    func dismiss() {
-        foldTask?.cancel()
-        (foldTask, isStackHovered) = (nil, false)
-        hoveredIDs.removeAll()
-        if expandedID != nil { expandedID = nil }
-    }
-}
-
-private struct ReaderTitlePanelLayout: Layout {
-    let closeSize: CGFloat, minimumWidth: CGFloat
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let controls = subviews.first else { return .zero }
-        let ideal = controls.sizeThatFits(.unspecified).width
-        let width = min(max(0, proposal.width ?? ideal), max(minimumWidth, ideal))
-        return CGSize(width: width, height: max(34, max(controls.sizeThatFits(ProposedViewSize(width: width, height: nil)).height, closeSize) + 8))
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(bounds.size))
-    }
-}
-
-private struct ReaderTitlePanelContent: Equatable {
-    let title: String, askedCount: Int, showsExcerpts: Bool, showsDocumentColors: Bool, textScale: CGFloat
-}
-
-@MainActor
-struct ReaderMaterialTabs: ViewModifier {
     private struct SlipShape: Shape {
         func path(in rect: CGRect) -> Path {
-            let cut = min(5.5, rect.width / 2), r = min(4, rect.width / 2)
-            return Path { p in
-                p.addLines([CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.minY + r)])
-                p.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
-                p.addLines([CGPoint(x: rect.maxX - cut, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY + cut), CGPoint(x: rect.maxX, y: rect.maxY)])
+            Path { p in
+                p.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+                p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + 5))
+                p.addQuadCurve(to: CGPoint(x: rect.minX + 5, y: rect.minY), control: rect.origin)
+                p.addLine(to: CGPoint(x: rect.maxX - 6, y: rect.minY))
+                p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + 6))
+                p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
                 p.closeSubpath()
             }
         }
-    }
-
-    static let titleOnlyTopInset: CGFloat = 7, stripHeight: CGFloat = 28, compactControlSize: CGFloat = 24
-    private static let slipWidth: CGFloat = 32
-    static func minimumPaneWidth(textScale: CGFloat) -> CGFloat {
-        max(slipWidth, compactControlSize * textScale) + 2 * (ImmersiveTitleMaterial.cornerRadius + ImmersiveTitleMaterial.contentInset)
-    }
-
-    @EnvironmentObject private var store: WorkspaceStore
-    @Environment(\.weiBeiTextScale) private var textScale
-    @Environment(\.weibeiReduceMotion) private var reduceMotion
-    let hover: ReaderMaterialTabHover, showsTitle: Bool
-
-    private var material: ImmersiveTitleMaterial { ImmersiveTitleMaterial(isDark: store.appearanceMode.isDark) }
-    private func anim(_ animation: Animation) -> Animation? { reduceMotion ? nil : animation }
-
-    func body(content: Content) -> some View {
-        let materials = store.readerTabMaterials
-        let showsGroup = (showsTitle && store.selectedMaterialItem != nil) || materials.contains { $0.id == hover.expandedID }
-        let minWidth = min(320 * textScale, max(240 * textScale, Self.slipWidth + CGFloat(max(0, materials.count - 1)) * 19 + 24))
-        ReaderTitlePanelLayout(closeSize: Self.compactControlSize * textScale, minimumWidth: minWidth) { content }
-            .clipped().modifier(material).padding(.top, Self.stripHeight - 1)
-            .background(alignment: .topLeading) { tabStrip(materials).padding(.horizontal, ImmersiveTitleMaterial.cornerRadius + 4) }
-            .readerLayerVisible(showsGroup)
-            .onChange(of: showsGroup) { _, visible in if !visible { hover.dismiss() } }
-            .onChange(of: materials.map(\.id)) { _, ids in if let id = hover.expandedID, !ids.contains(id) { hover.dismiss() } }
-            .onDisappear { hover.dismiss() }
-    }
-
-    private func tabStrip(_ materials: [StudyItem]) -> some View {
-        let strongEase = anim(WeiBeiMotionTokens.easeOutStrong.animation(WeiBeiMotionTokens.durationSm))
-        return GeometryReader { viewport in
-            ScrollViewReader { scroll in
-                ScrollView(.horizontal) {
-                    HStack(alignment: .bottom, spacing: hover.expandedID != nil ? 2 : (hover.isStackHovered ? -5 : -13)) {
-                        ForEach(Array(materials.enumerated()), id: \.element.id) { index, item in
-                            paperSlip(item, index: index, availableWidth: viewport.size.width).id(item.id)
-                        }
-                    }.frame(height: Self.stripHeight, alignment: .bottom).onHover { hover.updateStackPresence($0) }
-                }
-                .scrollIndicators(.hidden)
-                .animation(anim(.spring(response: 0.26, dampingFraction: 0.82)), value: hover.expandedID)
-                .animation(anim(.spring(response: 0.24, dampingFraction: 0.84)), value: hover.isStackHovered)
-                .animation(strongEase, value: materials.map(\.id)).animation(strongEase, value: store.selectedItemID)
-                .onChange(of: store.selectedItemID, initial: true) { _, id in if let id { scroll.scrollTo(id) } }
-                .onChange(of: hover.expandedID) { _, id in
-                    if let id { withAnimation(anim(.spring(response: 0.26, dampingFraction: 0.82))) { scroll.scrollTo(id, anchor: .center) } }
-                }
-                .onChange(of: viewport.size.width) { previous, width in
-                    if width < previous, let id = hover.expandedID ?? store.selectedItemID { scroll.scrollTo(id) }
-                }
-            }
-        }
-        .frame(height: Self.stripHeight).clipped()
-        .accessibilityElement(children: .contain).accessibilityLabel(store.ui("已打开的资料", "Open materials"))
-    }
-
-    private func paperSlip(_ item: StudyItem, index: Int, availableWidth: CGFloat) -> some View {
-        let title = store.displayTitle(for: item), selected = item.id == store.selectedItemID, isBloomed = item.id == hover.expandedID
-        let label = store.ui("关闭\(title)", "Close \(title)")
-        return HStack(spacing: 2) {
-            Button { store.selectReaderTab(item.id) } label: {
-                ZStack(alignment: .leading) {
-                    if isBloomed {
-                        Text(title).weiBeiText(11.5, weight: selected ? .semibold : .medium)
-                            .foregroundStyle(selected ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk)
-                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.leading, selected ? 10 : 9).padding(.top, selected ? 2 : 0).transition(.opacity)
-                    } else { Color.clear }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityAction(named: Text(label)) { close(item.id) }.help(title + "\n" + store.displaySubtitle(for: item))
-            if isBloomed {
-                Button { close(item.id) } label: { Image(systemName: "xmark").weiBeiText(8.5, weight: .semibold) }
-                    .buttonStyle(WeiBeiIconButtonStyle(size: 18)).accessibilityLabel(label).help(label)
-                    .padding(.trailing, 8).transition(.scale(scale: 0.78).combined(with: .opacity))
-            }
-        }
-        .frame(width: isBloomed ? min(184 * textScale, max(108, availableWidth - 36)) : Self.slipWidth, height: isBloomed ? 25 : (selected ? 21 : 18), alignment: .bottom)
-        .background { slipPaper(selected: selected, bloomed: isBloomed).allowsHitTesting(false) }
-        .opacity(hover.expandedID != nil && !isBloomed ? 0.78 : 1)
-        .zIndex(isBloomed ? 12 : (selected ? 4 : Double(index) * 0.01))
-        .contextMenu { Button(label) { close(item.id) } }.onHover { hover.update($0, itemID: item.id, in: .stack) }
-    }
-
-    private func slipPaper(selected: Bool, bloomed: Bool) -> some View {
-        let shape = SlipShape(), isDark = store.appearanceMode.isDark
-        let fold = Path { p in
-            p.addLines([.zero, CGPoint(x: 5.5, y: 5.5), CGPoint(x: 0, y: 5.5)])
-            p.closeSubpath()
-        }
-        return material.surface(shape)
-            .overlay { shape.fill((selected || bloomed) ? Color.clear : Color.black.opacity(isDark ? 0.05 : 0.025)).allowsHitTesting(false) }
-            .overlay(alignment: .topTrailing) {
-                fold.fill(material.fill).overlay { fold.fill(Color.white.opacity(isDark ? 0.06 : 0.35)) }
-                    .overlay { Path { $0.addLines([.zero, CGPoint(x: 0, y: 5.5), CGPoint(x: 5.5, y: 5.5)]) }.stroke(material.edge.opacity(0.85), lineWidth: 0.75) }
-                    .shadow(color: material.shadow.opacity(0.65), radius: 1, x: -0.5, y: 0.75).frame(width: 5.5, height: 5.5)
-            }
-            .overlay(alignment: .topLeading) {
-                if selected { Capsule().fill(WeiBeiTheme.accent.opacity(0.75)).frame(width: 7, height: 1.25).padding(.leading, 6).padding(.top, 5) }
-            }
-            .shadow(color: material.shadow.opacity(bloomed ? 0.85 : (selected ? 0.55 : 0.35)),
-                    radius: bloomed ? 5 : 2.5, x: bloomed ? 0 : -1.5, y: 0.5)
-    }
-
-    private func close(_ id: String) {
-        if hover.expandedID == id { hover.dismiss() }
-        store.closeReaderTab(id)
     }
 }
 
@@ -396,6 +329,7 @@ struct ReaderView: View {
         var browseMode: PDFBrowseMode = .scroll, pageIndex = 0, pageCount = 0, documentUnreadable = false
         var controlsHovering = false, controlsExpanded = false, controlsCollapseTask: Task<Void, Never>?
         var pendingRestoration: PDFPageRestorationRequest?, hasSelectableText: Bool?
+        var chapters: [ReaderPDFChapter] = [], chapterTarget: ReaderPDFChapter?
         var contentRailItems: [ContentRailItem] = [], railTargetPageIndex: Int?, railHoveredPageIndex: Int?
     }
     private struct HTMLState {
@@ -422,7 +356,6 @@ struct ReaderView: View {
     @EnvironmentObject private var store: WorkspaceStore
     @EnvironmentObject private var paneState: WorkspacePaneState
     @EnvironmentObject private var interaction: WorkspaceInteractionState
-    @State private var materialTabHover = ReaderMaterialTabHover()
     @State private var marksMemo = ReaderMarksMemo()
     @State private var pdf = PDFState()
     @State private var html = HTMLState()
@@ -590,6 +523,7 @@ struct ReaderView: View {
         let isVirtualPDF = store.selectedMaterialItem?.kind == .pdf && store.selectedMaterialItem?.url == nil
         (pdf.pageIndex, pdf.pageCount, pdf.hasSelectableText, pdf.documentUnreadable) = (0, isVirtualPDF ? 1 : 0, isVirtualPDF ? true : nil, false)
         (pdf.contentRailItems, pdf.railTargetPageIndex, pdf.railHoveredPageIndex) = ([], nil, nil)
+        (pdf.chapters, pdf.chapterTarget) = ([], nil)
         tr.bilingualPDFParagraphPositions.removeAll()
         setBilingualReading(false)
         syncSelectedMaterialLocation()
@@ -627,17 +561,11 @@ struct ReaderView: View {
             .animation(WeiBeiMotion.feedback, value: pdf.browseMode)
             .animation(WeiBeiMotion.visibility(pdf.hasSelectableText != false), value: pdf.hasSelectableText)
             .overlay(alignment: .top) {
-                if hasReaderPaperTabs || (canShowReaderTitle && store.selectedMaterialItem != nil) {
-                    let panel = ReaderTitlePanelContent(
-                        title: store.currentReferenceTitle, askedCount: asked.count,
-                        showsExcerpts: remarks.first != nil, showsDocumentColors: supportsImportedDocumentColorAdaptation, textScale: textScale
-                    )
+                if canShowReaderTitle, store.selectedMaterialItem != nil {
                     ImmersiveHoverTitleView(
-                        mark: "READ", title: panel.title, appearanceMode: store.appearanceMode,
-                        reorderRole: floatingTitleReorderRole, readerTabHover: hasReaderPaperTabs ? materialTabHover : nil
-                    ) { readerTitleActions(asked: asked, excerpt: remarks.first, showsDocumentColors: panel.showsDocumentColors) }
-                    .animation(reduceMotion ? nil : WeiBeiMotionTokens.easeOutStrong.animation(WeiBeiMotionTokens.durationSm), value: panel)
-                    .padding(.horizontal, ImmersiveTitleMaterial.cornerRadius)
+                        mark: "READ", title: store.currentReferenceTitle, appearanceMode: store.appearanceMode,
+                        reorderRole: floatingTitleReorderRole, readerTabs: store.readerTabMaterials
+                    ) { readerTitleActions(asked: asked, excerpt: remarks.first, showsDocumentColors: supportsImportedDocumentColorAdaptation) }
 #if targetEnvironment(macCatalyst)
                     .modifier(CatalystReaderToolbarSurface())
                     .modifier(CatalystPaneToolbarPlacement())
@@ -753,9 +681,8 @@ struct ReaderView: View {
     }
 
     private var canShowReaderTitle: Bool {
-        showsFloatingTitle && !store.materialPickerPresented && measuredPaneSize.width >= ReaderMaterialTabs.minimumPaneWidth(textScale: textScale)
+        showsFloatingTitle && !store.materialPickerPresented && measuredPaneSize.width >= PaneTitleMetrics.minimumWidth(textScale)
     }
-    private var hasReaderPaperTabs: Bool { canShowReaderTitle && store.hasReaderPaperTabs }
     private var supportsContentRail: Bool { store.selectedMaterialItem.map { $0.kind == .pdf || $0.kind.isWebDocument } ?? false }
     private var supportsImportedDocumentColorAdaptation: Bool {
         store.selectedMaterialItem.map { $0.url != nil && ($0.kind == .pdf || $0.kind.isWebDocument) } ?? false
@@ -887,7 +814,7 @@ struct ReaderView: View {
         let toggleColors = { withAnimation(WeiBeiMotion.appearance) { store.toggleImportedDocumentColorAdaptation() } }
         let fade = WeiBeiMotionTokens.easeOut.animation(WeiBeiMotionTokens.durationControl)
         let toolTransition: AnyTransition = reduceMotion ? .identity : .asymmetric(insertion: .opacity.animation(fade.delay(0.04)), removal: .opacity.animation(fade))
-        let compactSize = ReaderMaterialTabs.compactControlSize * textScale
+        let compactSize = PaneTitleMetrics.controlSize * textScale
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 ContextualContentListButton(kind: .material)
@@ -920,7 +847,7 @@ struct ReaderView: View {
                     }
                     if showsDocumentColors { Button(action: toggleColors) { Label(adaptLabel, systemImage: "eyeglasses") } }
                 } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WeiBeiIconButtonStyle(size: ReaderMaterialTabs.compactControlSize))
+                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(WeiBeiIconButtonStyle(size: PaneTitleMetrics.controlSize))
                     .accessibilityLabel(store.ui("阅读工具", "Reading tools")).help(store.ui("阅读工具", "Reading tools"))
             }
         }
@@ -1040,26 +967,44 @@ struct ReaderView: View {
             .accessibilityLabel(Text(store.ui("切换 PDF 浏览方式，当前\(modeLabel)", "Switch PDF browsing mode. Current: \(modeLabel)")))
             .help(store.ui("切换到\(pdf.browseMode.toggled.help(language: store.interfaceLanguage))", "Switch to \(pdf.browseMode.toggled.help(language: store.interfaceLanguage))"))
         }
-        if (pdf.browseMode == .page || pdfBilingualEnabled), pdf.pageCount > 1 {
-            Group {
-                if !compact { Rectangle().fill(WeiBeiTheme.hairline.opacity(0.55)).frame(width: 1, height: 16).padding(.horizontal, 2) }
-                pdfPageButton("chevron.left", shortcut: "[", label: store.ui("上一页", "Previous page"), to: PageNavigator.previous(pdf.pageIndex))
-                if !compact {
-                    Text(PageNavigator.display(pdf.pageIndex, pageCount: pdf.pageCount))
-                        .weiBeiText(12, weight: .medium, design: .monospaced).foregroundStyle(WeiBeiTheme.secondaryInk).frame(width: 50, height: 22)
+        if !pdf.chapters.isEmpty {
+            Menu {
+                ForEach(pdf.chapters) { chapter in
+                    Button(String(repeating: "　", count: chapter.level) + chapter.title + "  ·  \(chapter.pageIndex + 1)") {
+                        jumpToPage(chapter.pageIndex, chapter: chapter)
+                    }
                 }
-                pdfPageButton("chevron.right", shortcut: "]", label: store.ui("下一页", "Next page"), to: PageNavigator.next(pdf.pageIndex, pageCount: pdf.pageCount))
-            }.transition(WeiBeiTransition.floating)
+            } label: {
+                Image(systemName: "list.bullet.indent").frame(width: 24, height: 24)
+            }
+            .menuIndicator(.hidden)
+            .accessibilityLabel(store.ui("章节目录", "Table of contents")).help(store.ui("章节目录", "Table of contents"))
         }
+        if pdf.pageCount > 1 {
+            let arrows = pdf.browseMode == .page || pdfBilingualEnabled
+            if arrows {
+                pdfPageButton("chevron.left", shortcut: "[", label: store.ui("上一页", "Previous page"), to: PageNavigator.previous(pdf.pageIndex))
+            }
+            PDFPageInput(index: pdf.pageIndex, count: pdf.pageCount, label: store.ui("跳转到页码", "Go to page")) { jumpToPage($0) }
+                .id(store.selectedMaterialItem?.id)
+            if arrows {
+                pdfPageButton("chevron.right", shortcut: "]", label: store.ui("下一页", "Next page"), to: PageNavigator.next(pdf.pageIndex, pageCount: pdf.pageCount))
+            }
+        }
+    }
+
+    private func jumpToPage(_ target: Int, chapter: ReaderPDFChapter? = nil) {
+        guard (0..<pdf.pageCount).contains(target) else { return }
+        schedulePDFControlsCollapse(after: 1.25, expand: true)
+        store.recordReaderPageNavigationPoint()
+        pdf.chapterTarget = chapter
+        pdf.railTargetPageIndex = chapter == nil && pdf.browseMode == .scroll ? target : nil
+        setVisiblePDFPage(target)
     }
 
     private func pdfPageButton(_ image: String, shortcut: KeyEquivalent, label: String, to target: Int) -> some View {
         Button {
-            schedulePDFControlsCollapse(after: 1.25, expand: true)
-            guard target != pdf.pageIndex else { return }
-            store.recordReaderPageNavigationPoint()
-            if pdf.browseMode == .scroll { pdf.railTargetPageIndex = target }
-            setVisiblePDFPage(target)
+            if target != pdf.pageIndex { jumpToPage(target) }
         } label: { Image(systemName: image) }
             .buttonStyle(WeiBeiIconButtonStyle(size: 22)).keyboardShortcut(shortcut, modifiers: [.command, .option])
             .accessibilityLabel(Text(label)).help(label)
@@ -1110,7 +1055,8 @@ struct ReaderView: View {
                                     tr.pdfPage = (item.id, item.contentRevision, page)
                                 }
                             },
-                            onDocumentTap: clearHighlight, onDocumentReadabilityChange: { pdf.documentUnreadable = !$0 }
+                            onDocumentTap: clearHighlight, onDocumentReadabilityChange: { pdf.documentUnreadable = !$0 },
+                            chapterTarget: $pdf.chapterTarget, onChapters: { pdf.chapters = $0 }
                         ) { text, anchor, selectionPageIndex, documentAnchor in
                             let ownerTitle = pdfPageTitle(item, page: selectionPageIndex)
                             store.updateReaderLocationTitle(ownerTitle)
@@ -1268,7 +1214,84 @@ struct WebReaderContentRailActiveChange {
     var reason: WebReaderContentRailEventReason
 }
 
+struct ReaderPDFChapter: Equatable, Identifiable, Sendable {
+    let id: Int
+    let title: String
+    let level: Int
+    let pageIndex: Int
+    let point: CGPoint
+
+    static func read(_ document: PDFDocument) -> [Self] {
+        guard let root = document.outlineRoot else { return [] }
+        var chapters: [Self] = []
+        var visited = Set<ObjectIdentifier>()
+        func visit(_ parent: PDFOutline, depth: Int) {
+            guard visited.insert(ObjectIdentifier(parent)).inserted else { return }
+            for index in 0..<parent.numberOfChildren {
+                guard let node = parent.child(at: index) else { continue }
+                let title = node.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let start = chapters.count
+                if !title.isEmpty, let destination = node.destination ?? (node.action as? PDFActionGoTo)?.destination,
+                   let page = destination.page, page.document === document {
+                    let position = document.index(for: page)
+                    if (0..<document.pageCount).contains(position) {
+                        chapters.append(Self(id: start, title: title, level: depth, pageIndex: position, point: destination.point))
+                    }
+                }
+                let hasDestination = chapters.count > start
+                visit(node, depth: depth + (title.isEmpty ? 0 : 1))
+                // A section without its own destination opens its first navigable child.
+                if !title.isEmpty, !hasDestination, chapters.count > start {
+                    let child = chapters[start]
+                    chapters.insert(Self(id: chapters.count, title: title, level: depth, pageIndex: child.pageIndex, point: child.point), at: start)
+                }
+            }
+        }
+        visit(root, depth: 0)
+        return chapters
+    }
+}
+
+private struct PDFPageInput: View {
+    let index: Int
+    let count: Int
+    let label: String
+    let jump: (Int) -> Void
+    @State private var input = ""
+    @State private var editing = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Group {
+            if editing {
+                TextField("1–\(count)", text: $input)
+                    .textFieldStyle(.plain).multilineTextAlignment(.center)
+                    .focused($focused).onAppear { focused = true }
+                    .foregroundStyle(!input.isEmpty && PDFPageJumpPlan.inputIndex(input, count: count) == nil ? Color.red : WeiBeiTheme.ink)
+                    .onSubmit {
+                        guard let page = PDFPageJumpPlan.inputIndex(input, count: count) else { focused = true; return }
+                        editing = false
+                        jump(page)
+                    }
+                    .weiBeiOnExitCommand { editing = false }
+                    .onChange(of: focused) { _, active in if !active { editing = false } }
+            } else {
+                Button(PageNavigator.display(index, pageCount: count)) { input = ""; editing = true }
+                    .foregroundStyle(WeiBeiTheme.secondaryInk)
+            }
+        }
+        .weiBeiText(12, weight: .medium, design: .monospaced)
+        .frame(minWidth: 48, idealWidth: 64, maxWidth: 92, minHeight: 24)
+        .accessibilityLabel(label).help(label)
+    }
+}
+
 struct PDFPageJumpPlan: Equatable {
+    static func inputIndex(_ input: String, count: Int) -> Int? {
+        guard let number = Int(input.trimmingCharacters(in: .whitespacesAndNewlines)), number > 0, number <= count else { return nil }
+        return number - 1
+    }
+
     var browseMode: PDFBrowseMode, pageIndex: Int, railTargetPageIndex: Int?
     static func resolve(targetPageIndex: Int, pageCount: Int, browseMode: PDFBrowseMode) -> PDFPageJumpPlan {
         let resolved = min(max(targetPageIndex, 0), max(pageCount - 1, 0))
@@ -1410,6 +1433,8 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
     var onSelectableTextChange: (Bool?) -> Void = { _ in }
     var onTranslationPageChange: ((ReaderPDFTranslationPage) -> Void)?
     var onDocumentTap: () -> Void = {}, onDocumentReadabilityChange: (Bool) -> Void = { _ in }
+    var chapterTarget: Binding<ReaderPDFChapter?> = .constant(nil)
+    var onChapters: ([ReaderPDFChapter]) -> Void = { _ in }
     var onSelectionChange: (String, SelectionPopoverAnchor?, Int, PDFSelectionAnchor?) -> Void
     private var customAccent: WeiBeiAccentColor? { WeiBeiThemeRuntime.customAccent }
 
@@ -1469,6 +1494,12 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             DispatchQueue.main.async { if railTargetPageIndex == target { railTargetPageIndex = nil } }
         }
 
+        if let target = chapterTarget.wrappedValue, let page = view.document?.page(at: target.pageIndex) {
+            view.go(to: PDFDestination(page: page, at: target.point))
+            DispatchQueue.main.async {
+                if chapterTarget.wrappedValue == target { chapterTarget.wrappedValue = nil }
+            }
+        }
         c.applyRestorationIfNeeded(in: view)
         c.applySearch(search.query, targetPageIndex: searchTargetPageIndex, in: view, navigationRequest: search.navigationRequest,
                       requestedIndex: search.requestedIndex, sessionID: search.sessionID, returnRequest: search.returnRequest)
@@ -1496,6 +1527,7 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
         var onRemarkMarkActivate: (String, SelectionPopoverAnchor?) -> Void = { _, _ in }
         var onSearchResults: (String, [ReaderSearchResult], Int) -> Void = { _, _, _ in }
         var onDocumentTap: () -> Void = {}, onDocumentReadabilityChange: (Bool) -> Void = { _ in }
+        var onChapters: ([ReaderPDFChapter]) -> Void = { _ in }
         var onRestorationFinished: (PDFPageRestorationRequest, Int?, PDFPageRestorationFinishResolution) -> Void = { _, _, _ in }
         var appearanceMode: WeiBeiAppearanceMode = .paper, customAccent: WeiBeiAccentColor?
         var remarkHits: [PDFRemarkMarkHit] = [], hoveredRemarkRecordID: String?, activeRemarkRecordID: String?
@@ -1583,6 +1615,7 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             (pageIndex, pageCount, appearanceMode, customAccent) = (parent.$pageIndex, parent.$pageCount, parent.appearanceMode, parent.customAccent)
             (onSelectableTextChange, onSelectionChange, onSearchResults) = (parent.onSelectableTextChange, parent.onSelectionChange, parent.search.onResults)
             (onAskUnderlineActivate, onRemarkMarkActivate, onDocumentTap) = (parent.onAskUnderlineActivate, parent.onRemarkMarkActivate, parent.onDocumentTap)
+            onChapters = parent.onChapters
             (onDocumentReadabilityChange, onRestorationFinished) = (parent.onDocumentReadabilityChange, parent.onRestorationFinished)
             if restorationRequest != parent.restorationRequest {
                 cancelRestorationConfirmation()
@@ -1680,6 +1713,7 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             }) { c, view, loaded in
                 guard c.loadedURL == normalizedURL else { return }
                 let (doc, inspection, isReadable, firstHasText) = loaded
+                c.onChapters([])
                 c.onDocumentReadabilityChange(isReadable)
                 disablePDFAccessibilityTree(view)
                 c.ocrDocument = doc?.allowsCopying == true ? inspection : nil
@@ -1705,6 +1739,11 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
 
         private func finishLoadOffMain(document: PDFDocument, generation: Int, in view: PDFView) {
             ocrQueue.addOperation { [weak self, weak view] in
+                let chapters = ReaderPDFChapter.read(document)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.loadGeneration == generation else { return }
+                    self.onChapters(chapters)
+                }
                 let nativeIndexes = PDFReaderOpenSafety.nativeTextPageIndexes(in: document)
                 let prefetch = PDFReaderOpenSafety.ocrCandidatePageIndexes(in: document)
                 DispatchQueue.main.async {

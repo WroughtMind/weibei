@@ -25,16 +25,22 @@ export const matchDownloadAssets = assets => {
   ]));
 };
 
-export const preferredDownloadIds = ({ platform = '', architecture = '' }) => {
-  const normalizedPlatform = platform.toLowerCase();
-  const normalizedArchitecture = architecture.toLowerCase();
-  if (/mac|darwin/.test(normalizedPlatform)) {
-    if (/arm|aarch64/.test(normalizedArchitecture)) return ['mac-arm64'];
-    if (/x86|intel/.test(normalizedArchitecture)) return ['mac-intel'];
-    return ['mac-arm64', 'mac-intel'];
-  }
-  return ['mac-arm64', 'mac-intel'];
-};
+export async function recommendedDownload(device, readRenderer) {
+  const platform = device.userAgentData?.platform || device.platform || '';
+  if (!/mac|darwin/i.test(platform) || device.maxTouchPoints > 1) return null;
+  try {
+    const hints = await device.userAgentData?.getHighEntropyValues?.(['architecture']);
+    if (/^(arm|arm64|aarch64)$/i.test(hints?.architecture)) return 'mac-arm64';
+    if (/^(x86|x86_64|x64)$/i.test(hints?.architecture)) return 'mac-intel';
+  } catch { /* The browser may withhold client hints. */ }
+  let renderer;
+  try { renderer = readRenderer(); } catch { return null; }
+  if (/\bApple M\d+/i.test(renderer)) return 'mac-arm64';
+  if (/\b(Intel|AMD|Radeon)\b/i.test(renderer)) return 'mac-intel';
+  return null;
+}
 
-export const chooseDownloadId = (matchedAssets, preferredIds) =>
-  preferredIds.find(id => matchedAssets[id]) || preferredIds[0];
+export function installerChecksum(asset) {
+  const digest = asset?.digest?.match(/^sha256:([0-9a-f]{64})$/i);
+  return digest?.[1] ?? '';
+}

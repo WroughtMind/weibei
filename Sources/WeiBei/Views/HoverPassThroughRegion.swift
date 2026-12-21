@@ -5,6 +5,7 @@ import SwiftUI
 struct ToolbarHoverRegion: ViewModifier {
     let identifier: String
     var fullScreenEdgeInset: CGFloat? = nil
+    var activationHeight: CGFloat? = nil
     var controlsInteractive: Bool
     @Binding var visible: Bool
     @Environment(\.weibeiReduceMotion) private var reduceMotion
@@ -15,16 +16,25 @@ struct ToolbarHoverRegion: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onHover { pointerChanged(.controls, inside: $0) }
+            .onHover { inside in
+                // Pane probes track the whole surface, including native buttons.
+                // A tab removed under the pointer can lose SwiftUI's exit event.
+                // Only the full-screen workspace bar needs a separate edge handoff.
+                if activationHeight == nil { pointerChanged(.controls, inside: inside) }
+            }
             .allowsHitTesting(controlsInteractive)
-            .background {
+            .background(alignment: .bottom) {
+                // Hidden tabs are document space. Once revealed, the whole surface
+                // stays active from the title through the last close button.
+                let height = controlsInteractive ? nil : activationHeight
 #if targetEnvironment(macCatalyst)
                 HoverPassThroughRegion(fullScreenEdgeInset: fullScreenEdgeInset, identifier: identifier, toolbarVisible: controlsInteractive) {
                     pointerChanged(.probe, inside: $0)
                 }
-                .allowsHitTesting(false)
+                .frame(height: height).allowsHitTesting(false)
 #else
                 HoverPassThroughRegion(identifier: identifier) { pointerChanged(.probe, inside: $0) }
+                    .frame(height: height)
 #endif
             }
             .task(id: crossedAt) {

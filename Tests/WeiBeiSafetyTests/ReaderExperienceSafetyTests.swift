@@ -5,48 +5,6 @@ import XCTest
 import WeiBeiCore
 
 final class ReaderExperienceSafetyTests: XCTestCase {
-    @MainActor
-    func testPaperTabHoverSurvivesMovingOntoThePaperAndFoldsAfterLeaving() async throws {
-        let hover = ReaderMaterialTabHover()
-        hover.update(true, itemID: "first", in: .stack)
-        XCTAssertEqual(hover.expandedID, "first")
-
-        hover.update(false, itemID: "first", in: .stack)
-        hover.update(true, itemID: "first", in: .unfolded)
-        try await Task.sleep(for: .milliseconds(120))
-        XCTAssertEqual(hover.expandedID, "first")
-
-        hover.update(true, itemID: "second", in: .stack)
-        hover.update(false, itemID: "first", in: .unfolded)
-        hover.update(true, itemID: "first", in: .unfolded)
-        XCTAssertEqual(hover.expandedID, "second")
-
-        // At the seam the expanded paper can report entry before the tab reports exit.
-        hover.update(true, itemID: "second", in: .unfolded)
-        hover.update(false, itemID: "second", in: .stack)
-        try await Task.sleep(for: .milliseconds(120))
-        XCTAssertEqual(hover.expandedID, "second")
-
-        let folded = expectation(description: "Leaving both regions folds the paper")
-        withObservationTracking { _ = hover.expandedID } onChange: { folded.fulfill() }
-        hover.update(false, itemID: "second", in: .unfolded)
-        await fulfillment(of: [folded], timeout: 2)
-        XCTAssertNil(hover.expandedID)
-    }
-
-    @MainActor
-    func testPaperTabHoverStackPresenceAndDismissResetsFanOut() {
-        let hover = ReaderMaterialTabHover()
-        XCTAssertFalse(hover.isStackHovered)
-        hover.updateStackPresence(true)
-        XCTAssertTrue(hover.isStackHovered)
-        hover.update(true, itemID: "first", in: .stack)
-        XCTAssertEqual(hover.expandedID, "first")
-        hover.dismiss()
-        XCTAssertFalse(hover.isStackHovered)
-        XCTAssertNil(hover.expandedID)
-    }
-
     func testPDFPageJumpKeepsBrowseMode() {
         let scroll = PDFPageJumpPlan.resolve(targetPageIndex: 3, pageCount: 10, browseMode: .scroll)
         XCTAssertEqual(scroll.browseMode, .scroll)
@@ -186,9 +144,9 @@ final class ReaderExperienceSafetyTests: XCTestCase {
     }
 
     @MainActor
-    func testCaptureReaderPaperTabsVisualReview() throws {
+    func testCaptureReaderTabsVisualReview() throws {
         guard let directory = ProcessInfo.processInfo.environment["WEIBEI_READER_TAB_SNAPSHOTS"] else {
-            throw XCTSkip("Opt-in visual review of the redesigned READ paper tabs")
+            throw XCTSkip("Opt-in visual review of the READ material tabs")
         }
         NSApplication.shared.setActivationPolicy(.prohibited)
 
@@ -213,23 +171,16 @@ final class ReaderExperienceSafetyTests: XCTestCase {
         store.updateReaderHTMLLocation(id: "slide-18", title: "第 18 / 32 页，章节标识：slide-18", reason: "scroll")
         store.selectReaderTab(docs[0].id)
 
-        let cases: [(name: String, mode: WeiBeiAppearanceMode, hoveredID: String?, pinReadBar: Bool)] = [
-            ("read-tabs-v2-01-resting-clean", .paper, nil, false),
-            ("read-tabs-v2-02-revealed-folded-paper", .paper, nil, true),
-            ("read-tabs-v2-03-hover-unfolded-paper", .paper, docs[2].id, true),
-            ("read-tabs-v2-04-hover-unfolded-inkstone", .inkstone, docs[2].id, true)
+        let cases: [(name: String, mode: WeiBeiAppearanceMode, pinReadBar: Bool)] = [
+            ("read-resting", .paper, false),
+            ("read-tabs-paper", .paper, true),
+            ("read-tabs-inkstone", .inkstone, true)
         ]
         for testCase in cases {
             WeiBeiThemeRuntime.mode = testCase.mode
             store.appearanceMode = testCase.mode
-            store.selectReaderTab(docs[0].id)
-            let hover = ReaderMaterialTabHover()
-            if let hoveredID = testCase.hoveredID {
-                hover.updateStackPresence(true)
-                hover.update(true, itemID: hoveredID, in: .stack)
-            }
-            let host = NSHostingView(rootView: TwoPanePaperTabReviewFixture(
-                store: store, hover: hover, readWidth: 540, totalWidth: 860, pinReadBar: testCase.pinReadBar
+            let host = NSHostingView(rootView: TwoPaneTabReviewFixture(
+                store: store, readWidth: 540, totalWidth: 860, pinReadBar: testCase.pinReadBar
             ))
             host.frame = NSRect(x: 0, y: 0, width: 860, height: 260)
             let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -265,9 +216,8 @@ final class ReaderExperienceSafetyTests: XCTestCase {
     }
 }
 
-private struct TwoPanePaperTabReviewFixture: View {
+private struct TwoPaneTabReviewFixture: View {
     @ObservedObject var store: WorkspaceStore
-    let hover: ReaderMaterialTabHover
     let readWidth: CGFloat
     let totalWidth: CGFloat
     let pinReadBar: Bool
@@ -282,7 +232,7 @@ private struct TwoPanePaperTabReviewFixture: View {
             paneColumn(
                 tag: "READ PANE · \(store.selectedMaterialItem?.kind.label(language: .chinese) ?? "")",
                 heading: store.selectedMaterialItem?.id == "doc-short"
-                    ? "极短标题对照：1.pdf（验证小便签纹丝不动）"
+                    ? "1.pdf"
                     : "7.14 The Real Spectral Theorem",
                 body: "Suppose V is a finite-dimensional real inner product space and T is a self-adjoint operator on V. Then V has an orthonormal basis consisting of eigenvectors of T.",
                 width: readWidth,
@@ -291,7 +241,7 @@ private struct TwoPanePaperTabReviewFixture: View {
             .overlay(alignment: .top) {
                 ImmersiveHoverTitleView(
                     mark: "READ", title: store.currentReferenceTitle,
-                    appearanceMode: mode, isPinned: pinReadBar, readerTabHover: hover
+                    appearanceMode: mode, isPinned: pinReadBar, readerTabs: store.readerTabMaterials
                 ) {
                     HStack(spacing: 8) {
                         ContextualContentListButton(kind: .material)
@@ -303,7 +253,6 @@ private struct TwoPanePaperTabReviewFixture: View {
                             .weiBeiText(12).foregroundStyle(secondary).frame(width: 22, height: 22)
                     }
                 }
-                .padding(.horizontal, 8)
             }
 
             Rectangle().fill(hairline).frame(width: 1)
@@ -311,7 +260,7 @@ private struct TwoPanePaperTabReviewFixture: View {
             paneColumn(
                 tag: "NOTE PANE · 顶部基准对照",
                 heading: "谱定理的几何直觉与正交投影分解",
-                body: "左右两栏正文第一行保持在同一水平基线上，不切掉 29pt 空白带；悬停小便签时原地舒展并向下融通。",
+                body: "自伴算子的特征值都是实数，属于不同特征值的特征向量相互正交。",
                 width: max(180, totalWidth - readWidth - 1),
                 horizontalPadding: 24
             )

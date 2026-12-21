@@ -1001,6 +1001,86 @@ actor CourseProjectFileWorker {
         return CourseMarkdownReadResult(markdown: markdown, snapshot: Self.snapshot(of: data), metadata: metadata, documentIdentifier: docID, ranOnMainThread: ranOnMainThread)
     }
 
+    private static let noteImagePaths = [
+        try! NSRegularExpression(pattern: #"!\[\[([^\]|\r\n]+?)(?:\\?\|[^\]\r\n]*)?\]\]"#),
+        try! NSRegularExpression(pattern: #"!\[(?:[^\[\]\\]|\\.|\[[^\]\r\n]*\])*\]\(\s*(?:<([^>\r\n]+)>|((?:\([^\s()]*\)|[^\s)])+)(?=\s|\)))"#),
+        try! NSRegularExpression(pattern: #"(?i)<img(?=\s)(?:"[^"]*"|'[^']*'|[^"'<>])*?\ssrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>]+))"#)
+    ]
+
+    // Keep the source images. A second notebook may still refer to the same file.
+    func movedNoteData(at source: URL, snapshot: CourseFileSnapshot, to directory: URL, workspace: URL) throws -> Data? {
+        let bytes = try Self.readBoundedRegularFile(at: source, maximumByteCount: Int(snapshot.byteCount))
+        guard Self.snapshot(of: bytes) == snapshot, let markdown = String(data: bytes, encoding: .utf8) else {
+            throw CourseOwnedFileError.sourceIdentityChanged
+        }
+        let result = try relocatingImages(in: markdown, from: source.deletingLastPathComponent(), to: directory, workspace: workspace)
+        return result == markdown ? nil : Data(result.utf8)
+    }
+
+    func relocatingImages(in markdown: String, from base: URL?, to directory: URL, workspace: URL) throws -> String {
+        guard markdown.contains("![") || markdown.range(of: "<img", options: .caseInsensitive) != nil else { return markdown }
+        let full = NSRange(markdown.startIndex..., in: markdown)
+        let ranges = Self.noteImagePaths.flatMap { pattern in
+            pattern.matches(in: markdown, range: full).compactMap { match in
+                (1..<match.numberOfRanges).compactMap { Range(match.range(at: $0), in: markdown) }.first
+            }
+        }.sorted { $0.lowerBound < $1.lowerBound }
+        let assets = directory.appendingPathComponent(".weibei-assets", isDirectory: true)
+        let global = workspace.appendingPathComponent("Files/Attachments", isDirectory: true)
+        var copies = [URL: String]()
+        var result = "", cursor = markdown.startIndex
+        for range in ranges where range.lowerBound >= cursor {
+            let raw = String(markdown[range]).trimmingCharacters(in: .whitespaces)
+            var path = String(raw.prefix { $0 != "?" })
+            if let hash = path.firstIndex(of: "#"), MarkdownAttachmentStore.isSupportedImageExtension((String(path[..<hash]) as NSString).pathExtension) {
+                path.removeSubrange(hash...)
+            }
+            let suffix = String(raw.dropFirst(path.count))
+            let decoded = (path.removingPercentEncoding ?? path).replacingOccurrences(of: "&amp;", with: "&")
+            let parts = decoded.dropFirst(decoded.hasPrefix("./") ? 2 : 0).components(separatedBy: "/")
+            guard let name = parts.last, !name.isEmpty, !name.contains("\0"),
+                  MarkdownAttachmentStore.isSupportedImageExtension((name as NSString).pathExtension) else { continue }
+            let source: URL
+            switch Array(parts.dropLast()) {
+            case [".weibei-assets"]:
+                guard let base else { continue }
+                source = base.appendingPathComponent(".weibei-assets").appendingPathComponent(name)
+            case ["Attachments"], ["Files", "Attachments"]:
+                let sibling = base?.appendingPathComponent(decoded)
+                if let sibling, fileManager.fileExists(atPath: sibling.path) { source = sibling }
+                else { source = global.appendingPathComponent(name) }
+            default: continue
+            }
+
+            if copies[source] == nil {
+                let info = try validatedRegularSource(source)
+                let expected = try stableSnapshot(at: source, expectedIdentity: info.identity)
+                let folder = try ensureRealDirectory(assets, inside: directory)
+                var target = folder.appendingPathComponent(name)
+                if fileManager.fileExists(atPath: target.path) {
+                    let existing = try validatedRegularSource(target)
+                    if try stableSnapshot(at: target, expectedIdentity: existing.identity) != expected {
+                        target = ImportFileCopy.uniqueCopyURL(in: folder, preferred: target)
+                    }
+                }
+                if !fileManager.fileExists(atPath: target.path) {
+                    _ = try copyAndVerify(from: source, generatedData: nil, to: target, expectedSnapshot: expected)
+                }
+                let placed = try validatedRegularSource(target)
+                _ = try stableSnapshot(at: target, expectedIdentity: placed.identity, expectedSnapshot: expected)
+                let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+                guard let escaped = target.lastPathComponent.addingPercentEncoding(withAllowedCharacters: allowed) else {
+                    throw CourseOwnedFileError.unsafeCoursePath
+                }
+                copies[source] = ".weibei-assets/" + escaped
+            }
+            guard let local = copies[source] else { throw CourseOwnedFileError.verificationFailed }
+            result += markdown[cursor..<range.lowerBound] + local + suffix
+            cursor = range.upperBound
+        }
+        return result + markdown[cursor...]
+    }
+
     func copyAndVerify(from source: URL?, generatedData: Data?, to destination: URL, expectedSnapshot: CourseFileSnapshot) throws -> ImportedFileIdentity {
         if let generatedData {
             guard Self.snapshot(of: generatedData) == expectedSnapshot else { throw CourseProjectFileWorkerError.verificationFailed }

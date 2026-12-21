@@ -8,7 +8,7 @@ import UIKit
 import AppKit
 #endif
 
-public struct MarkdownAttachment: Equatable {
+public struct MarkdownAttachment: Equatable, Sendable {
     public var src, alt: String
     public init(src: String, alt: String) { (self.src, self.alt) = (src, alt) }
 }
@@ -19,12 +19,29 @@ public enum MarkdownAttachmentStore {
     private static let invalidStemChars = CharacterSet(charactersIn: "/\\:?%*|\"<>").union(.newlines).union(.controlCharacters)
     private static let svgAttrRegex = try! NSRegularExpression(pattern: #"\b([A-Za-z][A-Za-z0-9:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
     private static let mimeByExt = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "tif": "image/tiff", "tiff": "image/tiff", "heic": "image/heic"]
-    private static let extByMIME = ["image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/tiff": "tiff", "image/heic": "heic"]
+    private static let extByMIME = ["image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/tiff": "tiff", "image/heic": "heic"]
     struct StoredImage { let data: Data, fileExtension: String? }
 
     public static func attachmentError(code: Int, message: String) -> NSError {
         NSError(domain: "WeiBei.MarkdownAttachment", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
+    public static func saveClipboardImage(_ data: Data, attachmentDirectory: URL, markdownBaseURLString: String) throws -> MarkdownAttachment {
+        guard data.count <= saveMaximumImageByteCount else { throw attachmentError(code: 5, message: "图片文件过大") }
+        guard let (source, _, mime) = decodeImageSource(data) else { throw attachmentError(code: 4, message: "无法读取剪贴板图片") }
+        if let ext = extByMIME[mime], mime != "image/tiff" {
+            return try save(data: data, originalName: "pasted-image." + ext, mime: mime,
+                            attachmentDirectory: attachmentDirectory, markdownBaseURLString: markdownBaseURLString)
+        }
+        // macOS 截图也可能只提供 TIFF。转换前先沿用大图缩放策略。
+        let image = largestFramePixelCount(source) > maximumDecodedPixelCount ? downscaledThumbnail(source)
+            : CGImageSourceCreateImageAtIndex(source, 0, nil)
+        guard let image, let png = encodedImage(image, typeIdentifier: UTType.png.identifier) else {
+            throw attachmentError(code: 4, message: "无法转换剪贴板图片")
+        }
+        return try save(data: png, originalName: "pasted-image.png", mime: "image/png",
+                        attachmentDirectory: attachmentDirectory, markdownBaseURLString: markdownBaseURLString)
+    }
+
     public static func save(dataURL: String, originalName: String, mime: String, attachmentDirectory: URL, markdownBaseURLString: String) throws -> MarkdownAttachment {
         guard let comma = dataURL.firstIndex(of: ",") else { throw attachmentError(code: 1, message: "图片数据缺少 data URL 头部") }
         let encoded = dataURL[dataURL.index(after: comma)...]

@@ -4,6 +4,21 @@ import Sparkle
 @testable import WeiBei
 
 final class WeiBeiUpdateServiceTests: XCTestCase {
+    func testUpdateLocationUsesVolumeAccessInsteadOfMountPointName() {
+        let external = URL(fileURLWithPath: "/Volumes/Study/魏碑.app")
+        XCTAssertNotNil(WeiBeiUpdateService.installLocationIssue(bundleURL: external, isReadOnlyVolume: true))
+        XCTAssertNil(WeiBeiUpdateService.installLocationIssue(bundleURL: external, isReadOnlyVolume: false))
+        XCTAssertNil(WeiBeiUpdateService.installLocationIssue(bundleURL: external))
+    }
+
+    func testTranslocatedBundleRequiresMovingEvenWithoutVolumeMetadata() {
+        let temporary = URL(fileURLWithPath: "/private/var/folders/test/AppTranslocation/ABC/d/魏碑.app")
+        let issue = WeiBeiUpdateService.installLocationIssue(bundleURL: temporary, english: true)
+        XCTAssertNotNil(issue)
+        XCTAssertNil(WeiBeiUpdateService.installLocationIssue(bundleURL: URL(fileURLWithPath: "/Applications/魏碑.app")))
+        XCTAssertNil(WeiBeiUpdateService.installLocationIssue(bundleURL: URL(fileURLWithPath: "/Volumes/AppTranslocationBackup/魏碑.app")))
+    }
+
     @MainActor func testCheckingBeginsOnlyWhenSparkleAcceptsTheRequest() {
         let service = WeiBeiUpdateService(startsUpdater: false)
         service.checkForUpdates()
