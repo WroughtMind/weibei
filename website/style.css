@@ -305,7 +305,13 @@ html[data-scene="4"] body::after { visibility: visible; }
 .download-options button { padding: 8px 16px 10px; border: 0; border-bottom: 2px solid transparent; color: var(--ink-soft); background: none; font: inherit; font-size: 13px; cursor: pointer; }
 .download-options button[aria-pressed="true"] { border-bottom-color: var(--vermilion); color: var(--vermilion); }
 .primary-download { display: flex; align-items: center; justify-content: center; justify-self: center; flex-wrap: wrap; gap: 10px; min-height: 44px; padding: 10px 24px; border-radius: 4px; color: var(--paper-light); background: var(--vermilion); font-size: 15px; letter-spacing: .025em; }
-.primary-download:hover { background: #a32e1d; }
+.primary-download[href]:hover { background: #a32e1d; }
+.primary-download:not([href]) { color: var(--ink-soft); background: none; font-size: 13px; }
+.download-checksum:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 18px; margin-top: -8px; font-size: 12px; }
+.download-checksum :is(a, button) { padding: 5px 0; color: var(--vermilion); background: none; border: 0; font: inherit; cursor: pointer; }
+.download-checksum :is(a, button):hover { text-decoration: underline; }
+.download-checksum span:empty { display: none; }
+.download-checksum span { overflow-wrap: anywhere; user-select: text; font-family: ui-monospace, monospace; }
 .download-chip { padding-left: 12px; border-left: 1px solid #f7eddb55; font-size: 11px; }
 .download-install { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; }
 .download-install p { margin: 0; }

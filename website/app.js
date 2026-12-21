@@ -1,5 +1,5 @@
 import './motion.js';
-import { chooseDownloadId, downloadTargets, matchDownloadAssets, preferredDownloadIds } from './download-selection.mjs';
+import { downloadTargets, installerChecksum, matchDownloadAssets, recommendedDownload } from './download-selection.mjs';
 
 const chapters = [...document.querySelectorAll('.chapter')];
 const railButtons = [...document.querySelectorAll('.scene-rail button')];
@@ -38,38 +38,63 @@ let lastThemePointer;
 let themeGesture;
 let suppressThemeClick = false;
 let matchedDownloads = matchDownloadAssets([]);
-let selectedDownloadId = 'mac-arm64';
+let selectedDownloadId = null;
 let downloadSelected = false;
 const releasesURL = downloadLink?.href;
 
+const checksum = document.querySelector('[data-checksum]');
+const checksumFile = document.querySelector('[data-checksum-file]');
+const copyChecksum = document.querySelector('[data-copy-checksum]');
+const checksumStatus = document.querySelector('[data-checksum-status]');
+
+copyChecksum?.addEventListener('click', async () => {
+  const asset = matchedDownloads[selectedDownloadId];
+  const digest = installerChecksum(asset);
+  if (!digest) return;
+  const english = document.documentElement.lang === 'en';
+  try {
+    await navigator.clipboard.writeText(digest);
+    if (asset === matchedDownloads[selectedDownloadId]) checksumStatus.textContent = english ? 'Copied' : '已复制';
+  } catch {
+    if (asset === matchedDownloads[selectedDownloadId]) {
+      checksumStatus.textContent = (english ? 'Copy manually · ' : '请手动复制 · ') + digest;
+    }
+  }
+});
+
 renderDownloadControl();
 
-const detectDownloadEnvironment = async () => {
-  const platform = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
-  let architecture = '';
-  if (navigator.userAgentData?.getHighEntropyValues) {
-    try {
-      ({ architecture = '' } = await navigator.userAgentData.getHighEntropyValues(['architecture']));
-    } catch {}
-  }
-  return { platform, architecture };
-};
+function readRenderer() {
+  const gl = document.createElement('canvas').getContext('webgl');
+  const info = gl?.getExtension('WEBGL_debug_renderer_info');
+  return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '';
+}
 
 function renderDownloadControl() {
   if (!downloadLink || !downloadTitle || !downloadLabel) return;
   const english = document.documentElement.lang === 'en';
-  const target = downloadTargets.find(item => item.id === selectedDownloadId) || downloadTargets[0];
-  const asset = matchedDownloads[target.id];
+  const target = downloadTargets.find(item => item.id === selectedDownloadId);
+  const asset = matchedDownloads[selectedDownloadId];
+  const needsChoice = !target && Object.values(matchedDownloads).some(Boolean);
+  downloadLabel.hidden = !target;
+  downloadLabel.textContent = target?.label[english ? 'en' : 'zh'] || '';
+  checksumStatus.textContent = '';
+  checksumFile.hidden = !asset?.checksum_url;
+  if (asset?.checksum_url) checksumFile.href = asset.checksum_url;
+  else checksumFile.removeAttribute('href');
+  copyChecksum.hidden = !installerChecksum(asset);
+  checksum.hidden = checksumFile.hidden && copyChecksum.hidden;
 
   downloadTitle.textContent = asset?.download_url
     ? (english ? 'Download installer' : '下载安装包')
+    : needsChoice ? (english ? 'Choose your Mac chip above' : '请先选择上方的芯片')
     : (english ? 'View releases' : '查看发布版本');
-  downloadLabel.textContent = target.label[english ? 'en' : 'zh'];
+  if (needsChoice) downloadLink.removeAttribute('href');
   if (asset?.download_url) {
     downloadLink.href = new URL(asset.download_url, document.baseURI).href;
     downloadLink.download = asset.name;
   } else {
-    downloadLink.href = releasesURL;
+    if (!needsChoice) downloadLink.href = releasesURL;
     downloadLink.removeAttribute('download');
   }
 
@@ -97,18 +122,20 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') closeDownloadPaper();
 });
 
-detectDownloadEnvironment().then(async environment => {
-  const preferredIds = preferredDownloadIds(environment);
-  if (!downloadSelected) selectedDownloadId = preferredIds[0];
-  try {
-    const response = await fetch(new URL('./release.json', import.meta.url), { cache: 'no-store' });
-    if (!response.ok) throw new Error('Download information unavailable');
-    const release = await response.json();
-    matchedDownloads = matchDownloadAssets(release.available && Array.isArray(release.assets) ? release.assets : []);
-  } catch {}
-  if (!downloadSelected) selectedDownloadId = chooseDownloadId(matchedDownloads, preferredIds);
-  renderDownloadControl();
+recommendedDownload(navigator, readRenderer).then(id => {
+  if (!downloadSelected) {
+    selectedDownloadId = id;
+    renderDownloadControl();
+  }
 });
+
+fetch(new URL('./release.json', import.meta.url), { cache: 'no-store' })
+  .then(response => response.ok ? response.json() : null)
+  .then(release => {
+    matchedDownloads = matchDownloadAssets(release?.available && Array.isArray(release.assets) ? release.assets : []);
+    renderDownloadControl();
+  })
+  .catch(() => { /* Keep the releases link usable when metadata is unavailable. */ });
 
 const themeMotions = new Map();
 

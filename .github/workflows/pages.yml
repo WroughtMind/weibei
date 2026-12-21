@@ -61,7 +61,13 @@ jobs:
 
           tag="$(jq -r '.tag_name' <<<"$release")"
           published_at="$(jq -r '.published_at // ""' <<<"$release")"
-          assets="$(jq '[.assets[] | select(.name | ascii_downcase | test("\\.dmg$")) | {name,download_url:.browser_download_url,size}]' <<<"$release")"
+          assets="$(jq '
+            .assets as $all |
+            [$all[] | select(.name | ascii_downcase | test("\\.dmg$")) |
+              .name as $file |
+              {name,download_url:.browser_download_url,size,digest,
+               checksum_url: ([$all[] | select(.name == ($file + ".sha256")) | .browser_download_url][0])}]
+          ' <<<"$release")"
           if [ "$(jq 'length' <<<"$assets")" -eq 0 ]; then
             echo '{"available":false}' > _site/release.json
             exit 0
