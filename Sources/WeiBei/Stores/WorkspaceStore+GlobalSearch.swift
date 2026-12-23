@@ -13,6 +13,7 @@ struct GlobalSearchHit: Identifiable, Sendable {
     let courseTitle: String
     let isCurrentCourse: Bool
     let result: CourseHomeSearchResult
+    var pendingHistory = false
     var id: String { "\(courseID?.uuidString ?? "none")/\(result.id)" }
 }
 
@@ -21,7 +22,7 @@ struct GlobalSearchOutcome: Sendable {
     let availability: CourseDocumentIndexAvailability
 }
 
-struct ChatSearch {
+struct ChatSearch: Equatable {
     let sessionID: UUID, query: String, messageIDs: [UUID]
     private(set) var index = 0
     var messageID: UUID? { messageIDs.indices.contains(index) ? messageIDs[index] : nil }
@@ -77,7 +78,8 @@ extension WorkspaceStore {
                 let id = coursesByResult[result.id]
                 let fallback = result.kind == .chat ? unaffiliatedLabel : commonLabel
                 return GlobalSearchHit(courseID: id, courseTitle: id.flatMap { titles[$0] } ?? fallback,
-                                       isCurrentCourse: currentCourseID != nil && id == currentCourseID, result: result)
+                                       isCurrentCourse: currentCourseID != nil && id == currentCourseID, result: result,
+                                       pendingHistory: memoryOnly && result.kind == .chat && result.matchedMessageIDs.isEmpty)
             }
             let ordered = hits.filter(\.isCurrentCourse) + hits.filter { !$0.isCurrentCourse }
             let outcome = GlobalSearchOutcome(hits: Array(ordered.prefix(max(0, resultLimit ?? ordered.count))), availability: search.availability)
@@ -108,9 +110,26 @@ extension WorkspaceStore {
             guard let id = hit.result.sessionID else { return }
             continueCourseSession(id, expectedCourseID: hit.courseID, expectedScopeNeedsReview: false)
             guard activeStudySessionID == id else { return }
-            let current = Set(messages.map(\.id))
-            let ids = hit.result.matchedMessageIDs.filter(current.contains)
-            chatSearch = ids.isEmpty || cleaned.isEmpty ? nil : ChatSearch(sessionID: id, query: cleaned, messageIDs: ids)
+            conversationRevealMessageID = nil
+            guard !cleaned.isEmpty else { chatSearch = nil; return }
+            if hit.pendingHistory {
+                // The user can open a title before the second pass has searched
+                // its file. Activation has now loaded the messages for us.
+                let pending = ChatSearch(sessionID: id, query: cleaned, messageIDs: [])
+                chatSearch = pending
+                let loaded = messages
+                Task { @MainActor [weak self] in
+                    let matches = await Task.detached(priority: .userInitiated) {
+                        loaded.compactMap { $0.text.localizedCaseInsensitiveContains(cleaned) ? $0.id : nil }
+                    }.value
+                    guard let self, chatSearch == pending else { return }
+                    chatSearch = matches.isEmpty ? nil : ChatSearch(sessionID: id, query: cleaned, messageIDs: matches)
+                }
+            } else {
+                let current = Set(messages.map(\.id))
+                let ids = hit.result.matchedMessageIDs.filter(current.contains)
+                chatSearch = ids.isEmpty ? nil : ChatSearch(sessionID: id, query: cleaned, messageIDs: ids)
+            }
         }
     }
 

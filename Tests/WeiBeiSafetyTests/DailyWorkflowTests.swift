@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import WeiBeiCore
 @testable import WeiBei
@@ -33,6 +34,34 @@ final class DailyWorkflowTests: XCTestCase {
             XCTAssertEqual(model.edges.count, links.count)
             XCTAssertEqual(model.visibleNodes.count, limit)
         }
+    }
+
+    func testOpeningPreliminaryChatTitleFindsMessagesAndHonorsDismissal() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = WorkspaceStore(workspaceDirectory: directory, startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        let messages = [AgentMessage(role: .user, text: "频率", source: nil),
+                        AgentMessage(role: .assistant, text: "频率与周期", source: nil)]
+        let session = StudySession(title: "频率", messageCount: messages.count)
+        store.studySessions = [session]
+        let url = StudySessionMessageFile.fileURL(sessionID: session.id, in: directory)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try StudySessionMessageFile.encoder().encode(PersistedStudySessionMessages(sessionID: session.id, messages: messages)).write(to: url)
+        var initial: GlobalSearchHit?
+        _ = await store.searchAllCourses(currentCourseID: nil, query: "频率", chatsOnly: true) { batch in initial = batch.hits.first }
+        let title = try XCTUnwrap(initial)
+        XCTAssertTrue(title.pendingHistory)
+        let opened = expectation(description: "initial title resolves its first message")
+        let subscription = store.$chatSearch.compactMap { $0?.messageID }.first().sink { _ in opened.fulfill() }
+        defer { subscription.cancel() }
+        store.openGlobalSearchHit(title, query: "频率")
+        await fulfillment(of: [opened], timeout: 5)
+        XCTAssertEqual(store.chatSearch?.messageIDs, messages.map(\.id))
+        store.openGlobalSearchHit(title, query: "频率")
+        store.chatSearch = nil
+        let saved = await store.flushPendingWorkspaceSaveAsync()
+        XCTAssertTrue(saved)
+        XCTAssertNil(store.chatSearch)
     }
 
     func testGlobalSearchRanksCurrentCourseBeforeLimitingAndReadsHistoryOffMain() async throws {

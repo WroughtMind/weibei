@@ -1489,11 +1489,6 @@ extension WorkspaceStore {
         if activeCourseID == courseID { activeCourseID = courses.first?.id }
         if courseWorkspaceCourseID == courseID { (courseWorkspaceCourseID, courseWorkspaceDestination, courseWorkspaceTargetItemID) = (nil, .hub, nil) }
         ensureActiveStudySession()
-        if let activeStudySessionID { restoreAgentDraft(for: activeStudySessionID) }
-        if let activeStudySession {
-            messages = activeStudySession.messages
-            restoreAgentReplyState(from: activeStudySession)
-        }
         coursePortableStateRevisions.removeValue(forKey: courseID)
         coursePortableStateDigests.removeValue(forKey: courseID)
         dirtyPortableCourseIDs.remove(courseID)
