@@ -1116,7 +1116,12 @@ enum CatalystBusinessCheck {
                     !store.isAgentRunningInActiveChat && store.messages.last?.text.contains("这就是混叠") == true
                 }
                 let path = LabMetrics.directory
-                func picture(_ name: String) throws { try snap(window, "demo-" + name + ".png") }
+                func picture(_ name: String) throws {
+                    try snap(window, "demo-" + name + ".png")
+                    if let time = try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8), let start = Double(time) {
+                        result["time_" + name] = Date().timeIntervalSince1970 - start
+                    }
+                }
                 let middle = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
                 func release() async throws {
                     try await sendWorkspacePointer(to: middle)
@@ -1203,6 +1208,30 @@ enum CatalystBusinessCheck {
                 store.setInterfaceTextScale(.standard)
                 try await until("text returns to the same selection") { abs(currentPointSize() - initialSize) < 0.1 && reader.selectedRange == sample }
                 try check("plain_text_scale_retains_selection", reader.window === window && store.selectedItemID == b.id)
+                reader.selectedRange = NSRange(location: sample.location, length: 0)
+                let initialOrder = store.visibleDocumentPaneOrder
+                try require(initialOrder == [.reader, .agent, .notes], "unexpected pane layout")
+                func moveChat(from: Int, to: Int, order: [WorkspacePaneRole]) async throws {
+                    try await sendWorkspacePointer(to: CGPoint(x: rows[from].midX, y: rows[from].midY))
+                    try await until("chat title is ready to drag") { probe("CHAT")?.toolbarVisible == true }
+                    let frame = try unwrap(probe("CHAT").map { rect($0, in: window) }, "chat header gone")
+                    let target = rows[to].midX
+                    let delta = [frame.midX, frame.midY, target - frame.midX, CGFloat(0)].map { String(Double($0)) }
+                    _ = try await ui("drag-window-point", "SceneWindow", value: delta.joined(separator: ","))
+                    try await until("horizontal drag moves visible panes with their contents") {
+                        guard store.visibleDocumentPaneOrder == order, let chat = probe("CHAT") else { return false }
+                        return abs(rect(chat, in: window).midX - target) < frame.width / 2 && store.threePaneReorderDrag == nil
+                    }
+                    try await release()
+                }
+                try await moveChat(from: 1, to: 2, order: [.reader, .notes, .agent])
+                try picture("reordered")
+                try await moveChat(from: 2, to: 1, order: initialOrder)
+                try check("horizontal_drag_preserves_contents", store.activeNoteItemID == note.id && store.selectedItemID == b.id && store.messages.last?.text.contains("这就是混叠") == true)
+                try await checkStep("copy_mixed_pdf_both_directions") {
+                    try await verifyPDFImageSelection(in: window, directory: root)
+                }
+                try picture("return")
                 try Data().write(to: path.appendingPathComponent("demo-stop"))
                 try await until("recording saved") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
                 try write("diagnostic_passed")
@@ -1974,6 +2003,7 @@ enum CatalystBusinessCheck {
         try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
         try await dragAndCopy(rect(title, in: window), containing: chineseTitle)
         _ = try await ui("screenshot", "Selected Chinese image title")
+        try snap(window, "demo-pdfselection.png")
         try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT", reverse: true)
     }
 

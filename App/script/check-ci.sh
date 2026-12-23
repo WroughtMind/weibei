@@ -29,7 +29,7 @@ save_evidence() {
     touch "$CHECK_SUPPORT/Results/demo-stop"
     for _ in {1..35}; do [[ ! -f "$CHECK_SUPPORT/Results/demo-done" ]] || break; sleep 0.2; done
   fi
-  for asset in demo-clip.mp4 demo-chat.png demo-settings.png demo-stream.png demo-copy.png demo-copiedquestion.png demo-copyfailure.png demo-followup.png demo-panes.png demo-floating.png demo-formula.png demo-question.png demo-restored.png demo-table.png demo-overflow.png demo-reading.png demo-remember.png demo-chat-dark.png demo-stop.png demo-note.png demo-bubble.png demo-switch.png demo-released.png demo-scale.png demo-lesson.png demo-pasted.png demo-search.png demo-export.png demo-lastpage.png; do
+  for asset in demo-clip.mp4 demo-chat.png demo-settings.png demo-stream.png demo-copy.png demo-copiedquestion.png demo-copyfailure.png demo-followup.png demo-panes.png demo-floating.png demo-formula.png demo-question.png demo-restored.png demo-table.png demo-overflow.png demo-reading.png demo-remember.png demo-chat-dark.png demo-stop.png demo-note.png demo-bubble.png demo-switch.png demo-released.png demo-scale.png demo-reordered.png demo-return.png demo-pdfselection.png demo-lesson.png demo-pasted.png demo-search.png demo-export.png demo-lastpage.png; do
     [[ ! -f "${CHECK_SUPPORT:-$CHECK_DIR}/Results/$asset" ]] || cp "$CHECK_SUPPORT/Results/$asset" "App/Evidence/ci-$asset"
   done
   if [[ -n "${record_pid:-}" ]]; then kill "$record_pid" 2>/dev/null || true; fi
@@ -189,7 +189,7 @@ if scenario in ('picker', 'toolbar'):
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
     required = {'streamed_and_complete','question_copy_preserved','markdown_copy_preserved','native_tab_hover','floating_question_reflow','feedback_draft_resumed'} if scenario == 'picker' else {
-        'paper_tab_diagonal_switch_back', 'only_intended_header', 'passing_pointer_does_not_open', 'vertical_drag_keeps_order'}
+        'paper_tab_diagonal_switch_back', 'only_intended_header', 'passing_pointer_does_not_open', 'vertical_drag_keeps_order', 'plain_text_scale_retains_selection', 'horizontal_drag_preserves_contents', 'copy_mixed_pdf_both_directions'}
     assert required <= focused['checks'].keys()
     shutil.copy2(business_path, evidence / f'ci-{scenario}-diagnostic.json')
     print(f'{scenario} 定向诊断通过。')
