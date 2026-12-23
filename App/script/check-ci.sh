@@ -158,6 +158,21 @@ if conversation:
 if scenario == 'conversation':
     print('会话定向诊断通过；不替代完整合并检查。')
     sys.exit(0)
+conversation_failure = None
+if scenario == 'picker':
+    # Keep both independent results if the additional typography check fails.
+    try:
+        launch('--self-check')
+        conversation = verify(support / 'Results/latest.json', 'source_revision')
+        assert required_conversation_checks <= conversation['checks'].keys()
+        print('会话检查通过', len(conversation['checks']), flush=True)
+    except Exception as error:
+        conversation_failure = error
+        print('会话专项失败', str(error)[:2200], flush=True)
+    finally:
+        for filename in ['latest.json', 'window.png', 'diagram.png']:
+            if (support / 'Results' / filename).exists():
+                shutil.copy2(support / 'Results' / filename, evidence / ('ci-conversation-' + filename))
 
 business_path = support / 'Workspace/business-check.json'
 # Xcode's UI testing service drives real SwiftUI controls from another process.
@@ -188,10 +203,12 @@ if scenario == 'business':
 if scenario in ('picker', 'toolbar'):
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    required = {'streamed_and_complete','question_copy_preserved','markdown_copy_preserved','native_tab_hover','floating_question_reflow','feedback_draft_resumed'} if scenario == 'picker' else {
+    required = {'streamed_and_complete','plain_copy_preserved','question_copy_preserved','question_clear_of_title','markdown_copy_preserved','dark_ink','paper_ink','native_tab_hover','wide_answer_scroll','native_stop_keeps_draft','floating_question_reflow','feedback_draft_resumed'} if scenario == 'picker' else {
         'paper_tab_diagonal_switch_back', 'only_intended_header', 'passing_pointer_does_not_open', 'vertical_drag_keeps_order', 'plain_text_scale_retains_selection', 'horizontal_drag_preserves_contents', 'copy_mixed_pdf_both_directions'}
     assert required <= focused['checks'].keys()
     shutil.copy2(business_path, evidence / f'ci-{scenario}-diagnostic.json')
+    if conversation_failure is not None:
+        raise conversation_failure
     print(f'{scenario} 定向诊断通过。')
     sys.exit(0)
 verify(business_path, 'source', 'awaiting_reopen')

@@ -929,11 +929,35 @@ enum CatalystBusinessCheck {
                 try await until("latest action visible") { main.collection.visibleCells.contains { $0 is MessageCell } && main.messages.count >= 4 }
                 try picture("followup")
                 try check("second_turn_same_session", store.activeStudySessionID == mainID && store.messages.filter { $0.role == .user }.count == 2)
-                store.appearancePreference = .dark
-                try await until("dark appearance reflected") { store.appearanceMode.isDark }
+                func verifyPalette(_ dark: Bool) async throws {
+                    let key = dark ? "dark_ink" : "paper_ink"
+                    store.appearancePreference = dark ? .dark : .light
+                    do {
+                        try await until("actual visible paragraph and table change ink", seconds: 8) {
+                            window.layoutIfNeeded()
+                            guard store.appearanceMode.isDark == dark, main.jumpToLatestAppearance == store.appearanceMode,
+                                  main.view.backgroundColor == .clear else { return false }
+                            let bodies = main.collection.visibleCells.compactMap { ($0 as? MessageCell)?.body }
+                            let ink = WeiBeiNativePalette.ink(for: store.appearanceMode)
+                            let labels = bodies.flatMap { [$0.label] + $0.attachmentLabels }
+                            return ["先比较信号", "低于 750"].allSatisfy { marker in
+                                labels.contains { label in
+                                    let text = label.attributedText
+                                    let range = (text.string as NSString).range(of: marker)
+                                    return range.location != NSNotFound && (text.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? UIColor) == ink
+                                }
+                            }
+                        }
+                        try check(key, true)
+                    } catch {
+                        checks[key] = "failed"
+                        result[key + "_reason"] = error.localizedDescription
+                        try write("running")
+                    }
+                }
+                try await verifyPalette(true)
                 try picture("chat-dark")
-                store.appearancePreference = .light
-                try await until("paper appearance reflected") { !store.appearanceMode.isDark }
+                try await verifyPalette(false)
                 store.select(itemID: material.id)
                 store.openCourseNote(note.id)
                 store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
@@ -963,7 +987,7 @@ enum CatalystBusinessCheck {
                 try picture("reading")
                 let long = "请把刚才的采样问题写成长公式，再给一个表格。\n每个符号都保留，尤其是最后的相位项。长变量 frequency_response_at_the_critical_sampling_rate 也要保留。\n最后，给出直观结论。"
                 try await send(long, via: composer, sessionID: mainID)
-                try await until("multiline question reflows inside narrow native pane") { questionFits(long, in: window) }
+                try await until("multiline question reflows inside narrow native pane") { questionFits(long, in: window) && composer.text.isEmpty }
                 try picture("bubble")
                 try await completed("最后一列", in: mainID)
                 main.scrollToLatest()
@@ -974,7 +998,7 @@ enum CatalystBusinessCheck {
                         isVisible($0, in: window) && rect(main.collection, in: window).contains(rect($0, in: window))
                     }
                 }
-                try await until("wide formula or table can scroll") { !controls().isEmpty }
+                try await until("wide formula and table can scroll") { controls().count >= 2 }
                 try picture("formula")
                 let bars = controls()
                 let wide = bars.compactMap(\.scroll)
@@ -1003,7 +1027,7 @@ enum CatalystBusinessCheck {
                 try await until("last column readable") { wide.allSatisfy { $0.contentOffset.x + $0.bounds.width >= $0.contentSize.width - 1 } }
                 try picture("overflow")
                 result["wide_surfaces"] = wide.map { [Double($0.bounds.width), Double($0.contentSize.width), Double($0.contentOffset.x)] }
-                try check("wide_answer_scroll", wide.count >= 1)
+                try check("wide_answer_scroll", wide.count >= 2)
                 main.scrollToLatest()
                 try await until("last line on screen") {
                     main.collection.indexPathsForVisibleItems.contains { $0.section == main.messages.count - 1 && $0.item == (main.messages.last?.blocks.count ?? -1) + 1 }
@@ -1078,6 +1102,24 @@ enum CatalystBusinessCheck {
                 try check("settings_remembers_page", store.settingsPresented && store.feedbackDraft.title == "Chat layout")
                 try await run([.press("settings-panel-close")])
                 try await until("settings closed") { !store.settingsPresented }
+                let nextDraft = "如果重新取样呢？"
+                let stopTarget = "请放慢一点，逐步说明采样间隔和时间轴的关系。"
+                try await send(stopTarget, via: composer, sessionID: mainID)
+                try await until("stop during a real streamed answer") {
+                    store.isAgentRunning(in: mainID) && store.agentStreaming.text.count > 35 && composer.text.isEmpty
+                }
+                let received = store.agentStreaming.text
+                setComposer(composer, text: nextDraft)
+                try await until("next question saved while streaming") { store.composerDraft(for: mainID) == nextDraft }
+                _ = try await ui("press", "stop-answer", value: "停止回答")
+                try await until("interrupted turn preserves output and the next draft") {
+                    guard !store.isAgentRunning(in: mainID), let last = store.messages.last else { return false }
+                    return last.completionState == .interrupted && last.text.hasPrefix(received) &&
+                        store.composerDraft(for: mainID) == nextDraft && composer.text == nextDraft &&
+                        main.messages.last?.markdown.contains("时间轴") == true
+                }
+                try picture("stop")
+                try check("native_stop_keeps_draft", true)
                 try mark("demo-stop")
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
                 try require(!checks.values.contains("failed"), "at least one client check failed")
