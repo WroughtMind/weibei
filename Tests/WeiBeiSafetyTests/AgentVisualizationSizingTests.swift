@@ -325,8 +325,13 @@ final class AgentVisualizationSizingTests: XCTestCase {
         let themeData = try JSONSerialization.data(withJSONObject: agentVisualizationTheme(for: .paper, textScale: 1))
         let theme = try XCTUnwrap(String(data: themeData, encoding: .utf8))
         _ = try await webView.evaluateJavaScript("window.WeiBeiGenUIHost.render({spec: \(spec), theme: \(theme)})")
-        let webGL = try await webView.evaluateJavaScript("!!document.createElement('canvas').getContext('webgl2')") as? Bool
-        let sceneSelector = webGL == true ? "canvas" : "svg path[style*='fill-opacity:']"
+        let webGL = try await webView.evaluateJavaScript("""
+        (() => {
+            const gl = document.createElement('canvas').getContext('webgl2', {antialias: true, alpha: true})
+            return !!gl?.getContextAttributes() && !gl.isContextLost()
+        })()
+        """) as? Bool
+        let sceneSelector = try XCTUnwrap(webGL) ? "canvas" : "svg path[style*='fill-opacity:']"
         let ready = """
         ['mermaid','echartsFull','three'].every(name => window.__GenuiAssets__?.[name])
         && document.querySelectorAll('svg .node').length === 2
