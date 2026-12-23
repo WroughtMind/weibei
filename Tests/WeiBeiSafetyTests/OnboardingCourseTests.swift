@@ -18,6 +18,20 @@ final class OnboardingCourseTests: XCTestCase {
         XCTAssertTrue(info.diagnosticLine.contains("dirty"))
     }
 
+    func testFeedbackClipboardAndDraftRespectVersionOptOutAndSpecialCharacters() throws {
+        var draft = FeedbackDraft(title: " 公式 & 图 ", body: "段落 A+B #1\n完结", includeVersion: false)
+        let version = "魏碑 1 · macOS 26"
+        let report = draft.report(version: version)
+        XCTAssertEqual(report, draft.body)
+        XCTAssertEqual(draft.clipboardText(version: version), "公式 & 图\n\n\(report)")
+        let url = try XCTUnwrap(WeiBeiFeedbackLink.prefilled(title: draft.trimmedTitle, body: report))
+        XCTAssertFalse(url.absoluteString.contains("+"))
+        XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.last?.value, report)
+        draft.includeVersion = true
+        XCTAssertEqual(draft.report(version: version), report + "\n\n" + version)
+        XCTAssertTrue(draft.clipboardText(version: version).hasSuffix(draft.report(version: version)))
+    }
+
     func testFeedbackLinkPrefillsTitleAndBodyWithoutALabel() throws {
         let url = try XCTUnwrap(WeiBeiFeedbackLink.prefilled(title: "打不开", body: "步骤\n第二行"))
         let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))

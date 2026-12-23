@@ -5,7 +5,7 @@ extension SettingsView {
     @ViewBuilder
     func agentSettingsContent() -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            if let step = store.settingsConnectionSetup {
+            if let step = store.settingsConnectionSetup, step != .translation {
                 AgentConnectionSetupView(
                     existingProfileID: step == .model ? store.activeAgentProfileID : nil,
                     replacementProfileID: store.activeAgentProfileID,
@@ -62,6 +62,7 @@ extension SettingsView {
                         }
                 }
             }
+            .id(WorkspaceStore.ConnectionSetupStep.translation)
         }
     }
 }

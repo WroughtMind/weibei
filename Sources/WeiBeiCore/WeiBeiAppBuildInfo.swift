@@ -5,6 +5,8 @@ public enum WeiBeiFeedbackLink {
     public static func prefilled(title: String, body: String) -> URL? {
         var c = URLComponents(url: newIssue, resolvingAgainstBaseURL: false)
         c?.queryItems = [URLQueryItem(name: "title", value: title), URLQueryItem(name: "body", value: body)]
+        // Query strings parsed as form data turn a literal plus into a space.
+        if let query = c?.percentEncodedQuery { c?.percentEncodedQuery = query.replacingOccurrences(of: "+", with: "%2B") }
         return c?.url
     }
 }

@@ -68,10 +68,11 @@ private func fitProposal(_ p: ProposedViewSize, to v: UIView) -> CGSize { CGSize
 /// titlebar leaves AppKit's window double-click handling over those controls.
 struct CatalystTopBar: UIViewControllerRepresentable {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
-    let leading: AnyView, center: AnyView, trailing: AnyView, overflowMenus: [UIMenu], isVisible: Bool, isFullScreen: Bool, revealingUpdate: Bool
+    let leading: AnyView, center: AnyView, trailing: AnyView, overflowMenus: [UIMenu], isVisible: Bool, isFullScreen: Bool, revealingUpdate: Bool, modalPresented: Bool
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ c: Controller, context: Context) {
+        c.modalPresented = modalPresented
         c.update([leading, center, trailing], menus: overflowMenus, isVisible: isVisible, isFullScreen: isFullScreen,
                  reduceMotion: reduceMotion, revealingUpdate: revealingUpdate && !isFullScreen)
     }
@@ -84,6 +85,12 @@ struct CatalystTopBar: UIViewControllerRepresentable {
         private var contents = Array(repeating: AnyView(EmptyView()), count: 3), menus = (0..<3).map { _ in UIMenu(children: []) }
         private weak var scene: UIWindowScene?
         private var state = State(), appliedState: State?
+        var modalPresented = false {
+            didSet {
+                guard modalPresented != oldValue else { return }
+                for host in hosts.allObjects { host.accessibilityElementsHidden = modalPresented }
+            }
+        }
 
         override func loadView() {
             let probe = CallbackView()
@@ -150,6 +157,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
             guard let idx = identifiers.firstIndex(of: id) else { return nil }
             let host = HostingView(index: idx, content: contents[idx])
             hosts.add(host)
+            host.accessibilityElementsHidden = modalPresented
             let item = NSUIViewToolbarItem(itemIdentifier: id, uiView: host)
             host.toolbarItem = item
             (item.autovalidates, item.isEnabled, item.isBordered, item.label, item.itemMenuFormRepresentation) =
@@ -448,6 +456,7 @@ struct PersistentPaneHost: UIViewRepresentable {
     }
     func updateUIView(_ view: Container, context: Context) {
         if view.isHidden != store.courseWorkspacePresented { view.isHidden = store.courseWorkspacePresented }
+        view.accessibilityElementsHidden = store.settingsPresented || store.courseWorkspacePresented
         view.fullScreenToolbarHeight = WeiBeiMetric.topBarHeight * textScale
         if view.window != nil { context.coordinator.attach(role, registry: registry, store: store, view: view) }
     }
@@ -548,6 +557,8 @@ struct StableDocumentWorkspace: UIViewRepresentable {
     }
 
     func updateUIView(_ view: StableDocumentSplitView, context: Context) {
+        // These UIHostingControllers are independent accessibility roots.
+        view.accessibilityElementsHidden = store.settingsPresented || store.courseWorkspacePresented
         if view.appliedAppearance != appearanceMode {
             (view.appliedAppearance, view.backgroundColor) = (appearanceMode, WeiBeiNativePalette.paper(for: appearanceMode))
         }

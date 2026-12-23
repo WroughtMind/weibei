@@ -5,6 +5,7 @@ struct AgentConnectionCardsView: View {
     @Binding var showsModelChoices: Bool
     @Binding var addingConnection: Bool
     @FocusState private var addButtonFocused: Bool
+    @AccessibilityFocusState private var addButtonAccessible: Bool
     @EnvironmentObject private var store: WorkspaceStore
     @ObservedObject private var oauthService = AgentAccountService.shared
 
@@ -35,7 +36,10 @@ struct AgentConnectionCardsView: View {
                         .padding(.vertical, 6).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).focused($addButtonFocused).accessibilityIdentifier("connection-add")
-                .onChange(of: addingConnection) { _, isAdding in if !isAdding { addButtonFocused = true } }
+                .accessibilityFocused($addButtonAccessible)
+                .onChange(of: addingConnection) { _, isAdding in
+                    if !isAdding { addButtonFocused = true; addButtonAccessible = true }
+                }
             }
             .frame(maxWidth: 460, alignment: .leading)
         }
@@ -400,6 +404,8 @@ struct AgentConnectionCardsView: View {
 }
 
 private struct ConnectionModelPicker: View {
+    @FocusState private var focused: Bool
+    @AccessibilityFocusState private var accessible: Bool
     @EnvironmentObject private var store: WorkspaceStore
     @Binding var isPresented: Bool
     let refresh: () -> Void
@@ -416,6 +422,10 @@ private struct ConnectionModelPicker: View {
         .buttonStyle(.plain)
         .help(store.agentReasoningEffort == nil ? store.ui("更换模型", "Change model") : store.ui("更换模型或调整推理强度", "Change model or reasoning effort"))
         .accessibilityIdentifier("connection-model-menu")
+        .focused($focused).accessibilityFocused($accessible)
+        .onChange(of: isPresented) { _, visible in
+            if !visible { focused = true; accessible = true }
+        }
         .anchorPreference(key: ModelChoiceAnchor.self, value: .bounds) { bounds in
             isPresented ? ModelChoiceAnchor.Source(bounds: bounds, refresh: refresh) : nil
         }

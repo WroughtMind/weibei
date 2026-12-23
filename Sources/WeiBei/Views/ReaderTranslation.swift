@@ -81,7 +81,7 @@ struct ReaderTranslationProblemView: View {
 
     var body: some View {
         let action: (String, () -> Void)? = problem.needsConnection
-            ? (offersSettings ? (store.ui("打开设置", "Open Settings"), { store.settingsPresented = true }) : nil)
+            ? (offersSettings ? (store.ui("打开设置", "Open Settings"), { store.openConnectionSettings(at: .translation) }) : nil)
             : (problem == .connectionChanged ? store.ui("用当前连接继续", "Continue with current connection") : store.ui("重试", "Try again"), retry)
         VStack(alignment: .leading, spacing: 6) {
             Text(problem.message(store.interfaceLanguage)).foregroundStyle(WeiBeiTheme.secondaryInk)

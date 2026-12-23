@@ -359,7 +359,8 @@ final class WorkspaceStore: ObservableObject {
     @Published var adaptImportedDocumentColors = true
     @Published var interfaceLanguage: WeiBeiInterfaceLanguage = .preferred
     @Published var interfaceTextScale: WeiBeiTypography.TextScale = .standard
-    enum ConnectionSetupStep { case credentials, model }
+    enum ConnectionSetupStep { case credentials, model, translation }
+    var feedbackDraft = FeedbackDraft()
     private(set) var settingsConnectionSetup: ConnectionSetupStep?
     @Published var settingsPresented = false {
         didSet { if !settingsPresented { settingsConnectionSetup = nil } }

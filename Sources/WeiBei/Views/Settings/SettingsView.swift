@@ -10,28 +10,57 @@ enum WeiBeiSettingsLayout {
     static let initialSize = CGSize(width: 900, height: 720)
 }
 
+/// Restore the invoking control only when it opened this settings session.
+struct SettingsTrigger<Control: View>: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    var step: WorkspaceStore.ConnectionSetupStep? = nil
+    @ViewBuilder var control: (@escaping () -> Void) -> Control
+    @State private var openedHere = false
+    @FocusState private var focused: Bool
+    @AccessibilityFocusState private var accessible: Bool
+
+    var body: some View {
+        control {
+            openedHere = true
+            if let step { store.openConnectionSettings(at: step) } else { store.settingsPresented = true }
+        }
+        .focused($focused).accessibilityFocused($accessible)
+        .onChange(of: store.settingsPresented) { _, presented in
+            if openedHere && !presented {
+                openedHere = false
+                focused = true
+                accessible = true
+            }
+        }
+    }
+}
+
 /// A fixed settings surface inside the workspace; it never creates a window or a Space.
 struct SettingsPanel: View {
     @EnvironmentObject private var store: WorkspaceStore
     let availableSize: CGSize
     @State private var showsModelChoices = false
     @State private var addingConnection = false
+    @State private var feedbackPresented = false
+    @AccessibilityFocusState private var settingsTitleFocused: Bool
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         VStack(spacing: 0) {
             HStack {
                 Text(store.ui("设置", "Settings")).font(.system(size: 13, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader).accessibilityFocused($settingsTitleFocused)
                 Spacer()
                 Button { store.settingsPresented = false } label: {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).frame(width: 24, height: 24).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).keyboardShortcut(showsModelChoices || addingConnection ? nil : .cancelAction)
+                .buttonStyle(.plain).keyboardShortcut(showsModelChoices || addingConnection || feedbackPresented ? nil : .cancelAction)
                 .accessibilityLabel(store.ui("关闭设置", "Close Settings")).accessibilityIdentifier("settings-panel-close")
             }
             .padding(.horizontal, 18).padding(.vertical, 8)
+            .disabled(feedbackPresented).accessibilityHidden(feedbackPresented)
             Divider().overlay(WeiBeiTheme.hairline.opacity(0.55))
-            SettingsView(showsModelChoices: $showsModelChoices, addingConnection: $addingConnection)
+            SettingsView(showsModelChoices: $showsModelChoices, addingConnection: $addingConnection, feedbackPresented: $feedbackPresented)
         }
         .frame(width: min(WeiBeiSettingsLayout.initialSize.width, availableSize.width - 32),
                height: min(WeiBeiSettingsLayout.initialSize.height, availableSize.height - 32))
@@ -47,7 +76,7 @@ struct SettingsPanel: View {
 #if targetEnvironment(macCatalyst) && WEIBEI_ACCEPTANCE_CHECKS
         .background(SettingsPanelViewportProbe())
 #endif
-        .disabled(addingConnection)
+        .disabled(addingConnection || showsModelChoices)
         .accessibilityHidden(showsModelChoices || addingConnection)
         .frame(width: availableSize.width, height: availableSize.height)
         .overlay {
@@ -55,6 +84,7 @@ struct SettingsPanel: View {
                 ZStack {
                     Color.black.opacity(0.16).ignoresSafeArea().onTapGesture { addingConnection = false }.accessibilityHidden(true)
                     AgentConnectionSetupView(isAdding: true, onConnected: { addingConnection = false }, onCancel: { addingConnection = false })
+                        .accessibilityAddTraits(.isModal)
                         .frame(maxWidth: 400)
                         .frame(height: min(360, max(1, availableSize.height - 32)), alignment: .top)
                         .padding(16)
@@ -78,9 +108,12 @@ struct SettingsPanel: View {
             }
         }
         .weiBeiChoicePanelHost()
+        .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+        .onAppear { if store.settingsConnectionSetup == nil { settingsTitleFocused = true } }
         .preferredColorScheme(store.appearanceMode.colorScheme)
         .weiBeiOnExitCommand {
-            if addingConnection { addingConnection = false }
+            if feedbackPresented { feedbackPresented = false }
+            else if addingConnection { addingConnection = false }
             else if showsModelChoices { showsModelChoices = false } else { store.settingsPresented = false }
         }
     }
@@ -98,21 +131,41 @@ private struct SettingsPanelViewportProbe: UIViewRepresentable {
 }
 #endif
 
+/// Only the user-entered text and the optional, visible version line leave the client.
+struct FeedbackDraft: Equatable {
+    var title = "", body = "", includeVersion = true
+    var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var trimmedBody: String { body.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var canSubmit: Bool { !trimmedTitle.isEmpty && !trimmedBody.isEmpty }
+    var isEmpty: Bool { trimmedTitle.isEmpty && trimmedBody.isEmpty }
+
+    func report(version: String) -> String {
+        let parts = [trimmedBody, includeVersion ? version : ""]
+        return parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    func clipboardText(version: String) -> String {
+        [trimmedTitle, report(version: version)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+}
+
 struct SettingsView: View {
     @Binding var showsModelChoices: Bool
     @Binding var addingConnection: Bool
+    @Binding var feedbackPresented: Bool
+    @FocusState private var feedbackFocus: FeedbackFocus?
+    @AccessibilityFocusState private var feedbackAccessibilityFocus: FeedbackFocus?
+    private enum FeedbackFocus { case button, title, body }
     @EnvironmentObject var store: WorkspaceStore
     @EnvironmentObject private var updateService: WeiBeiUpdateService
     var translationPreferences = ReaderTranslationPreferences()
     @State var showsTranslationConnections = false
     @StateObject var oauthService = AgentAccountService.shared
     private struct FeedbackState {
-        var presented = false, dragOffset = CGSize.zero, title = "", body = ""
+        var draft = FeedbackDraft()
         var openingID: UUID? = nil, status: String? = nil
         var busy: Bool { openingID != nil }
-        var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
-        var trimmedBody: String { body.trimmingCharacters(in: .whitespacesAndNewlines) }
-        var canSubmit: Bool { !trimmedTitle.isEmpty && !trimmedBody.isEmpty }
+        var confirmDiscard = false
     }
     private struct MigrationState {
         var pendingDestination: URL? = nil, error: String? = nil, success: String? = nil, isMigrating = false
@@ -122,6 +175,7 @@ struct SettingsView: View {
     }
 
     @AppStorage(CourseCardPalette.preferenceKey) private var courseCardSaturation = CourseCardPalette.defaultSaturation
+    @AppStorage("lastSettingsSection") private var lastSection = SettingsSection.agent
     @State private var selectedSection: SettingsSection = .agent
     @State private var showsAccentPalette = false
     @State private var shortcut = ShortcutState()
@@ -138,30 +192,42 @@ struct SettingsView: View {
         HStack(spacing: 0) {
             settingsSidebar
             Divider().overlay(WeiBeiTheme.hairline.opacity(0.55))
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
-                    switch selectedSection {
-                    case .agent: agentSettingsContent()
-                    case .interface: interfaceSettings
-                    case .shortcuts: shortcutSettings
-                    case .about: aboutSettings
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        switch selectedSection {
+                        case .agent: agentSettingsContent()
+                        case .interface: interfaceSettings
+                        case .shortcuts: shortcutSettings
+                        case .about: aboutSettings
+                        }
+                    }.padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 32)
+                }.id(selectedSection).frame(maxWidth: .infinity, maxHeight: .infinity).background(WeiBeiTheme.paper)
+                .task(id: selectedSection) {
+                    if selectedSection == .agent && store.settingsConnectionSetup == .translation {
+                        proxy.scrollTo(WorkspaceStore.ConnectionSetupStep.translation, anchor: .center)
                     }
-                }.padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 32)
-            }.id(selectedSection).frame(maxWidth: .infinity, maxHeight: .infinity).background(WeiBeiTheme.paper)
-        }
-        .overlay {
-            if feedback.presented {
-                ZStack {
-                    Rectangle().fill(.thinMaterial).opacity(0.08).background(WeiBeiTheme.chrome.opacity(0.18))
-                        .padding(.top, 30).onTapGesture(perform: dismissFeedback)
-                    feedbackSheet.offset(feedback.dragOffset).transition(WeiBeiTransition.floating)
-                        .onDisappear { (feedback.dragOffset, feedback.openingID) = (.zero, nil) }
-                        .gesture(DragGesture(minimumDistance: 5).onChanged { feedback.dragOffset = $0.translation })
-                }.transition(.opacity).weiBeiOnExitCommand(perform: dismissFeedback)
+                }
             }
         }
-        .animation(WeiBeiMotion.visibility(feedback.presented, size: .medium), value: feedback.presented)
-        .weiBeiFadeWhenReducingMotion(feedback.presented)
+        .disabled(feedbackPresented).accessibilityHidden(feedbackPresented)
+        .overlay {
+            if feedbackPresented {
+                ZStack {
+                    Rectangle().fill(.thinMaterial).opacity(0.08).background(WeiBeiTheme.chrome.opacity(0.18))
+                        .onTapGesture(perform: dismissFeedback).accessibilityHidden(true)
+                    feedbackSheet.transition(WeiBeiTransition.floating)
+                        .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+                        .onAppear {
+                            let first: FeedbackFocus = feedback.draft.trimmedTitle.isEmpty ? .title : .body
+                            feedbackFocus = first
+                            feedbackAccessibilityFocus = first
+                        }
+                }.transition(.opacity)
+            }
+        }
+        .animation(WeiBeiMotion.visibility(feedbackPresented, size: .medium), value: feedbackPresented)
+        .weiBeiFadeWhenReducingMotion(feedbackPresented)
 #if targetEnvironment(macCatalyst)
         .background {
             if let id = shortcut.recordingID { CatalystShortcutRecorder(onChord: { applyRecordedShortcut(id, chord: $0) }, onCancel: stopShortcutRecording) }
@@ -169,8 +235,16 @@ struct SettingsView: View {
 #endif
         .foregroundStyle(WeiBeiTheme.ink).modifier(WeiBeiAppearanceTransition(mode: store.appearanceMode))
         .onAppear {
-            selectedSection = .agent
+            selectedSection = store.settingsConnectionSetup == nil ? lastSection : .agent
+            feedback.draft = store.feedbackDraft
             reloadOAuthAndModels()
+        }
+        .onDisappear { store.feedbackDraft = feedback.draft }
+        .onChange(of: feedbackPresented) { _, presented in
+            guard !presented else { return }
+            feedback.openingID = nil
+            feedbackFocus = .button
+            feedbackAccessibilityFocus = .button
         }
         .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentOAuthDidSucceed)) { _ in reloadOAuthAndModels() }
         .onReceive(NotificationCenter.default.publisher(for: .weiBeiAgentCredentialsDidChange)) { note in
@@ -179,7 +253,7 @@ struct SettingsView: View {
         .onChange(of: catalogRefreshKey) { _, _ in refreshActiveModelCatalog() }
     }
 
-    private func dismissFeedback() { withAnimation(WeiBeiMotion.visibility(false, size: .medium)) { feedback.presented = false } }
+    private func dismissFeedback() { withAnimation(WeiBeiMotion.visibility(false, size: .medium)) { feedbackPresented = false } }
     private func reloadOAuthAndModels() {
         oauthService.refreshCatalog()
         refreshActiveModelCatalog()
@@ -206,7 +280,7 @@ struct SettingsView: View {
             VStack(spacing: 2) {
                 ForEach(SettingsSection.allCases) { section in
                     let active = selectedSection == section, meta = section.meta(store)
-                    Button { withAnimation(WeiBeiMotion.feedback) { selectedSection = section } } label: {
+                    Button { withAnimation(WeiBeiMotion.feedback) { lastSection = section; selectedSection = section } } label: {
                         HStack(spacing: 10) {
                             Image(systemName: meta.icon).weiBeiText(13, weight: .semibold).frame(width: 18)
                             Text(meta.title).font(.system(size: 13, weight: active ? .semibold : .medium))
@@ -218,7 +292,7 @@ struct SettingsView: View {
                             Rectangle().fill(active ? WeiBeiTheme.accent.opacity(0.82) : .clear).frame(width: 2, height: 16).padding(.leading, 1)
                         }
                     }
-                    .buttonStyle(.plain).accessibilityLabel(Text(meta.title)).accessibilityIdentifier("settings-section-\(section.rawValue)")
+                    .buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : []).accessibilityLabel(Text(meta.title)).accessibilityIdentifier("settings-section-\(section.rawValue)")
                 }
             }
             .padding(.horizontal, 12).padding(.top, 10)
@@ -610,7 +684,12 @@ struct SettingsView: View {
             }
             settingsGroup(store.ui("反馈", "Feedback")) {
                 settingsRow(title: store.ui("提交反馈", "Send Feedback"), showsBottomDivider: false) {
-                    Button(store.ui("写反馈…", "Write…")) { feedback = FeedbackState(presented: true) }.buttonStyle(WeiBeiTextActionButtonStyle(active: true))
+                    Button(feedback.draft.isEmpty ? store.ui("写反馈…", "Write…") : store.ui("继续写反馈…", "Resume Draft…")) {
+                        feedback.status = nil
+                        feedbackPresented = true
+                    }
+                    .buttonStyle(WeiBeiTextActionButtonStyle(active: true)).accessibilityIdentifier("settings-feedback")
+                    .focused($feedbackFocus, equals: .button).accessibilityFocused($feedbackAccessibilityFocus, equals: .button)
                 }
             }
             if case .failed = updateService.status {
@@ -620,45 +699,112 @@ struct SettingsView: View {
         }
     }
 
+    private var reportVersion: String {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return "魏碑 \(buildInfo.diagnosticLine) · macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+    }
+
     private var feedbackSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(store.ui("提交反馈", "Send Feedback")).weiBeiText(15, weight: .semibold).foregroundStyle(WeiBeiTheme.ink)
-            Text(store.ui("描述尽量具体。会自动附上版本与系统信息。", "Be specific. Version and system info are attached automatically."))
-                .font(.system(size: 12)).foregroundStyle(WeiBeiTheme.secondaryInk)
-            TextField("", text: $feedback.title, prompt: Text(store.ui("标题", "Title")).foregroundStyle(WeiBeiTheme.placeholderInk))
-                .textFieldStyle(.plain).weiBeiText(13).foregroundColor(WeiBeiTheme.ink).weibeiInputSurface(active: true, height: 34)
-            ZStack(alignment: .topLeading) {
-                if feedback.trimmedBody.isEmpty {
-                    Text(store.ui("发生了什么？如何复现？", "What happened? How can we reproduce it?"))
-                        .weiBeiText(13).foregroundStyle(WeiBeiTheme.placeholderInk).padding(10).allowsHitTesting(false)
-                }
-                TextEditor(text: $feedback.body).weiBeiText(13).foregroundColor(WeiBeiTheme.ink).scrollContentBackground(.hidden)
-                    .frame(minHeight: 140, maxHeight: 200).padding(6)
-            }
-            .weibeiEtchedBackground(fill: WeiBeiTheme.paperRaised.opacity(0.52), stroke: WeiBeiTheme.hairline.opacity(0.3), cornerRadius: 8)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay { RoundedRectangle(cornerRadius: 8).stroke(WeiBeiTheme.hairline.opacity(0.48), lineWidth: 1) }
-            if let status = feedback.status, !status.isEmpty { Text(status).font(.system(size: 12)).foregroundStyle(WeiBeiTheme.secondaryInk) }
             HStack {
-                Button(store.ui("取消", "Cancel")) { feedback.presented = false }.buttonStyle(WeiBeiTextActionButtonStyle()).disabled(feedback.busy)
+                Text(store.ui("反馈草稿", "Feedback Draft")).weiBeiText(16, weight: .semibold).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button { Task { await submitFeedback() } } label: {
-                    if feedback.busy { ProgressView().controlSize(.small) } else { Text(store.ui("在 GitHub 打开草稿", "Open Draft on GitHub")) }
+                Button(action: dismissFeedback) {
+                    Image(systemName: "xmark").frame(width: 26, height: 26).contentShape(Rectangle())
                 }
-                .buttonStyle(WeiBeiTextActionButtonStyle(active: true)).disabled(feedback.busy || !feedback.canSubmit)
+                .buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityIdentifier("feedback-close")
+                .accessibilityLabel(store.ui("关闭并保留草稿", "Close and keep draft"))
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField("", text: $feedback.draft.title, prompt: Text(store.ui("标题", "Title")).foregroundStyle(WeiBeiTheme.placeholderInk))
+                        .textFieldStyle(.plain).weiBeiText(13).foregroundColor(WeiBeiTheme.ink).weibeiInputSurface(active: true, height: 34)
+                        .accessibilityLabel(store.ui("标题", "Title")).accessibilityIdentifier("feedback-title")
+                        .focused($feedbackFocus, equals: .title).accessibilityFocused($feedbackAccessibilityFocus, equals: .title)
+                        .onSubmit { feedbackFocus = .body }
+                    ZStack(alignment: .topLeading) {
+                        if feedback.draft.trimmedBody.isEmpty {
+                            Text(store.ui("发生了什么？如何复现？", "What happened? How can we reproduce it?"))
+                                .weiBeiText(13).foregroundStyle(WeiBeiTheme.placeholderInk).padding(10).allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                        TextEditor(text: $feedback.draft.body).weiBeiText(13).foregroundColor(WeiBeiTheme.ink).scrollContentBackground(.hidden)
+                            .frame(height: 156).padding(6).accessibilityLabel(store.ui("反馈内容", "Report")).accessibilityIdentifier("feedback-body")
+                            .focused($feedbackFocus, equals: .body).accessibilityFocused($feedbackAccessibilityFocus, equals: .body)
+                    }
+                    .background(WeiBeiTheme.paper.opacity(0.6)).clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).stroke(WeiBeiTheme.hairline.opacity(0.48), lineWidth: 1) }
+                    Toggle(isOn: $feedback.draft.includeVersion) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(store.ui("附上版本信息", "Include version information")).weiBeiText(12, weight: .medium)
+                            Text(reportVersion).weiBeiText(11).textSelection(.enabled).foregroundStyle(WeiBeiTheme.secondaryInk)
+                        }
+                    }.toggleStyle(.switch).controlSize(.small).accessibilityIdentifier("feedback-version")
+                    Text(store.ui("关闭后草稿保留到退出魏碑。打开 GitHub 会把上述内容传给 GitHub，请先删去隐私信息，再在浏览器里确认提交。",
+                                  "Your draft stays here until you quit. Opening GitHub shares this content with GitHub. Remove private details first, then confirm submission in the browser."))
+                        .weiBeiText(11.5).foregroundStyle(WeiBeiTheme.secondaryInk).fixedSize(horizontal: false, vertical: true)
+                    if let status = feedback.status {
+                        Text(status).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(2)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 366)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { discardFeedbackButton; Spacer(minLength: 4); feedbackActions }
+                VStack(alignment: .leading, spacing: 10) { feedbackActions; discardFeedbackButton }
             }
         }
-        .padding(20).frame(width: 440).contentShape(Rectangle())
+        .onChange(of: feedback.draft) { _, _ in feedback.status = nil }
+        .confirmationDialog(store.ui("放弃这份反馈草稿？", "Discard this draft?"), isPresented: $feedback.confirmDiscard, titleVisibility: .visible) {
+            Button(store.ui("放弃草稿", "Discard Draft"), role: .destructive) {
+                feedback = FeedbackState()
+                store.feedbackDraft = FeedbackDraft()
+                dismissFeedback()
+            }
+            Button(store.ui("保留", "Keep"), role: .cancel) {}
+        }
+        .padding(20).frame(maxWidth: 500).contentShape(Rectangle())
         .weibeiFloatingPanel(cornerRadius: 12, shadowOpacity: 0.16).preferredColorScheme(store.appearanceMode.colorScheme)
+        .padding(16)
+    }
+
+    private var discardFeedbackButton: some View {
+        Button(store.ui("放弃草稿", "Discard Draft")) { feedback.confirmDiscard = true }
+            .buttonStyle(WeiBeiTextActionButtonStyle()).disabled(feedback.busy || feedback.draft.isEmpty)
+    }
+
+    private var feedbackActions: some View {
+        HStack(spacing: 14) {
+            Button(store.ui("复制报告", "Copy Report"), action: copyFeedback)
+                .buttonStyle(WeiBeiTextActionButtonStyle()).disabled(feedback.draft.isEmpty).accessibilityIdentifier("feedback-copy")
+            Button { Task { await submitFeedback() } } label: {
+                if feedback.busy { ProgressView().controlSize(.small) } else { Text(store.ui("在 GitHub 打开草稿", "Open Draft on GitHub")) }
+            }
+            .buttonStyle(WeiBeiTextActionButtonStyle(active: true)).disabled(feedback.busy || !feedback.draft.canSubmit)
+        }
+    }
+
+    private func copyFeedback() {
+        let report = feedback.draft.clipboardText(version: reportVersion)
+#if targetEnvironment(macCatalyst)
+        UIPasteboard.general.string = report
+#else
+        NSPasteboard.general.clearContents()
+        guard NSPasteboard.general.setString(report, forType: .string) else {
+            feedback.status = store.ui("复制失败，草稿已保留。", "Copy failed. Your draft is still here.")
+            return
+        }
+#endif
+        feedback.status = store.ui("报告已复制", "Report copied")
     }
 
     @MainActor
     private func submitFeedback() async {
-        let title = feedback.trimmedTitle, body = feedback.trimmedBody
-        guard !feedback.busy, !title.isEmpty, !body.isEmpty else { return }
-        let requestID = UUID(), os = ProcessInfo.processInfo.operatingSystemVersion
+        guard !feedback.busy, feedback.draft.canSubmit else { return }
+        let title = feedback.draft.trimmedTitle, fullBody = feedback.draft.report(version: reportVersion)
+        let requestID = UUID()
         (feedback.openingID, feedback.status) = (requestID, store.ui("正在打开反馈页…", "Opening the feedback page…"))
-        let fullBody = "### 说明 / Report\n\(body)\n\n### 环境 / Environment\n- 魏碑 \(buildInfo.diagnosticLine)\n- macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
         var opened = false
         if let url = WeiBeiFeedbackLink.prefilled(title: title, body: fullBody) {
 #if targetEnvironment(macCatalyst)

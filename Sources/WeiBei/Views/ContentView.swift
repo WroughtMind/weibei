@@ -98,7 +98,8 @@ struct ContentView: View {
                 }
             }
             .weiBeiChoicePanelHost()
-            .contentShape(Rectangle()).allowsHitTesting(!store.settingsPresented).accessibilityHidden(store.settingsPresented)
+            .contentShape(Rectangle()).disabled(store.settingsPresented)
+            .allowsHitTesting(!store.settingsPresented).accessibilityHidden(store.settingsPresented)
 #if targetEnvironment(macCatalyst)
             .ignoresSafeArea(.container, edges: .top)
             .background {
@@ -719,7 +720,7 @@ private struct UnifiedTopBarView: View {
 #if targetEnvironment(macCatalyst)
         let leading = toolbarContent(leftPrimaryControls), center = toolbarContent(paneToggleCluster), trailing = toolbarContent(trailingControls)
         CatalystTopBar(leading: leading, center: center, trailing: trailing, overflowMenus: toolbarOverflowMenus,
-                       isVisible: !store.courseWorkspacePresented, isFullScreen: isFullScreen, revealingUpdate: revealingUpdate)
+                       isVisible: !store.courseWorkspacePresented, isFullScreen: isFullScreen, revealingUpdate: revealingUpdate, modalPresented: store.settingsPresented)
             .allowsHitTesting(false)
             .frame(height: isFullScreen && !store.courseWorkspacePresented ? barHeight : 0)
             .overlay(alignment: .top) {
@@ -879,7 +880,7 @@ private struct UnifiedTopBarView: View {
     }
 
     private func toolbarContent<Content: View>(_ content: Content) -> AnyView {
-        AnyView(content.disabled(store.settingsPresented).foregroundStyle(WeiBeiTheme.secondaryInk)
+        AnyView(content.disabled(store.settingsPresented).accessibilityHidden(store.settingsPresented).foregroundStyle(WeiBeiTheme.secondaryInk)
             .environmentObject(store).environmentObject(updateService).environmentObject(libraryDrawer)
             .environmentObject(paneState).environmentObject(interaction).environment(\.weiBeiTextScale, textScale))
     }
@@ -975,7 +976,9 @@ private struct UnifiedTopBarView: View {
             }
             .animation(WeiBeiMotion.feedback, value: store.appearanceMode.isDark)
             WorkspacePersistStatusDot()
-            topIconButton("gearshape", help: store.ui("打开设置", "Open Settings"), actionID: "settings") { store.settingsPresented = true }
+            SettingsTrigger { open in
+                topIconButton("gearshape", help: store.ui("打开设置", "Open Settings"), actionID: "settings", action: open)
+            }
         }
         .background { WeiBeiToolbarGroupBackground() }
     }
