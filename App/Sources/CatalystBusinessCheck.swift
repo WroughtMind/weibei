@@ -774,16 +774,25 @@ enum CatalystBusinessCheck {
                 main.scrollToLatest()
                 let mathID = try unwrap(store.messages.last?.id, "wide reply")
                 await main.revealMessage(mathID)
-                func horizontal() -> [UIScrollView] {
-                    descendants(UIScrollView.self, in: main.collection).filter {
-                        $0 !== main.collection && $0.bounds.width > 1 && $0.contentSize.width > $0.bounds.width + 1 && isVisible($0, in: window)
+                func controls() -> [HorizontalScrollBar] {
+                    descendants(HorizontalScrollBar.self, in: main.collection).filter {
+                        isVisible($0, in: window) && rect(main.collection, in: window).contains(rect($0, in: window))
                     }
                 }
-                try await until("wide formula or table can scroll") { !horizontal().isEmpty }
+                try await until("wide formula or table can scroll") { !controls().isEmpty }
                 try picture("formula")
-                let wide = horizontal()
-                for item in wide {
-                    item.setContentOffset(CGPoint(x: item.contentSize.width - item.bounds.width, y: item.contentOffset.y), animated: true)
+                let bars = controls()
+                let wide = bars.compactMap(\.scroll)
+                for bar in bars {
+                    let item = try unwrap(bar.scroll, "missing scroller")
+                    let frame = rect(bar, in: window)
+                    try await sendWorkspacePointer(to: CGPoint(x: frame.maxX - 2, y: frame.maxY - 2), click: true)
+                    try await until("mouse reached end of overflowing content") { item.contentOffset.x >= item.contentSize.width - item.bounds.width - 1 }
+                    let end = item.contentOffset.x
+                    _ = try await ui("arrow-left", "SceneWindow")
+                    try await until("left arrow moves selected surface") { item.contentOffset.x < end - 1 }
+                    _ = try await ui("arrow-right", "SceneWindow")
+                    try await until("right arrow restores last term or column") { item.contentOffset.x >= end - 1 }
                 }
                 try await until("last column readable") { wide.allSatisfy { $0.contentOffset.x + $0.bounds.width >= $0.contentSize.width - 1 } }
                 try picture("overflow")

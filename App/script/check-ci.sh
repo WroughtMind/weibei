@@ -13,7 +13,8 @@ case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknow
 # Standalone safety-suite dispatch on this evidence branch only.
 if [[ "$SCENARIO" == business ]]; then
   export WEIBEI_SAFETY_TEST_MODE=1
-  stdbuf -oL -eL swift test --filter WeiBeiSafetyTests
+  mkdir -p App/Evidence
+  stdbuf -oL -eL swift test --filter WeiBeiSafetyTests 2>&1 | tee App/Evidence/ci-safety.log
   exit 0
 fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
