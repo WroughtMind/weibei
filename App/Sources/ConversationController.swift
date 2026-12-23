@@ -350,7 +350,19 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         let m = messages[path.section]
         if path.item == 0 { return usesWorkspaceChrome ? 0 : 30 }
         if path.item > m.blocks.count { return usesWorkspaceChrome ? m.auxiliaryHeight : 42 }
-        return m.blocks[path.item - 1].height + store.theme.spacings.paragraph
+        let index = path.item - 1
+        return m.blocks[index].height + spacing(after: index, in: m.blocks)
+    }
+
+    // A heading belongs to the text below it. Keep the larger pause above
+    // the heading, including when Markdown arrives in separate streaming blocks.
+    private func spacing(after index: Int, in blocks: [PreparedBlock]) -> CGFloat {
+        let normal = store.theme.spacings.paragraph
+        if index + 1 < blocks.count, case .heading = blocks[index + 1].node {
+            return normal + store.theme.spacings.headingBefore
+        }
+        if case .heading = blocks[index].node { return (normal * 0.7).rounded() }
+        return normal
     }
 
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt path: IndexPath) {
@@ -448,7 +460,9 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             _ = await store.prepare(message, width: bodyWidth)
             guard generation == scenarioGeneration, !Task.isCancelled else { return }
             initial.append(message)
-            height += message.blocks.reduce(message.auxiliaryHeight) { $0 + $1.height + store.theme.spacings.paragraph }
+            height += message.blocks.enumerated().reduce(message.auxiliaryHeight) {
+                $0 + $1.element.height + spacing(after: $1.offset, in: message.blocks)
+            }
             if height >= max(collection.bounds.height, view.bounds.height) && value.role == .user { break }
             if height >= 2 * max(collection.bounds.height, view.bounds.height) { break }
         }
@@ -1106,7 +1120,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             for (s, m) in messages.enumerated() {
                 for (i, b) in m.blocks.enumerated() {
                     if let f = collection.layoutAttributesForItem(at: IndexPath(item: i + 1, section: s))?.frame {
-                        try expect(abs(f.height - (b.height + store.theme.spacings.paragraph)) < 0.5, "收敛后列表高度与段落高度不一致")
+                        try expect(abs(f.height - (b.height + spacing(after: i, in: m.blocks))) < 0.5, "收敛后列表高度与段落高度不一致")
                     }
                 }
             }
@@ -1200,7 +1214,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         }
 
         try await check("replay_stop_complete_and_history_reading") {
-            func startAndAwaitReplay(_ msg: String) async throws {
+            @MainActor func startAndAwaitReplay(_ msg: String) async throws {
                 self.startReplay()
                 try await waitUntil(msg) { self.messages.last?.state == .streaming && (self.messages.last?.displayedRevision ?? -1) >= 2 }
             }

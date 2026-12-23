@@ -167,6 +167,18 @@ final class PDFOCRPageOverlayView: UIView {
 }
 
 struct SelectablePlainTextReader: UIViewRepresentable {
+    @Environment(\.weiBeiTextScale) private var textScale
+
+    private final class ReadingTextView: UITextView {
+        override func layoutSubviews() {
+            let edge = min(50, (bounds.width * 0.075).rounded())
+            if edge > 0, textContainerInset.left != edge {
+                textContainerInset = UIEdgeInsets(top: textContainerInset.top, left: edge, bottom: textContainerInset.bottom, right: edge)
+            }
+            super.layoutSubviews()
+        }
+    }
+
     var text: String
     var search: ReaderSearchBridge
     var appearanceMode: WeiBeiAppearanceMode
@@ -178,7 +190,7 @@ struct SelectablePlainTextReader: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextView {
-        let v = UITextView(), tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.documentTapped))
+        let v = ReadingTextView(), tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.documentTapped))
         (v.isEditable, v.isSelectable, v.backgroundColor, v.delegate, v.textContainerInset, tap.cancelsTouchesInView) =
             (false, true, .clear, context.coordinator, UIEdgeInsets(top: 50, left: 50, bottom: 50, right: 50), false)
         v.addGestureRecognizer(tap)
@@ -188,12 +200,7 @@ struct SelectablePlainTextReader: UIViewRepresentable {
             v.flatMap { v in v.closestPosition(to: CGPoint(x: v.textContainerInset.left, y: v.contentOffset.y + v.textContainerInset.top)).map { v.offset(from: v.beginningOfDocument, to: $0) } }
         }
         if let offset = readingPosition?.offset, offset > 0 {
-            DispatchQueue.main.async { [weak v] in
-                guard let v, let pos = v.position(from: v.beginningOfDocument, offset: offset) else { return }
-                v.layoutIfNeeded()
-                let inset = v.adjustedContentInset, y = v.caretRect(for: pos).minY - v.textContainerInset.top
-                v.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(y, v.contentSize.height - v.bounds.height + inset.bottom))), animated: false)
-            }
+            DispatchQueue.main.async { [weak v] in if let v { Self.restore(offset, in: v) } }
         }
         return v
     }
@@ -203,16 +210,19 @@ struct SelectablePlainTextReader: UIViewRepresentable {
         let c = context.coordinator, query = ReaderSearch.cleaned(search.query), customAccent = WeiBeiThemeRuntime.customAccent
         let sourceChanged = !Self.isSameText(c.parent.text, text), research = c.query != query || sourceChanged
         let appearanceChanged = !c.initialized || c.parent.appearanceMode != appearanceMode || c.accent != customAccent
-        let contentChanged = appearanceChanged || research || c.parent.underlineSnippets != underlineSnippets
-        (c.parent, c.initialized, c.accent, c.suppressSelection) = (self, true, customAccent, true)
+        let scaleChanged = c.initialized && c.textScale != textScale
+        let contentChanged = appearanceChanged || scaleChanged || research || c.parent.underlineSnippets != underlineSnippets
+        (c.parent, c.initialized, c.accent, c.suppressSelection, c.textScale) = (self, true, customAccent, true, textScale)
         defer { c.suppressSelection = false }
         if appearanceChanged { view.tintColor = WeiBeiNativePalette.selectionFill(for: appearanceMode) }
         let matches = research ? ReaderSearch.matches(in: text, query: query) : c.matches
         if contentChanged {
             let (sel, offset, attributed) = (view.selectedRange, view.contentOffset, styledText(matches: matches))
+            let position = scaleChanged && !sourceChanged ? readingPosition?.captureNativeOffset?() : nil
             view.attributedText = attributed
             if NSMaxRange(sel) <= attributed.length { view.selectedRange = sel }
-            if !sourceChanged { view.setContentOffset(offset, animated: false) }
+            if let position { Self.restore(position, in: view) }
+            else if !sourceChanged { view.setContentOffset(offset, animated: false) }
         }
         if c.sessionID != search.sessionID { (c.sessionID, c.searchOrigin) = (search.sessionID, nil) }
         let returned = c.returnRequest != search.returnRequest
@@ -240,9 +250,21 @@ struct SelectablePlainTextReader: UIViewRepresentable {
         }
     }
 
+    private static func restore(_ offset: Int, in view: UITextView) {
+        guard let pos = view.position(from: view.beginningOfDocument, offset: offset) else { return }
+        view.layoutIfNeeded()
+        let inset = view.adjustedContentInset, y = view.caretRect(for: pos).minY - view.textContainerInset.top
+        view.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(y, view.contentSize.height - view.bounds.height + inset.bottom))), animated: false)
+    }
+
     private func styledText(matches: [NSRange]) -> NSAttributedString {
         let accent = WeiBeiNativePalette.accent(for: appearanceMode), ns = text as NSString
-        let attr = NSMutableAttributedString(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 15, weight: .regular), .foregroundColor: WeiBeiNativePalette.ink(for: appearanceMode)])
+        let font = UIFont.monospacedSystemFont(ofSize: 15 * textScale, weight: .regular)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = (font.pointSize * 0.35).rounded()
+        let attr = NSMutableAttributedString(string: text, attributes: [
+            .font: font, .paragraphStyle: paragraph, .foregroundColor: WeiBeiNativePalette.ink(for: appearanceMode)
+        ])
         let style: [NSAttributedString.Key: Any] = [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: accent]
         for needle in underlineSnippets.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where needle.count >= 4 {
             var loc = 0
@@ -264,7 +286,7 @@ struct SelectablePlainTextReader: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: SelectablePlainTextReader, initialized = false, suppressSelection = false, query = ""
+        var parent: SelectablePlainTextReader, initialized = false, suppressSelection = false, query = "", textScale: CGFloat = 1
         var navigationRequest = 0, sessionID = 0, returnRequest = 0, index = -1, accent = WeiBeiThemeRuntime.customAccent
         var searchOrigin: (offset: CGPoint, range: NSRange)?, matches: [NSRange] = []
         private var cachedResults: [ReaderSearchResult] = []
