@@ -812,6 +812,7 @@ enum CatalystBusinessCheck {
                 try check("export_keeps_note", store.activeNoteItemID == note.id)
                 try mark("demo-stop")
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try require(!checks.values.contains("failed"), "at least one client check failed")
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
@@ -850,6 +851,9 @@ enum CatalystBusinessCheck {
                 func picture(_ name: String) throws {
                     window.layoutIfNeeded()
                     try snap(window, "demo-" + name + ".png")
+                    if let time = try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8), let start = Double(time) {
+                        result["time_" + name] = Date().timeIntervalSince1970 - start
+                    }
                 }
                 func send(_ question: String, via input: Composer, sessionID: UUID, animate: Bool = false) async throws {
                     if animate {
@@ -885,17 +889,32 @@ enum CatalystBusinessCheck {
                 try picture("chat")
                 try check("streamed_and_complete", store.messages.last?.completionState == .completed && composer.text.isEmpty)
                 let reply = try unwrap(main.messages.last, "first answer")
-                try await run([.press("chat-copy-answer")])
-                try check("plain_copy_preserved", UIPasteboard.general.string == reply.copyableText && reply.copyableText.contains("f_s") && !reply.copyableText.contains("## "))
+                func copyOnce(_ id: String, _ expected: String, _ name: String) async throws {
+                    let initial = UIPasteboard.general.changeCount
+                    _ = try await ui("press", id)
+                    do {
+                        try await checkUntil(name, "one real click copies the exact message") {
+                            UIPasteboard.general.changeCount != initial && UIPasteboard.general.string == expected
+                        }
+                    } catch {
+                        checks[name] = "failed"
+                        result["failed_" + name] = ["written": UIPasteboard.general.changeCount != initial,
+                                                     "key_window": window.isKeyWindow, "active": UIApplication.shared.applicationState == .active]
+                        try picture("copyfailure")
+                        try write("running")
+                    }
+                }
+                try require(reply.copyableText.contains("f_s") && !reply.copyableText.contains("## "), "plain answer is missing the formula")
+                try await copyOnce("chat-copy-answer", reply.copyableText, "plain_copy_preserved")
                 try picture("copy")
-                try await run([.press("chat-copy-markdown")])
-                try check("markdown_copy_preserved", UIPasteboard.general.string == reply.copyableMarkdown && reply.copyableMarkdown.contains("$$") && reply.copyableMarkdown.contains("## "))
+                try require(reply.copyableMarkdown.contains("$$") && reply.copyableMarkdown.contains("## "), "source is missing formatting")
+                try await copyOnce("chat-copy-markdown", reply.copyableMarkdown, "markdown_copy_preserved")
                 let askID = try unwrap(store.messages.first(where: { $0.role == .user })?.id, "first question")
                 await main.revealMessage(askID)
                 try await until("question wrap") { questionFits(question, in: window) }
                 try picture("question")
-                try await run([.press("chat-copy-question")])
-                try check("question_copy_preserved", UIPasteboard.general.string == question)
+                try await copyOnce("chat-copy-question", question, "question_copy_preserved")
+                try picture("copiedquestion")
                 main.scrollToLatest()
                 let next = "如果信号最高频率是 1 kHz，分别用 1.5 kHz、2 kHz 和 8 kHz 采样会发生什么？\n请列表比较这三种频率。"
                 try await send(next, via: composer, sessionID: mainID, animate: true)
@@ -1044,6 +1063,7 @@ enum CatalystBusinessCheck {
                 try await until("settings closed") { !store.settingsPresented }
                 try mark("demo-stop")
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try require(!checks.values.contains("failed"), "at least one client check failed")
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
