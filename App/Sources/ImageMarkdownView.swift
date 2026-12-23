@@ -70,6 +70,8 @@ final class ImageMarkdownView: SourceCitationMarkdownView {
             let scroll = UIScrollView(), formula = UIImageView(image: image)
             formula.tintColor = theme.colors.body
             formula.frame = CGRect(origin: .zero, size: image.size)
+            scroll.showsHorizontalScrollIndicator = false
+            scroll.showsVerticalScrollIndicator = false
             scroll.addSubview(formula)
             scroll.contentSize = image.size
             scroll.accessibilityLabel = holder.attributedStringRepresentation().string

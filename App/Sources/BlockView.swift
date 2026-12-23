@@ -177,6 +177,16 @@ final class BlockView: UIView, UITextViewDelegate {
             if !preparedLabel.isHidden { preparedLabel.preferredMaxLayoutWidth = width } else { markdown.contentWidth = width }
             let h = preparedLabel.isHidden ? markdown.boundingSize(for: width).height : preparedLabel.intrinsicContentSize.height
             installSize(width: width, height: max(24, ceil(h)))
+            // Tables and code have intrinsic heights. Reserve the track under the
+            // last row instead of covering text or using the next paragraph's gap.
+            switch record.node {
+            case .table, .codeBlock:
+                if let scroll = scrollViews(in: markdown).first(where: { $0.bounds.width > 0 && $0.contentSize.width > $0.bounds.width + 1 }) {
+                    let bottom = ceil(scroll.convert(scroll.bounds, to: self).maxY) + HorizontalScrollBar.thickness
+                    if bottom > lastHeight { installSize(width: width, height: bottom) }
+                }
+            default: break
+            }
             return lastHeight
         case .workspaceAttachment: lastHeight = max(1, record.height)
         case .card:
@@ -375,7 +385,7 @@ final class HorizontalScrollBar: UIControl {
     private let track = CALayer(), thumb = CALayer()
     private var offset: NSKeyValueObservation?, size: NSKeyValueObservation?
     private var grabOffset: CGFloat = 0
-    static let thickness: CGFloat = 8
+    static let thickness: CGFloat = 12
 
     init(_ view: UIScrollView) {
         scroll = view
@@ -400,21 +410,25 @@ final class HorizontalScrollBar: UIControl {
         guard let scroll, let host = superview else { return }
         let viewport = scroll.convert(scroll.bounds, to: host)
         let width = viewport.width, content = scroll.contentSize.width
-        isHidden = width <= 0 || content <= width + 1 || viewport.height < Self.thickness
-        guard !isHidden else { return }
+        let hidden = width <= 0 || content <= width + 1 || viewport.height < Self.thickness
+        if isHidden != hidden { isHidden = hidden }
+        guard !hidden else { return }
         let progress = min(1, max(0, scroll.contentOffset.x / (content - width)))
         let length = min(width, max(Self.thickness * 2, width * width / content))
         let ink = UIColor.label.resolvedColor(with: scroll.traitCollection)
         let h: CGFloat = isHighlighted || isFocused ? 5 : 3
         withoutLayerActions {
-            frame = CGRect(x: viewport.minX, y: viewport.maxY - Self.thickness, width: width, height: Self.thickness)
-            track.frame = CGRect(x: 0, y: bounds.height - h, width: width, height: h)
+            let y = min(viewport.maxY, host.bounds.height - Self.thickness)
+            let target = CGRect(x: viewport.minX, y: y, width: width, height: Self.thickness)
+            if frame != target { frame = target }
+            track.frame = CGRect(x: 0, y: floor((bounds.height - h) / 2), width: width, height: h)
             thumb.frame = CGRect(x: progress * (width - length), y: 0, width: length, height: h)
             (track.cornerRadius, thumb.cornerRadius) = (h / 2, h / 2)
             track.backgroundColor = ink.withAlphaComponent(0.08).cgColor
             thumb.backgroundColor = ink.withAlphaComponent(isHighlighted || isFocused ? 0.62 : 0.34).cgColor
         }
-        accessibilityValue = "\(Int((100 * progress).rounded()))%"
+        let value = "\(Int((100 * progress).rounded()))%"
+        if accessibilityValue != value { accessibilityValue = value }
     }
 
     @objc private func hover(_ recognizer: UIHoverGestureRecognizer) {

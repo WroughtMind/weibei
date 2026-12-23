@@ -96,10 +96,10 @@ struct CatalystConversationView: View {
             controller.hoverTitleScale = parent.hasHoverTitle ? workspace.interfaceTextScale.multiplier : nil
             (controller.reduceMotion, controller.selectionActionTextScale, controller.isFloatingConversation, controller.reservesReplySpace,
              controller.workspaceBodyWidth, controller.readingMessageChanged, controller.contentHeightChanged, controller.interfaceLanguage,
-             controller.view.backgroundColor, wideTypography) =
+             wideTypography) =
                 (reduceMotion, workspace.interfaceTextScale.multiplier, floatingID != nil, floatingID == nil,
-                 parent.bodyWidth, parent.onReadingMessage, parent.onContentHeight, workspace.interfaceLanguage, .clear, parent.wideTypography)
-            let fontSize = (floatingID != nil ? AgentChatLayoutMetrics.floatingBodyFontSize : (parent.wideTypography ? 16.0 : 15.0))
+                 parent.bodyWidth, parent.onReadingMessage, parent.onContentHeight, workspace.interfaceLanguage, parent.wideTypography)
+            let fontSize = (floatingID != nil ? AgentChatLayoutMetrics.floatingBodyFontSize : (parent.wideTypography ? AgentChatLayoutMetrics.wideBodyFontSize : 15.0))
                 * workspace.interfaceTextScale.multiplier
             let nextTheme = ThemeKey(fontSize: fontSize, appearance: workspace.appearanceMode, customAccent: customAccent)
             var appearanceChanged = false

@@ -600,11 +600,16 @@ private final class AgentPaneWidthRelay {
 }
 
 enum AgentChatLayoutMetrics {
-    static let wideMaxWidth: CGFloat = 960, wideTypographyMinContentWidth: CGFloat = 620
+    static let wideTypographyMinContentWidth: CGFloat = 620
+    static let wideBodyFontSize: CGFloat = 16
+    // Keep the composer and the reply on the same reading measure at every text size.
+    static func readingWidth(_ scale: CGFloat) -> CGFloat { (46 * wideBodyFontSize * scale).rounded() }
     static let compactSideGutter: CGFloat = 12, wideSideGutter: CGFloat = 28
     static let composerHeight: CGFloat = 44, composerFontSize: CGFloat = 15
     static let floatingBodyFontSize: CGFloat = 13.5, floatingUserFontSize: CGFloat = 13.5
-    static func contentWidth(availableWidth: CGFloat, wide: Bool) -> CGFloat { min(max(availableWidth - (wide ? wideSideGutter : compactSideGutter) * 2, 1), wideMaxWidth) }
+    static func contentWidth(availableWidth: CGFloat, wide: Bool, scale: CGFloat) -> CGFloat {
+        min(max(availableWidth - (wide ? wideSideGutter : compactSideGutter) * 2, 1), readingWidth(scale))
+    }
 }
 
 struct AgentPaneView: View {
@@ -640,8 +645,8 @@ struct AgentPaneView: View {
         GeometryReader { paneGeo in
             let liveWidth = max(paneGeo.size.width, 1)
             let railOnly = ContentRailMetrics.isRailOnly(availableWidth: liveWidth, allowed: !wide)
-            let contentWidth = AgentChatLayoutMetrics.contentWidth(availableWidth: liveWidth, wide: wide)
-            let markdownWidth = AgentChatLayoutMetrics.contentWidth(availableWidth: ui.heldWidth ?? agentPaneWidth, wide: wide)
+            let contentWidth = AgentChatLayoutMetrics.contentWidth(availableWidth: liveWidth, wide: wide, scale: textScale)
+            let markdownWidth = AgentChatLayoutMetrics.contentWidth(availableWidth: ui.heldWidth ?? agentPaneWidth, wide: wide, scale: textScale)
 #if targetEnvironment(macCatalyst)
             let typographyWidth = ui.widthMotionActive ? markdownWidth : contentWidth
 #else
@@ -697,7 +702,7 @@ struct AgentPaneView: View {
                                 store.submitAgentDraft(sessionID: sessionID)
                             }
                         }
-                        .weiBeiText(AgentChatLayoutMetrics.composerFontSize).frame(maxWidth: AgentChatLayoutMetrics.wideMaxWidth, alignment: .bottom)
+                        .weiBeiText(AgentChatLayoutMetrics.composerFontSize).frame(maxWidth: AgentChatLayoutMetrics.readingWidth(textScale), alignment: .bottom)
                         .padding(.top, 4).padding(.bottom, 12).frame(maxWidth: .infinity)
                         .accessibilityElement(children: .contain).accessibilityIdentifier(wide ? "agent-input-tray-wide" : "agent-input-tray-compact")
                         .background(WeiBeiTheme.paper).zIndex(1).offset(y: initialOffset)
@@ -832,7 +837,7 @@ struct AgentPaneView: View {
                             AgentBubble(message: message, liveStreamingText: liveText, liveActivityText: message.completionState == .generating ? liveActivity : nil,
                                         isStreaming: isStreaming, isChatWideTypography: wide || contentWidth >= AgentChatLayoutMetrics.wideTypographyMinContentWidth)
                         }
-                        .frame(maxWidth: AgentChatLayoutMetrics.wideMaxWidth, alignment: message.role == .user ? .trailing : .leading)
+                        .frame(maxWidth: AgentChatLayoutMetrics.readingWidth(textScale), alignment: message.role == .user ? .trailing : .leading)
                         .frame(maxWidth: .infinity, alignment: .center).id(message.id).transition(WeiBeiTransition.message)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                             AgentFinalizedMarkdownHeightCache.store($0, for: AgentFinalizedMarkdownHeightCache.cacheKey(
@@ -854,7 +859,7 @@ struct AgentPaneView: View {
                 }
                 if store.isAgentRunningInActiveChat && !store.hasPersistedGeneratingAgentReply {
                     AgentLiveResponse(streaming: store.agentStreaming, isChatWideTypography: comfy)
-                        .frame(maxWidth: AgentChatLayoutMetrics.wideMaxWidth, alignment: .leading).frame(maxWidth: .infinity, alignment: .center).transition(WeiBeiTransition.message)
+                        .frame(maxWidth: AgentChatLayoutMetrics.readingWidth(textScale), alignment: .leading).frame(maxWidth: .infinity, alignment: .center).transition(WeiBeiTransition.message)
                 }
                 Color.clear.frame(height: wide ? 16 : 12).id(bottomAnchorID).background { AgentScrollDistanceProbe { handleScrollMetrics($0, proxy: proxy) } }
             }
@@ -864,7 +869,7 @@ struct AgentPaneView: View {
     }
 
     private func handleScrollMetrics(_ m: AgentScrollMetrics, proxy: ScrollViewProxy) {
-        let width = AgentChatLayoutMetrics.contentWidth(availableWidth: ui.heldWidth ?? agentPaneWidth, wide: usesWideChatLayout)
+        let width = AgentChatLayoutMetrics.contentWidth(availableWidth: ui.heldWidth ?? agentPaneWidth, wide: usesWideChatLayout, scale: textScale)
         let next = AgentMessageViewportWindow.placeholderIDs(
             enabled: AgentChatOffscreenUnloadFlag.isEnabled, messages: Array(visibleMessages), layoutWidth: width,
             wideTypography: usesWideChatLayout || width >= AgentChatLayoutMetrics.wideTypographyMinContentWidth,
