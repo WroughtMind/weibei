@@ -2466,7 +2466,13 @@ private struct AgentMessageMarkdownText: View {
             let handler = MarkdownImageSchemeHandler()
             handler.update(markdownBaseURLString: store.currentMarkdownBaseURL?.absoluteString ?? "", attachmentDirectory: store.currentAttachmentDirectory,
                            appearanceMode: store.appearanceMode, interfaceLanguage: store.interfaceLanguage)
-            if let imageURL = handler.validatedLocalImageURL(source: url.absoluteString) { _ = CatalystDesktopWindow.shared.open(imageURL) }
+            Task { @MainActor in
+                if let imageURL = await handler.validatedLocalImageURL(source: url.absoluteString) {
+                    _ = CatalystDesktopWindow.shared.open(imageURL)
+                } else {
+                    store.showTransientNoteStatus(store.ui("图片无法读取，请检查文件位置。", "The image could not be read. Check its location."))
+                }
+            }
         }
     }
 #endif
