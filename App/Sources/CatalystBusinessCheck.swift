@@ -1385,8 +1385,10 @@ enum CatalystBusinessCheck {
         let line = try unwrap(imageLine(at: 210), "missing PDF text")
         let native = try unwrap(page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine().first { $0.string?.contains("NATIVE BODY") == true }, "missing PDF text")
 
-        func dragAndCopy(_ r: CGRect, containing expected: String) async throws {
-            let coords = [r.minX + 1, r.midY, r.width - 2, 0].map { String(Double($0)) }.joined(separator: ",")
+        func dragAndCopy(_ r: CGRect, containing expected: String, reverse: Bool = false) async throws {
+            let start = reverse ? r.maxX - 1 : r.minX + 1
+            let end = reverse ? r.minX - 1 : r.maxX - 1
+            let coords = [start, r.midY, end - start, 0].map { String(Double($0)) }.joined(separator: ",")
             _ = try await ui("drag-window-point", "SceneWindow", value: coords)
             do {
                 try await until("PDF drag selected \(expected)") { selected.contains(expected) && selectedPage == 1 }
@@ -1409,6 +1411,7 @@ enum CatalystBusinessCheck {
         try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
         try await dragAndCopy(rect(title, in: window), containing: chineseTitle)
         _ = try await ui("screenshot", "Selected Chinese image title")
+        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT", reverse: true)
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {
