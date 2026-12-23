@@ -913,6 +913,12 @@ enum CatalystBusinessCheck {
                 await main.revealMessage(askID)
                 try await until("question wrap") { questionFits(question, in: window) }
                 try picture("question")
+                let titleProbe = try unwrap(first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "CHAT-title-hover" && !$0.bounds.isEmpty }, "hover title")
+                let textView = try unwrap(first(UITextView.self, in: window) { $0.accessibilityIdentifier == "chat-question-text" && $0.text == question }, "question")
+                result["question_and_title_y"] = [Double(rect(textView, in: window).minY), Double(rect(titleProbe, in: window).maxY)]
+                if rect(textView, in: window).minY < rect(titleProbe, in: window).maxY {
+                    checks["question_clear_of_title"] = "failed"
+                } else { try check("question_clear_of_title", true) }
                 try await copyOnce("chat-copy-question", question, "question_copy_preserved")
                 try picture("copiedquestion")
                 main.scrollToLatest()
@@ -978,10 +984,21 @@ enum CatalystBusinessCheck {
                     try await sendWorkspacePointer(to: CGPoint(x: frame.maxX - 2, y: frame.maxY - 2), click: true)
                     try await until("mouse reached end of overflowing content") { item.contentOffset.x >= item.contentSize.width - item.bounds.width - 1 }
                     let end = item.contentOffset.x
-                    _ = try await ui("arrow-left", "SceneWindow")
-                    try await until("left arrow moves selected surface") { item.contentOffset.x < end - 1 }
-                    _ = try await ui("arrow-right", "SceneWindow")
-                    try await until("right arrow restores last term or column") { item.contentOffset.x >= end - 1 }
+                    let keyCheck = "native_keys_\(Int(frame.maxY))"
+                    result[keyCheck + "_focus"] = bar.isFirstResponder
+                    try write("running")
+                    do {
+                        try require(bridge.postWorkspaceArrowForCheck(left: true), "left arrow not posted")
+                        try await until("left arrow moves selected surface", seconds: 4) { item.contentOffset.x < end - 1 }
+                        try require(bridge.postWorkspaceArrowForCheck(left: false), "right arrow not posted")
+                        try await until("right arrow restores last term or column", seconds: 4) { item.contentOffset.x >= end - 1 }
+                        try check(keyCheck, true)
+                    } catch {
+                        checks[keyCheck] = "failed"
+                        result[keyCheck + "_error"] = error.localizedDescription
+                        try write("running")
+                        if item.contentOffset.x < end - 1 { try await sendWorkspacePointer(to: CGPoint(x: frame.maxX - 2, y: frame.maxY - 2), click: true) }
+                    }
                 }
                 try await until("last column readable") { wide.allSatisfy { $0.contentOffset.x + $0.bounds.width >= $0.contentSize.width - 1 } }
                 try picture("overflow")
@@ -1552,6 +1569,11 @@ enum CatalystBusinessCheck {
         } catch {
             recordFailureDiagnostics(error: error, store: store, root: root, result: &result)
             try? write("failed")
+            let capture = LabMetrics.directory
+            if FileManager.default.fileExists(atPath: capture.appendingPathComponent("demo-running").path) {
+                try? Data().write(to: capture.appendingPathComponent("demo-stop"))
+                try? await until("failure capture finalized", seconds: 10) { FileManager.default.fileExists(atPath: capture.appendingPathComponent("demo-done").path) }
+            }
             store.showImportantOperationError("候选业务检查失败：\(error.localizedDescription)")
             exitIfRequested(1)
         }

@@ -256,10 +256,6 @@ final class OnboardingUITests: XCTestCase {
             case "select-all-and-paste":
                 app.typeKey("a", modifierFlags: .command)
                 app.typeKey("v", modifierFlags: .command)
-            case "arrow-left":
-                app.typeKey(.leftArrow, modifierFlags: [])
-            case "arrow-right":
-                app.typeKey(.rightArrow, modifierFlags: [])
             case "escape-key":
                 app.typeKey(.escape, modifierFlags: [])
             case "type-tab":

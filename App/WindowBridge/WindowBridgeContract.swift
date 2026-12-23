@@ -31,6 +31,7 @@ import Foundation
     @MainActor func setWorkspaceFullScreenForCheck(_ enabled: Bool) -> Bool
     @MainActor func fullScreenWindowStateForCheck() -> [String: Bool]
     @MainActor func fullScreenWindowDiagnosticsForCheck() -> [[String: String]]
+    @MainActor func postWorkspaceArrowForCheck(left: Bool) -> Bool
     @MainActor func postWorkspaceMoveForCheck(_ point: CGPoint) -> Bool
     @MainActor func postToolbarHoverForCheck(toolbar: NSObject, inside: Bool) -> [String: String]
     @MainActor func toolbarAutoHideStateForCheck(toolbar: NSObject) -> [String: String]

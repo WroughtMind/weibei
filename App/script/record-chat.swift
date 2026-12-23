@@ -29,7 +29,7 @@ final class Recording: NSObject, SCRecordingOutputDelegate {
         cfg.sourceRect = CGRect(origin: .zero, size: window.frame.size)
         cfg.width = Int(cfg.sourceRect.width)/2*2
         cfg.height = Int(cfg.sourceRect.height)/2*2
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 24)
         cfg.showsCursor = true
         let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: cfg, delegate: nil)
         let opts = SCRecordingOutputConfiguration()

@@ -189,6 +189,19 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
             && postMouse(.leftMouseUp, in: win, at: loc, time: now + 0.01, num: distinctUp ? num + 1 : num, clicks: 1)
     }
 
+    @MainActor func postWorkspaceArrowForCheck(left: Bool) -> Bool {
+        guard isBusinessCheck, let win = workspaceWindow(), win.isKeyWindow else { return false }
+        let text = left ? "\u{f702}" : "\u{f703}"
+        for kind in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: [.numericPad, .function],
+                                              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber,
+                                              context: nil, characters: text, charactersIgnoringModifiers: text,
+                                              isARepeat: false, keyCode: left ? 123 : 124) else { return false }
+            NSApp.postEvent(event, atStart: false)
+        }
+        return true
+    }
+
     @MainActor func postWorkspaceMoveForCheck(_ point: CGPoint) -> Bool {
         guard isBusinessCheck, let win = workspaceWindow() else { return false }
         return postMouse(.mouseMoved, in: win, at: NSPoint(x: point.x, y: win.frame.height - point.y))
