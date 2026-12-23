@@ -25,6 +25,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.partition("?")[0]
+        if path == "/v1/local-tls-port":
+            data = str(https_server.server_port).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path in {"/v1/publish-update", "/v1/finish-download"}:
             (feed_ready if path.endswith("publish-update") else download_ready).set()
             self.send_response(204)
@@ -159,6 +166,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+import os, subprocess, ssl, threading
+if os.environ.get("WEIBEI_ACCEPTANCE_SCENARIO") == "picker":
+    key = args.output / "local-test-key.pem"
+    cert = args.output / "local-test-cert.pem"
+    subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
+                    "-subj", "/CN=localhost", "-keyout", str(key), "-out", str(cert)], check=True)
+    https_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    https_server.socket = ctx.wrap_socket(https_server.socket, server_side=True)
+    key.unlink()
+    cert.unlink()
+    threading.Thread(target=https_server.serve_forever,daemon=True).start()
 endpoint = f"http://127.0.0.1:{server.server_port}/v1"
 (args.output / "endpoint.txt").write_text(endpoint)
 print(endpoint, flush=True)

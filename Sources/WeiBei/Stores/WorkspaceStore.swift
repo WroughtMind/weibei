@@ -3904,7 +3904,7 @@ final class WorkspaceStore: ObservableObject {
         guard activeAgentRequestID == requestID, activeAgentReplyMessageID == messageID, activeAgentReplyChatID == chatID, sessionMessage(id: messageID, in: chatID)?.completionState == .generating else { return }
         let updated = updateAgentMessage(messageID, in: chatID) {
             if !latestAgentStreamingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { $0.text = latestAgentStreamingText }
-            if $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let fallbackText { $0.text = fallbackText }
+            if let fallbackText, $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || Self.isAgentFailureMessage($0.text) { $0.text = fallbackText }
             ($0.completionState, $0.failureKind) = (.interrupted, kind)
         }
         if restoreDraft, let question = updated?.retryQuestion { restoreComposerDraftIfEmpty(question, for: chatID) }

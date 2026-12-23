@@ -300,6 +300,7 @@ struct AgentConnectionCardsView: View {
         case .superseded: ""
         case .http(let status): store.ui("服务商返回 \(status)", "The provider returned \(status)")
         case .offline: store.ui("网络没有连上", "The network did not connect")
+        case .secureConnection(let kind): kind.title(language: store.interfaceLanguage) + store.ui("。", ". ") + kind.guidance(language: store.interfaceLanguage)
         case .unreadable: store.ui("连上了，但没有读到模型名单", "Connected, but the model list was unreadable")
         }
     }

@@ -622,6 +622,56 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "picker" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.interfaceLanguage = .chinese
+                store.appearanceStyle = .paperInk
+                store.appearancePreference = .light
+                store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+                store.focus(.agent)
+                _ = store.createStudySession(courseID: nil)
+                let (portBytes, _) = try await URLSession.shared.data(from: URL(string: endpoint + "/local-tls-port")!)
+                let port = try unwrap(Int(String(decoding: portBytes, as: UTF8.self)), "missing testing endpoint")
+                let service = "https://127.0.0.1:\(port)/v1"
+                store.setAgentProviderID(.custom)
+                store.updateAgentBaseURL(service)
+                store.setAgentAuthMethod(.apiKey)
+                store.updateModelName("catalyst-local-check")
+                try require(AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .custom, baseURL: service), "fixture credential")
+                try await until("isolated chat ready") { conversation()?.view.window != nil && AgentProviderReadiness.isReadyToChat(for: store) }
+                let window = try unwrap(conversation()?.view.window, "missing conversation window")
+                try await until("input ready") { first(Composer.self, in: window) { $0.bounds.height > 0 } != nil }
+                let composer = try unwrap(first(Composer.self, in: window) { $0.bounds.height > 0 }, "missing input")
+                let path = LabMetrics.directory
+                try Data().write(to: path.appendingPathComponent("demo-start"))
+                try await until("screen recording started") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                let question = "这条公式是怎么推导出来的？"
+                for n in 1...question.count {
+                    setComposer(composer, text: String(question.prefix(n)))
+                    try await Task.sleep(for: .milliseconds(80))
+                }
+                try await until("draft ready") { store.pendingComposerDraft == question }
+                try await Task.sleep(for: .milliseconds(550))
+                submitComposer(composer)
+                try await until("connection returned an error") { store.messages.last?.failureKind != nil && !store.isAgentRunningInActiveChat }
+                result["chat_failure"] = store.messages.last?.failureKind?.rawValue ?? ""
+                try await Task.sleep(for: .milliseconds(1300))
+                try snap(window, "demo-chat.png")
+                try await Task.sleep(for: .milliseconds(1800))
+                try check("rejected_untrusted_local_certificate", store.messages.last?.failureKind == .certificateRejected && store.messages.last?.retryQuestion == question)
+                try await clickToolbar("gearshape")
+                try await waitForControl("connection-probe")
+                try await until("probe idle") { !AgentAccountService.shared.isRefreshingModels }
+                try await run([.press("connection-probe")])
+                try await until("probe failed") { AgentAccountService.shared.modelListFailure != nil && !AgentAccountService.shared.isRefreshingModels }
+                try await Task.sleep(for: .milliseconds(1500))
+                try snap(window, "demo-settings.png")
+                try Data().write(to: path.appendingPathComponent("demo-stop"))
+                try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try check("rejected_probe_certificate", AgentAccountService.shared.modelListFailure == .secureConnection(.certificateRejected))
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "toolbar" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 try await until("the workspace owns its document window") {
