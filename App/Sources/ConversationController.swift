@@ -38,6 +38,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
     private var selectionCopyFeedbackTask: Task<Void, Never>?, pendingChanges: [String: PreparedBlock] = [:], convergence: WidthConvergence?, dragAnchor: Anchor?
     private(set) var messages: [LabMessage] = [], followsLatest = true, bodyWidth: CGFloat = 680, jumpToLatestAppearance: WeiBeiAppearanceMode = .paper
     var maximumBodyWidth: CGFloat = 760
+    var hoverTitleScale: CGFloat? { didSet { if hoverTitleScale != oldValue { viewIfLoaded?.setNeedsLayout() } } }
     var workspaceBodyWidth: CGFloat? { didSet { if workspaceBodyWidth != oldValue { viewIfLoaded?.setNeedsLayout() } } }
     var selectionActionTextScale: CGFloat = 1 { didSet { if isViewLoaded, selectionActionTextScale != oldValue { updateSelectionActionsAppearance() } } }
 
@@ -157,7 +158,9 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         super.viewDidLayoutSubviews()
         let width = view.bounds.width
         guard width > 0 else { return }
-        let topInset = usesWorkspaceChrome && !isFloatingConversation ? view.safeAreaInsets.top : 0, topInsetChanged = flow.topInset != topInset
+        let topInset = usesWorkspaceChrome && !isFloatingConversation
+            ? CatalystPaneToolbarPlacement.contentInset(in: view, titleScale: hoverTitleScale) : 0
+        let topInsetChanged = flow.topInset != topInset
         if topInsetChanged { flow.topInset = topInset }
         let nextWidth = min(width, usesWorkspaceChrome ? (workspaceBodyWidth ?? max(1, min(960, width - 24))) : max(240, min(maximumBodyWidth, width - 56)))
         let widthChanged = nextWidth != bodyWidth, resized = widthChanged || laidOutWidth != width
