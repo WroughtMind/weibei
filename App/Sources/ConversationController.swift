@@ -392,9 +392,9 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
                 _ = await store.prepare(message, width: bodyWidth)
                 guard !Task.isCancelled, generation == scenarioGeneration else { return }
             }
-            withAnchoredLayout { [self] _ in
-                messages.insert(contentsOf: incoming, at: 0)
-                UIView.performWithoutAnimation { collection.performBatchUpdates { collection.insertSections(IndexSet(integersIn: 0..<incoming.count)) } }
+            withAnchoredLayout { _ in
+                self.messages.insert(contentsOf: incoming, at: 0)
+                UIView.performWithoutAnimation { self.collection.performBatchUpdates { self.collection.insertSections(IndexSet(integersIn: 0..<incoming.count)) } }
             }
             (earlier, preparation) = (start, nil)
             done?()
@@ -468,7 +468,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         let started = CACurrentMediaTime()
         defer { metrics.record("workspace_format_ms", (CACurrentMediaTime() - started) * 1000) }
         let m = LabMessage(id: value.id.uuidString, author: value.role == .user ? "你" : "魏碑", markdown: value.text)
-        (m.markdown, m.original, m.state) = (formattedMarkdown(value, memo: m.markdownMemo), value, value.completionState == .completed ? .complete : .stopped)
+        (m.markdown, m.original, m.state) = (formattedMarkdown(value, memo: m.markdownMemo), value, .init(value.completionState))
         return m
     }
 
@@ -485,12 +485,12 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         messages.forEach { $0.blocks.filter { !$0.imageSources.isEmpty }.forEach(contentChanged) }
     }
 
-    func display(_ value: AgentMessage, streaming: Bool) async {
+    func display(_ value: AgentMessage) async {
         let generation = scenarioGeneration
         if let message = messages.last(where: { $0.id == value.id.uuidString }) {
             let old = message.blocks, markdown = formattedMarkdown(value, memo: message.markdownMemo)
             if message.markdown != markdown { (message.markdown, message.revision) = (markdown, message.revision + 1) }
-            (message.original, message.state) = (value, streaming ? .streaming : (value.completionState == .completed ? .complete : .stopped))
+            (message.original, message.state) = (value, .init(value.completionState))
             if message.displayedRevision != message.revision || message.preparedTheme != store.themeRevision {
                 guard await store.prepare(message, width: bodyWidth), generation == scenarioGeneration else { return }
                 applyBlocks(message, previous: old)
@@ -498,7 +498,6 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             refreshFooter(message)
         } else {
             let message = renderMessage(value)
-            if streaming { message.state = .streaming }
             _ = await store.prepare(message, width: bodyWidth)
             guard generation == scenarioGeneration else { return }
             messages.append(message)
@@ -665,17 +664,17 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             let changes = pendingChanges
             pendingChanges.removeAll()
             changeScheduled = false
-            withAnchoredLayout { [self] _ in
-                for block in changes.values where messages.contains(where: { $0.blocks.contains(where: { $0 === block }) }) {
+            withAnchoredLayout { _ in
+                for block in changes.values where self.messages.contains(where: { $0.blocks.contains(where: { $0 === block }) }) {
                     block.width = 0
-                    let body = store.view(for: block, width: bodyWidth)
+                    let body = self.store.view(for: block, width: self.bodyWidth)
                     if case .markdown = block.kind {
                         body.markdown.invalidateInlineDecoration()
                         body.markdown.applySourceCitations()
                     }
-                    block.height = body.measure(width: bodyWidth)
+                    block.height = body.measure(width: self.bodyWidth)
                 }
-                flow.invalidateLayout()
+                self.flow.invalidateLayout()
             }
         }
     }
@@ -873,7 +872,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             (answer.state, layoutTransaction) = (.streaming, true)
             let first = messages.count
             messages.append(contentsOf: [q, answer])
-            UIView.performWithoutAnimation { collection.performBatchUpdates { collection.insertSections(IndexSet(integersIn: first..<messages.count)) } }
+            UIView.performWithoutAnimation { self.collection.performBatchUpdates { self.collection.insertSections(IndexSet(integersIn: first..<self.messages.count)) } }
             collection.layoutIfNeeded()
             scrollToLatest()
             layoutTransaction = false
@@ -1177,7 +1176,8 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             await anchored.showSession(turn)
             let qTop = itemMinY(2) - anchored.flow.sectionInset.top
             try expect(abs(anchored.collection.contentOffset.y - qTop) < 1, "发送问题后没有留出回答空间")
-            await anchored.display(AgentMessage(role: .assistant, text: "短回答保持原位。", source: nil, completionState: .generating), streaming: true)
+            let partial = AgentMessage(role: .assistant, text: "短回答保持原位。", source: nil, completionState: .generating)
+            await anchored.display(partial)
             try expect(abs(anchored.collection.contentOffset.y - qTop) < 1, "短回答把问题顶出了原位")
             anchored.flow.topInset = 40
             anchored.flow.invalidateLayout()
@@ -1188,14 +1188,21 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             let revealed = itemMinY(2) - anchored.collection.contentOffset.y
             try expect(revealed >= anchored.flow.topInset - 1 && revealed <= anchored.flow.topInset + anchored.flow.sectionInset.top + 1
                 && anchored.collection.adjustedContentInset.top == 0, "跳转位置或顶部内边距异常")
+            turn.messages.append(partial)
+            await anchored.showSession(turn)
+            try expect(anchored.messages.last?.state == .streaming, "切回仍在生成的对话时错误地显示了已停止")
+            var finished = partial
+            finished.completionState = .completed
+            await anchored.display(finished)
+            try expect(anchored.messages.last?.state == .complete, "没有新字符的流式结束仍须刷新状态")
             message.state = .stopped
             try expect(message.blocks[0] === first, "停止时重建了正文")
         }
 
         try await check("replay_stop_complete_and_history_reading") {
             func startAndAwaitReplay(_ msg: String) async throws {
-                startReplay()
-                try await waitUntil(msg) { messages.last?.state == .streaming && (messages.last?.displayedRevision ?? -1) >= 2 }
+                self.startReplay()
+                try await waitUntil(msg) { self.messages.last?.state == .streaming && (self.messages.last?.displayedRevision ?? -1) >= 2 }
             }
             try await startAndAwaitReplay("固定重放没有进入真实输出路径")
             scrollToMidHistory()

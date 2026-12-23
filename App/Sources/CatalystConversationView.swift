@@ -241,7 +241,7 @@ struct CatalystConversationView: View {
                         // Streaming tick fast path: update only the active message; no Set or Dict rebuild.
                         if previous[sid] != msg {
                             previous[sid] = msg
-                            await controller.display(msg, streaming: msg.completionState == .generating)
+                            await controller.display(msg)
                         }
                     } else {
                         controller.updateSavedHistory(session.messages)
@@ -255,7 +255,7 @@ struct CatalystConversationView: View {
                             guard !Task.isCancelled else { break }
                             let isNew = previous[v.id] == nil
                             previous[v.id] = v
-                            if loaded.contains(v.id.uuidString) || isNew { await controller.display(v, streaming: v.completionState == .generating) }
+                            if loaded.contains(v.id.uuidString) || isNew { await controller.display(v) }
                         }
                     }
                     if self.refreshAppearance {

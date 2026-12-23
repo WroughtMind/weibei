@@ -23,8 +23,13 @@ struct GlobalSearchOutcome: Sendable {
 
 struct ChatSearch {
     let sessionID: UUID, query: String, messageIDs: [UUID]
-    var index = 0
-    var messageID: UUID { messageIDs[index] }
+    private(set) var index = 0
+    var messageID: UUID? { messageIDs.indices.contains(index) ? messageIDs[index] : nil }
+
+    mutating func move(by offset: Int) {
+        let target = index + offset
+        if messageIDs.indices.contains(target) { index = target }
+    }
 }
 
 extension WorkspaceStore {
@@ -60,10 +65,12 @@ extension WorkspaceStore {
         }
         let (unaffiliatedLabel, commonLabel) = (ui("通用资料", "General materials"), ui("通用", "Common"))
         var chatResults: CourseSearchKernelOutcome?
+        // Draw open documents, titles and resident chats before reading any history files.
+        var memoryOnly = onProgress != nil && sessions.contains { $0.messages.isEmpty }
         while !Task.isCancelled {
             let search = await runCourseSearchKernel(itemInputs: itemInputs, sessions: sessions, query: query,
                                                      chatDetail: ui("%d 条消息", "%d messages"), prior: chatResults,
-                                                     waitForInitialResults: onProgress == nil)
+                                                     waitForInitialResults: onProgress == nil, memoryOnly: memoryOnly)
             guard !Task.isCancelled else { break }
             lastCourseHomeSearchRanOnMainThread = search.ranOnMainThread
             let hits = search.results.map { result -> GlobalSearchHit in
@@ -74,7 +81,13 @@ extension WorkspaceStore {
             }
             let ordered = hits.filter(\.isCurrentCourse) + hits.filter { !$0.isCurrentCourse }
             let outcome = GlobalSearchOutcome(hits: Array(ordered.prefix(max(0, resultLimit ?? ordered.count))), availability: search.availability)
-            guard let onProgress, search.stillIndexing else { return outcome }
+            guard let onProgress else { return outcome }
+            if memoryOnly {
+                onProgress(GlobalSearchOutcome(hits: outcome.hits, availability: .indexing))
+                memoryOnly = false
+                continue
+            }
+            guard search.stillIndexing else { return outcome }
             onProgress(outcome)
             chatResults = search
             do { try await Task.sleep(for: .seconds(1)) } catch { break }
@@ -131,7 +144,7 @@ extension WorkspaceStore {
 
     private func runCourseSearchKernel(
         itemInputs: [CourseSearchItemInput], sessions: [StudySession], query: String,
-        chatDetail: String, prior: CourseSearchKernelOutcome?, waitForInitialResults: Bool
+        chatDetail: String, prior: CourseSearchKernelOutcome?, waitForInitialResults: Bool, memoryOnly: Bool
     ) async -> CourseSearchKernelOutcome {
         let searchIndex = courseDocumentSearchIndex, directory = workspaceDirectory
         let searchTask = Task.detached(priority: .userInitiated) {
@@ -165,7 +178,7 @@ extension WorkspaceStore {
             let decoder = StudySessionMessageFile.decoder()
             var backup: [StudySession]?
             func messages(for session: StudySession) -> [AgentMessage] {
-                if !session.messages.isEmpty { return session.messages }
+                if memoryOnly || !session.messages.isEmpty { return session.messages }
                 let url = StudySessionMessageFile.fileURL(sessionID: session.id, in: directory)
                 if let data = try? Data(contentsOf: url),
                    let payload = try? decoder.decode(PersistedStudySessionMessages.self, from: data), payload.sessionID == session.id {

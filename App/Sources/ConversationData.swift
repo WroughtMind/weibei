@@ -4,7 +4,17 @@ import WeiBeiCore
 
 @MainActor
 final class LabMessage {
-    enum State: String { case complete, streaming, stopped }
+    enum State: String {
+        case complete, streaming, stopped
+
+        init(_ state: AgentReplyCompletionState) {
+            switch state {
+            case .generating: self = .streaming
+            case .completed: self = .complete
+            case .interrupted: self = .stopped
+            }
+        }
+    }
     let id: String, author: String, markdownMemo = AgentMessageMarkdownMemo()
     var markdown: String, revision = 0, displayedRevision = -1, parsedRevision = -1, preparedTheme = -1
     var state: State = .complete { didSet { if (oldValue == .streaming) != (state == .streaming) { revision += 1 } } }
