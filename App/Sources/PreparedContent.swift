@@ -12,7 +12,7 @@ extension MarkdownTheme {
         (t.colors.body, t.colors.code, t.colors.emphasis) = (ink, ink, ink)
         (t.colors.codeBackground, t.colors.highlight, t.colors.selectionBackground) =
             (p.codePaper(for: appearance), p.accent(for: appearance), p.selectionFill(for: appearance))
-        (t.spacings.paragraph, t.spacings.headingBefore) = (fontSize * 0.72, fontSize * 0.66)
+        (t.spacings.paragraph, t.spacings.headingBefore) = ((fontSize * 0.72).rounded(), (fontSize * 0.66).rounded())
         (t.table.headerBackgroundColor, t.table.cellBackgroundColor, t.table.stripeCellBackgroundColor, t.table.borderColor, t.table.cornerRadius) =
             (p.paperInset(for: appearance), .clear, p.paperRaised(for: appearance).withAlphaComponent(0.35), p.hairline(for: appearance), 6)
         return t

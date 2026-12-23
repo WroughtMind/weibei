@@ -1570,15 +1570,19 @@
       overflow-wrap: anywhere;
       text-align: start;
     }
-    @media (max-width: 600px) {
-      body[data-editable="true"] .ProseMirror h1 {
-        font-size: clamp(2rem, calc((100vw - 72px) / 5.25), 2.827rem);
-        line-height: 1.35;
-        margin-bottom: 1.15rem;
-      }
-      body[data-editable="true"] .ProseMirror > h1:first-child { margin-top: 1rem; }
-      body[data-editable="true"] .ProseMirror h2 { font-size: 1.65rem; line-height: 1.4; margin-bottom: 1rem; }
+    /* In a split pane, scale the title hierarchy with the available measure.
+       Keep body text tied to the reader's font preference and print styles independent. */
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror h1 {
+      font-size: clamp(1.85rem, 1rem + 4vw, 3rem); line-height: 1.34; margin-bottom: 1.05rem;
     }
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror > h1:first-child {
+      margin-top: clamp(0.75rem, 5vw - 0.25rem, 2.75rem);
+    }
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror h2 {
+      font-size: clamp(1.4rem, 1.1rem + 1.5vw, 1.8rem); line-height: 1.4; margin-bottom: 0.75rem;
+    }
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror h3 { font-size: clamp(1.22rem, 1rem + 1.15vw, 1.6rem); }
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror h4 { font-size: clamp(1.15rem, 1rem + 0.8vw, 1.4rem); }
     /* The edit view wraps a resizable table. Only that wrapper scrolls.
        The reader has no wrapper and scrolls the table itself. */
     body[data-editable="true"] .ProseMirror .tableWrapper {
