@@ -38,7 +38,7 @@ struct ConfirmedFileImportBatch: Identifiable, Equatable, Sendable {
     var currentFileName: String? = nil, stopped = false, destinationError: String? = nil, pendingSourceURLs: [URL] = []
 
     var role: CourseOwnedFileRole { importsMarkdownAsNotes ? .note : .material }
-    var confirmableCount: Int { candidates.count }
+    var additions: Int { candidates.filter { $0.disposition != .duplicate }.count }
     var skippedCount: Int { duplicateCount + unsupportedCount }
     var duplicateCount: Int { previousDuplicateCount + candidates.filter { $0.disposition == .duplicate }.count }
     var unsupportedCount: Int { previousUnsupportedCount + unsupportedNames.count }
@@ -187,7 +187,7 @@ extension WorkspaceStore {
     }
 
     func confirmFileImport() {
-        guard var batch = confirmedFileImport, batch.stage == .reviewing, batch.confirmableCount > 0, batch.destinationError == nil else { return }
+        guard var batch = confirmedFileImport, batch.stage == .reviewing, !batch.candidates.isEmpty, batch.destinationError == nil else { return }
         let preflightFailures = batch.failures
         (batch.stage, batch.failures, batch.completed, batch.total, batch.currentFileName, batch.stopped) =
             (.importing, [], 0, batch.candidates.count + batch.unsupportedNames.count, nil, false)
@@ -262,7 +262,15 @@ extension WorkspaceStore {
                 ? ui("导入已停止；\(remaining) 份未导入。", "Import stopped; \(remaining) item(s) were not imported.")
                 : ui("导入已停止；已完成的导入仍然保留。", "Import stopped. Completed imports were kept."))
         }
-        let feedback = confirmedImportCompletionFeedback(settled)
+        var feedback = confirmedImportCompletionFeedback(settled)
+        let renamed = settled.successfulCopiesByOriginalName.flatMap { name, urls in
+            urls.compactMap { $0.lastPathComponent == name ? nil : $0.lastPathComponent }
+        }.sorted()
+        if !renamed.isEmpty {
+            let names = renamed.joined(separator: ui("、", ", "))
+            let detail = ui("已新增 \(settled.importedItems.count) 份，同名文件保存为 \(names)", "\(settled.importedItems.count) added. Renamed to \(names)")
+            feedback = [detail, feedback].compactMap { $0 }.joined(separator: " · ")
+        }
         if settled.importedItems.count == 1 { openSingleConfirmedImport() }
         else if !settled.importedItems.isEmpty { showConfirmedImportBatch() }
         else { dismissConfirmedFileImport() }
@@ -440,6 +448,7 @@ struct ConfirmedFileImportView: View {
     private struct SummaryRow: Identifiable {
         let id, icon, title: String, detail: String?, tint: Color?
         var detailColor: Color = WeiBeiTheme.secondaryInk
+        var sourcePath: String?
     }
 
     var body: some View {
@@ -518,7 +527,7 @@ struct ConfirmedFileImportView: View {
                 dialogButton(store.ui("取消", "Cancel"), shortcut: .cancelAction) { store.dismissConfirmedFileImport() }
                 if batch.stage == .reviewing {
                     dialogButton(store.ui("导入", "Import"), primary: true, shortcut: .defaultAction,
-                                 disabled: batch.confirmableCount == 0 || batch.destinationError != nil) { store.confirmFileImport() }
+                                 disabled: batch.candidates.isEmpty || batch.destinationError != nil) { store.confirmFileImport() }
                 }
             case .importing: dialogButton(store.ui("停止剩余导入", "Stop Remaining")) { store.stopConfirmedFileImport() }
             case .finished:
@@ -532,25 +541,34 @@ struct ConfirmedFileImportView: View {
 
     private func fileSummary(_ batch: ConfirmedFileImportBatch) -> some View {
         let unsupportedDetail = batch.importsMarkdownAsNotes ? store.ui("仅支持 Markdown", "Markdown only") : store.ui("格式不支持", "Unsupported format")
+        let grouped = Dictionary(grouping: batch.candidates.map(\.sourceURL) + batch.failures.map(\.sourceURL)) { $0.lastPathComponent.lowercased() }
+        func sourceTitle(_ url: URL) -> String {
+            let name = url.lastPathComponent
+            guard let peers = grouped[name.lowercased()], peers.count > 1 else { return name }
+            var depth = 2
+            while depth < url.pathComponents.count && peers.contains(where: {
+                $0 != url && $0.pathComponents.suffix(depth).elementsEqual(url.pathComponents.suffix(depth))
+            }) { depth += 1 }
+            return url.pathComponents.suffix(depth).joined(separator: "/")
+        }
         let rows: [SummaryRow] = batch.candidates.map { c in
             let detail: (String, Color)? = switch c.disposition {
             case .ready: nil
             case .duplicate: (store.ui("已存在", "Already exists"), WeiBeiTheme.tertiaryInk)
             case .conflict(let name): (store.ui("同名，另存为 \(name)", "Name conflict, save as \(name)"), WeiBeiTheme.failure)
             }
-            return SummaryRow(id: "c:\(c.id)", icon: StudyItemKind.detect(from: c.sourceURL).systemImage, title: c.sourceURL.lastPathComponent,
-                              detail: detail?.0, tint: nil, detailColor: detail?.1 ?? WeiBeiTheme.secondaryInk)
+            return SummaryRow(id: "c:\(c.id)", icon: StudyItemKind.detect(from: c.sourceURL).systemImage, title: sourceTitle(c.sourceURL),
+                              detail: detail?.0, tint: nil, detailColor: detail?.1 ?? WeiBeiTheme.secondaryInk, sourcePath: c.sourceURL.path)
         } + batch.unsupportedNames.enumerated().map {
             SummaryRow(id: "u:\($0):\($1)", icon: "nosign", title: $1, detail: unsupportedDetail, tint: WeiBeiTheme.accent)
         } + batch.failures.map {
-            SummaryRow(id: "f:\($0.id)", icon: "exclamationmark.triangle", title: $0.sourceURL.lastPathComponent, detail: $0.message, tint: WeiBeiTheme.failure)
+            SummaryRow(id: "f:\($0.id)", icon: "exclamationmark.triangle", title: sourceTitle($0.sourceURL), detail: $0.message, tint: WeiBeiTheme.failure, sourcePath: $0.sourceURL.path)
         }
         return VStack(alignment: .leading, spacing: 8) {
-            if !batch.sourceFolderNames.isEmpty {
-                Text(store.ui("可导入文稿 · \(batch.candidates.count)个", "Importable documents · \(batch.candidates.count)")).weiBeiText(12, weight: .semibold)
-            } else if rows.count > 1 {
-                Text(store.ui("\(rows.count)个文件", "\(rows.count) files")).weiBeiText(12, weight: .semibold)
-            }
+            let duplicates = batch.candidates.count - batch.additions
+            Text(store.ui("将新增 \(batch.additions) · 已存在 \(duplicates) · 不支持 \(batch.unsupportedNames.count) · 需处理 \(batch.failures.count)",
+                          "\(batch.additions) new · \(duplicates) existing · \(batch.unsupportedNames.count) unsupported · \(batch.failures.count) need attention"))
+                .weiBeiText(12, weight: .semibold).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 { Divider().overlay(WeiBeiTheme.hairline.opacity(0.30)) }
@@ -562,7 +580,7 @@ struct ConfirmedFileImportView: View {
                                 Text(detail).weiBeiText(12, weight: .medium).foregroundStyle(row.tint ?? row.detailColor).fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                    }.padding(.vertical, 6).help(row.title)
+                    }.padding(.vertical, 6).help(row.sourcePath ?? row.title)
                 }
             }
         }
@@ -628,6 +646,9 @@ struct ConfirmedFileImportView: View {
         return VStack(alignment: .leading, spacing: 14) {
             Text(summary).weiBeiText(13, weight: .semibold)
             if let statusNote { secondaryNote(statusNote) }
+            ForEach(batch.importedItems) { item in
+                Text(item.url?.lastPathComponent ?? item.title).weiBeiText(12).textSelection(.enabled)
+            }
             if !batch.failures.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if let commonFailure { secondaryNote(commonFailure) }

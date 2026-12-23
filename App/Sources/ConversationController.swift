@@ -569,8 +569,8 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         selection.reconcileWithMessages()
     }
 
-    func revealMessage(_ id: UUID) async {
-        guard savedHistory.contains(where: { $0.id == id }) else { return }
+    func revealMessage(_ id: UUID, matching query: String? = nil) async {
+        guard messages.contains(where: { $0.id == id.uuidString }) || savedHistory.contains(where: { $0.id == id }) else { return }
         let generation = scenarioGeneration
         while !messages.contains(where: { $0.id == id.uuidString }), earlier > 0 {
             prependSavedHistory()
@@ -580,10 +580,50 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         }
         guard let section = messages.firstIndex(where: { $0.id == id.uuidString }) else { return }
         collection.layoutIfNeeded()
-        guard let frame = collection.layoutAttributesForItem(at: IndexPath(item: 0, section: section))?.frame else { return }
+        let message = messages[section]
+        let block = query.flatMap { word in message.blocks.firstIndex { $0.node.chatText.localizedCaseInsensitiveContains(word) } }
+        let item = query == nil ? 0 : (message.original?.role == .user ? message.blocks.count + 1 : (block ?? 0) + 1)
+        let path = IndexPath(item: item, section: section)
+        guard let frame = collection.layoutAttributesForItem(at: path)?.frame else { return }
         collection.contentOffset.y = clampOffsetY(frame.minY - flow.topInset)
+        if let query, !query.isEmpty {
+            collection.layoutIfNeeded()
+            if let cell = collection.cellForItem(at: path) as? MessageCell { highlight(query, in: cell) }
+        }
         followsLatest = distanceToBottom < 2
         latest.isHidden = followsLatest
+    }
+
+    private func highlight(_ query: String, in cell: MessageCell) {
+        func question(in view: UIView) -> UITextView? {
+            if let field = view as? UITextView, field.accessibilityIdentifier == "chat-question-text" { return field }
+            for subview in view.subviews {
+                if let result = question(in: subview) { return result }
+            }
+            return nil
+        }
+        cell.layoutIfNeeded()
+        var rect: CGRect?
+        if let body = cell.body, let match = body.firstMatch(query) {
+            rect = body.convert(match, to: cell)
+        } else if let text = question(in: cell), let content = text.text {
+            let range = (content as NSString).range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
+            if range.location != NSNotFound, let start = text.position(from: text.beginningOfDocument, offset: range.location),
+               let end = text.position(from: start, offset: range.length), let selection = text.textRange(from: start, to: end) {
+                rect = text.convert(text.firstRect(for: selection), to: cell)
+            }
+        }
+        let target = rect.flatMap { $0.isEmpty ? nil : $0 } ?? CGRect(x: 0, y: 0, width: cell.bounds.width, height: min(cell.bounds.height, 24))
+        let top = cell.convert(target, to: collection).minY
+        collection.contentOffset.y = clampOffsetY(top - flow.topInset - max(0, collection.bounds.height - flow.topInset) * 0.25)
+        let marker = UIView(frame: target.insetBy(dx: -2, dy: -1))
+        marker.isUserInteractionEnabled = false
+        marker.backgroundColor = UIColor.systemYellow.withAlphaComponent(0.34)
+        marker.layer.cornerRadius = 3
+        cell.contentView.addSubview(marker)
+        UIView.animate(withDuration: reduceMotion ? 0 : 0.45, delay: 1.3, options: [.allowUserInteraction]) {
+            marker.alpha = 0
+        } completion: { _ in marker.removeFromSuperview() }
     }
 
     private func prependSavedHistory() {

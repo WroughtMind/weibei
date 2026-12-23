@@ -1263,6 +1263,30 @@ extension WorkspaceStore {
 
     func courseHasNeverHadFolder(_ courseID: UUID) -> Bool { course(withID: courseID).map { $0.sourceRootRelativePath == nil && $0.sourceRootIdentity == nil } ?? false }
 
+    func canOfferCourseDeletion(_ course: Course) async -> Bool {
+        if courseHasNeverHadFolder(course.id) { return true }
+        guard let root = courseRootURL(for: course.id), courseRootUnavailableReasons[course.id] == nil else { return false }
+        return await Task.detached(priority: .userInitiated) {
+            guard let data = try? FileWorker.readBoundedRegularFile(at: root.appendingPathComponent(".weibei/course.json"), maximumByteCount: 1_048_576),
+                  let manifest = try? JSONDecoder().decode(CourseProjectManifest.self, from: data) else { return false }
+            return manifest.courseID == course.id && manifest.schemaVersion == CourseProjectManifest.currentSchemaVersion
+        }.value
+    }
+
+    func reconnectCourseFolder(_ id: UUID) async throws {
+        guard let course = course(withID: id), let path = course.sourceRootRelativePath, !libraryLocationBusy else {
+            throw CourseRemovalError.courseRootUnavailable
+        }
+        if courseLibraryRootURL == nil { _ = bindLibraryRootFromBookmark() || bindLibraryRootOnThisComputer() }
+        guard let library = courseLibraryRootURL,
+              let root = resolveRegisteredCourseFolder(relativePath: path, expectedIdentity: course.sourceRootIdentity, courseID: id, inside: library),
+              let identity = importedFileIdentityResolver(root), courseManifestCourseID(at: root) == id else {
+            throw CourseRemovalError.courseRootUnavailable
+        }
+        _ = try await refreshAdoptedCourse(course, at: root, identity: identity)
+        refreshRuntimeItemURLs()
+    }
+
     func deleteCourse(_ courseID: UUID) async throws {
         guard course(withID: courseID) != nil else { throw CourseRemovalError.courseNotFound }
         if courseHasNeverHadFolder(courseID) { try await removeCourseFromWeiBei(courseID) } else { _ = try await moveCourseFolderToTrash(courseID) }

@@ -691,7 +691,7 @@ struct ReaderView: View {
     private func activateContentRailItem(_ item: ContentRailItem, railOnly: Bool) {
         if railOnly { store.requestPaneExpansion(.reader) }
         if store.selectedMaterialItem?.kind == .pdf {
-            if let page = Self.pdfPageIndex(fromContentRailID: item.id) { pdf.railTargetPageIndex = page }
+            if let page = Self.pdfPageIndex(fromContentRailID: item.id) { jumpToPage(page) }
         } else if store.selectedMaterialItem?.kind.isWebDocument == true {
             html.contentRailTarget = WebReaderContentRailTarget(id: item.id)
         }
@@ -724,7 +724,7 @@ struct ReaderView: View {
                 id: Self.pdfContentRailID(pageIndex: i), position: CGFloat(i) / CGFloat(denom),
                 level: (i == 0 || i == pdf.pageCount - 1) ? 1 : (n.isMultiple(of: 10) ? 2 : 4),
                 title: store.ui("第 \(n) 页", "Page \(n)"),
-                excerpt: store.ui("悬停以预览真实页面内容。", "Hover to preview the real page content."),
+                excerpt: store.ui("悬停预览，按住上下微调，松开跳页。", "Hover to preview. Drag to fine-tune, release to jump."),
                 metadata: "\(n) / \(pdf.pageCount) · PDF"
             )
         }
@@ -981,15 +981,10 @@ struct ReaderView: View {
             .accessibilityLabel(store.ui("章节目录", "Table of contents")).help(store.ui("章节目录", "Table of contents"))
         }
         if pdf.pageCount > 1 {
-            let arrows = pdf.browseMode == .page || pdfBilingualEnabled
-            if arrows {
-                pdfPageButton("chevron.left", shortcut: "[", label: store.ui("上一页", "Previous page"), to: PageNavigator.previous(pdf.pageIndex))
-            }
+            pdfPageButton("chevron.left", shortcut: "[", label: store.ui("上一页", "Previous page"), to: PageNavigator.previous(pdf.pageIndex))
             PDFPageInput(index: pdf.pageIndex, count: pdf.pageCount, label: store.ui("跳转到页码", "Go to page")) { jumpToPage($0) }
                 .id(store.selectedMaterialItem?.id)
-            if arrows {
-                pdfPageButton("chevron.right", shortcut: "]", label: store.ui("下一页", "Next page"), to: PageNavigator.next(pdf.pageIndex, pageCount: pdf.pageCount))
-            }
+            pdfPageButton("chevron.right", shortcut: "]", label: store.ui("下一页", "Next page"), to: PageNavigator.next(pdf.pageIndex, pageCount: pdf.pageCount))
         }
     }
 

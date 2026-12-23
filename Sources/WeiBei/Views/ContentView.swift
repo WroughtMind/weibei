@@ -162,7 +162,11 @@ struct ContentView: View {
         if size.width > 1, size.height > 1, abs(documentCanvas.width - size.width) > 0.5 || abs(documentCanvas.height - size.height) > 0.5 { documentCanvas = size }
     }
     private var statusMessages: [String?] { [store.importantOperationError, store.noteEditorCommandFailureMessage, store.noteSelectionStatusMessage, store.transientNoteStatus] }
-    private var hasStatusBanner: Bool { statusMessages.contains { $0 != nil } }
+    private var hasStatusBanner: Bool {
+        if store.importantOperationNotice == .defaultLibraryBootstrapFailed, store.needsInitialLibrarySetup,
+           !store.showReader, !store.showAgent, !store.showNotes { return false }
+        return statusMessages.contains { $0 != nil }
+    }
     private var statusBannerKey: String { statusMessages.map { $0 ?? "" }.joined(separator: "|") }
     private var dropCourseID: UUID? { store.courseWorkspacePresented ? store.courseWorkspaceCourseID : nil }
 

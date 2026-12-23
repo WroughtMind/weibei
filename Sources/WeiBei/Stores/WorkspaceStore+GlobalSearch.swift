@@ -21,43 +21,65 @@ struct GlobalSearchOutcome: Sendable {
     let availability: CourseDocumentIndexAvailability
 }
 
+struct ChatSearch {
+    let sessionID: UUID, query: String, messageIDs: [UUID]
+    var index = 0
+    var messageID: UUID { messageIDs[index] }
+}
+
 extension WorkspaceStore {
-    func searchAllCourses(currentCourseID: UUID?, query rawQuery: String, resultLimit: Int = 100) async -> GlobalSearchOutcome {
+    func searchAllCourses(currentCourseID: UUID?, query rawQuery: String, resultLimit: Int? = nil,
+                          currentOnly: Bool = false, chatsOnly: Bool = false,
+                          onProgress: (@MainActor (GlobalSearchOutcome) -> Void)? = nil) async -> GlobalSearchOutcome {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return GlobalSearchOutcome(hits: [], availability: .ready) }
-        ensureAllStudySessionMessagesLoaded()
-        let availabilityItemIDs = currentCourseSearchAvailabilityItemIDs(currentCourseID)
-        let courseTitleByID = Dictionary(uniqueKeysWithValues: courses.map { ($0.id, $0.title) })
-        let itemInputs = allItems.filter { $0.isCourseMaterial || $0.isNotebookNote }.map { item in
-            CourseSearchItemInput(
+        let empty = GlobalSearchOutcome(hits: [], availability: .ready)
+        guard !query.isEmpty else { return empty }
+        let scope = currentOnly ? currentCourseID : nil
+        let titles = Dictionary(uniqueKeysWithValues: courses.map { ($0.id, $0.title) })
+        let sessions = orderedStudySessions.filter { session in
+            session.hasChatHistory && (scope.map(session.relatedCourseIDs.contains) ?? true)
+        }
+        var coursesByResult: [String: UUID] = [:]
+        func preferredCourse(_ memberships: [UUID]) -> UUID? {
+            if let currentCourseID, memberships.contains(currentCourseID) { return currentCourseID }
+            return memberships.first { titles[$0] != nil }
+        }
+        for session in sessions {
+            coursesByResult["chat:\(session.id.uuidString)"] = preferredCourse(session.relatedCourseIDs)
+        }
+        let itemInputs: [CourseSearchItemInput] = chatsOnly ? [] : allItems.compactMap { item in
+            guard item.isCourseMaterial || item.isNotebookNote else { return nil }
+            let owner = preferredCourse(courseIDs(for: item.id))
+            guard scope == nil || owner == scope else { return nil }
+            let kind: CourseHomeSearchResultKind = item.isNotebookNote ? .note : .material
+            coursesByResult["\(kind.rawValue):\(item.id)"] = owner
+            return CourseSearchItemInput(
                 item: item, title: displayTitle(for: item), detail: displaySubtitle(for: item),
                 memoryText: item.isNotebookNote ? (item.id == activeNotebookItemID ? noteText : notesByItemID[item.id] ?? loadedCourseNoteTextByItemID[item.id]) : nil
             )
         }
-        let sessionByID = Dictionary(uniqueKeysWithValues: orderedStudySessions.map { ($0.id, $0) })
-        let search = await runCourseSearchKernel(
-            itemInputs: itemInputs, sessions: orderedStudySessions.filter(\.hasChatHistory), query: query,
-            chatDetail: ui("%d 条消息", "%d messages"), resultLimit: resultLimit, availabilityItemIDs: availabilityItemIDs
-        )
-        guard !Task.isCancelled else { return GlobalSearchOutcome(hits: [], availability: .ready) }
-        lastCourseHomeSearchRanOnMainThread = search.ranOnMainThread
         let (unaffiliatedLabel, commonLabel) = (ui("通用资料", "General materials"), ui("通用", "Common"))
-        let hits = search.results.enumerated().compactMap { offset, result -> (index: Int, hit: GlobalSearchHit)? in
-            let courseID: UUID?, fallbackTitle: String
-            switch result.kind {
-            case .material, .note:
-                guard let itemID = result.itemID else { return nil }
-                let memberships = courseIDs(for: itemID)
-                courseID = currentCourseID.flatMap { memberships.contains($0) ? $0 : nil } ?? courses.first(where: { memberships.contains($0.id) })?.id
-                fallbackTitle = commonLabel
-            case .chat:
-                guard let sessionID = result.sessionID, let session = sessionByID[sessionID] else { return nil }
-                (courseID, fallbackTitle) = (session.relatedCourseIDs.first { courseTitleByID[$0] != nil }, unaffiliatedLabel)
+        var chatResults: CourseSearchKernelOutcome?
+        while !Task.isCancelled {
+            let search = await runCourseSearchKernel(itemInputs: itemInputs, sessions: sessions, query: query,
+                                                     chatDetail: ui("%d 条消息", "%d messages"), prior: chatResults,
+                                                     waitForInitialResults: onProgress == nil)
+            guard !Task.isCancelled else { break }
+            lastCourseHomeSearchRanOnMainThread = search.ranOnMainThread
+            let hits = search.results.map { result -> GlobalSearchHit in
+                let id = coursesByResult[result.id]
+                let fallback = result.kind == .chat ? unaffiliatedLabel : commonLabel
+                return GlobalSearchHit(courseID: id, courseTitle: id.flatMap { titles[$0] } ?? fallback,
+                                       isCurrentCourse: currentCourseID != nil && id == currentCourseID, result: result)
             }
-            return (offset, GlobalSearchHit(courseID: courseID, courseTitle: courseID.flatMap { courseTitleByID[$0] } ?? fallbackTitle, isCurrentCourse: currentCourseID != nil && courseID == currentCourseID, result: result))
+            let ordered = hits.filter(\.isCurrentCourse) + hits.filter { !$0.isCurrentCourse }
+            let outcome = GlobalSearchOutcome(hits: Array(ordered.prefix(max(0, resultLimit ?? ordered.count))), availability: search.availability)
+            guard let onProgress, search.stillIndexing else { return outcome }
+            onProgress(outcome)
+            chatResults = search
+            do { try await Task.sleep(for: .seconds(1)) } catch { break }
         }
-        let ordered = hits.sorted { $0.hit.isCurrentCourse != $1.hit.isCurrentCourse ? $0.hit.isCurrentCourse : $0.index < $1.index }.prefix(resultLimit).map(\.hit)
-        return GlobalSearchOutcome(hits: ordered, availability: search.availability)
+        return empty
     }
 
     func openGlobalSearchHit(_ hit: GlobalSearchHit, query: String = "") {
@@ -70,7 +92,12 @@ extension WorkspaceStore {
             guard let id = hit.result.itemID else { return }
             if openCourseNote(id, in: hit.courseID) { locateNoteSearch(cleaned) } else { revealCourseFolder(containing: id, in: hit.courseID) }
         case .chat:
-            if let id = hit.result.sessionID { continueCourseSession(id, expectedCourseID: hit.courseID, expectedScopeNeedsReview: false) }
+            guard let id = hit.result.sessionID else { return }
+            continueCourseSession(id, expectedCourseID: hit.courseID, expectedScopeNeedsReview: false)
+            guard activeStudySessionID == id else { return }
+            let current = Set(messages.map(\.id))
+            let ids = hit.result.matchedMessageIDs.filter(current.contains)
+            chatSearch = ids.isEmpty || cleaned.isEmpty ? nil : ChatSearch(sessionID: id, query: cleaned, messageIDs: ids)
         }
     }
 
@@ -80,11 +107,6 @@ extension WorkspaceStore {
         (readerSearch, paneState.pendingFirstReaderMatch, showDocumentSearch) = (query, true, true)
         focus(.reader)
         paneState.searchFocusRequest &+= 1
-    }
-
-    func currentCourseSearchAvailabilityItemIDs(_ currentCourseID: UUID?) -> Set<String> {
-        guard let currentCourseID, courseRootUnavailableReasons[currentCourseID] == nil else { return [] }
-        return Set(courseItems(in: currentCourseID).map(\.id)).subtracting(fileMissingSinceByItemID.keys)
     }
 
     func locateNoteSearch(_ query: String) {
@@ -104,23 +126,21 @@ extension WorkspaceStore {
     private struct CourseSearchKernelOutcome {
         let results: [CourseHomeSearchResult]
         let availability: CourseDocumentIndexAvailability
-        let ranOnMainThread: Bool
+        let ranOnMainThread, stillIndexing, missingHistory: Bool
     }
 
     private func runCourseSearchKernel(
         itemInputs: [CourseSearchItemInput], sessions: [StudySession], query: String,
-        chatDetail: String, resultLimit: Int = 50, availabilityItemIDs: Set<String>? = nil
+        chatDetail: String, prior: CourseSearchKernelOutcome?, waitForInitialResults: Bool
     ) async -> CourseSearchKernelOutcome {
-        let searchIndex = courseDocumentSearchIndex
+        let searchIndex = courseDocumentSearchIndex, directory = workspaceDirectory
         let searchTask = Task.detached(priority: .userInitiated) {
             let ranOnMain = pthread_main_np() != 0
             let indexedItems = itemInputs.compactMap { $0.memoryText == nil ? $0.item : nil }
-            let indexed = searchIndex.lookup(items: indexedItems, query: query, maximumCharactersPerItem: 1_200)
-            let counted = availabilityItemIDs.map { ids in indexedItems.filter { ids.contains($0.id) } } ?? indexedItems
-            let availability = CourseSearchAvailability.decide(
-                countedItemIDs: counted.map(\.id),
-                states: Dictionary(uniqueKeysWithValues: counted.compactMap { item in indexed[item.id].map { (item.id, $0.availability) } })
-            )
+            let indexed = searchIndex.lookup(items: indexedItems, query: query, maximumCharactersPerItem: 1_200,
+                                             waitForInitialResults: waitForInitialResults)
+            let availability = CourseSearchAvailability.decide(countedItemIDs: indexedItems.map(\.id), states: indexed.mapValues(\.availability))
+            let cancelled = CourseSearchKernelOutcome(results: [], availability: .ready, ranOnMainThread: ranOnMain, stillIndexing: false, missingHistory: false)
             func snippet(_ text: String?) -> String? {
                 guard let text else { return nil }
                 let compact = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -132,26 +152,56 @@ extension WorkspaceStore {
 
             var scored: [(score: Int, result: CourseHomeSearchResult)] = []
             for input in itemInputs {
-                guard !Task.isCancelled else { return CourseSearchKernelOutcome(results: [], availability: .ready, ranOnMainThread: ranOnMain) }
+                guard !Task.isCancelled else { return cancelled }
                 let titleMatch = input.title.localizedCaseInsensitiveContains(query), detailMatch = input.detail.localizedCaseInsensitiveContains(query)
                 let bodyMatch = input.memoryText.map { $0.localizedCaseInsensitiveContains(query) ? snippet($0) : nil } ?? snippet(indexed[input.item.id]?.text)
                 guard titleMatch || detailMatch || bodyMatch != nil else { continue }
                 let kind: CourseHomeSearchResultKind = input.item.isNotebookNote ? .note : .material
                 scored.append((titleMatch ? 0 : (detailMatch ? 1 : 2), CourseHomeSearchResult(id: "\(kind.rawValue):\(input.item.id)", kind: kind, itemID: input.item.id, sessionID: nil, title: input.title, detail: input.detail, matchedText: bodyMatch)))
             }
-            for session in sessions {
-                guard !Task.isCancelled else { return CourseSearchKernelOutcome(results: [], availability: .ready, ranOnMainThread: ranOnMain) }
-                let titleMatch = session.title.localizedCaseInsensitiveContains(query), summaryMatch = session.summary.localizedCaseInsensitiveContains(query)
-                let matchingMsg = session.messages.first { $0.text.localizedCaseInsensitiveContains(query) }?.text
-                guard titleMatch || summaryMatch || matchingMsg != nil else { continue }
-                let summary = session.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-                scored.append((titleMatch ? 0 : (summaryMatch ? 1 : 2), CourseHomeSearchResult(
-                    id: "chat:\(session.id.uuidString)", kind: .chat, itemID: nil, sessionID: session.id, title: session.title,
-                    detail: summary.isEmpty ? String(format: chatDetail, session.displayedMessageCount) : String(summary.prefix(150)), matchedText: snippet(matchingMsg)
-                )))
+            // Read only unloaded message files. Keep matches, not decoded conversations,
+            // while waiting for the document index to catch up.
+            var missingHistory = prior?.missingHistory ?? false
+            let decoder = StudySessionMessageFile.decoder()
+            var backup: [StudySession]?
+            func messages(for session: StudySession) -> [AgentMessage] {
+                if !session.messages.isEmpty { return session.messages }
+                let url = StudySessionMessageFile.fileURL(sessionID: session.id, in: directory)
+                if let data = try? Data(contentsOf: url),
+                   let payload = try? decoder.decode(PersistedStudySessionMessages.self, from: data), payload.sessionID == session.id {
+                    if payload.messages.count != session.messageCount { missingHistory = true }
+                    return payload.messages
+                }
+                missingHistory = true
+                if backup == nil {
+                    backup = (try? Data(contentsOf: StudySessionMessageFile.backupURL(in: directory)))
+                        .flatMap { try? decoder.decode(PersistedWorkspace.self, from: $0) }?.studySessions ?? []
+                }
+                return backup?.first { $0.id == session.id }?.messages ?? []
             }
-            let results = scored.sorted { $0.score == $1.score ? $0.result.title.localizedStandardCompare($1.result.title) == .orderedAscending : $0.score < $1.score }.prefix(resultLimit).map(\.result)
-            return CourseSearchKernelOutcome(results: results, availability: availability, ranOnMainThread: ranOnMain)
+            func addChat(_ result: CourseHomeSearchResult) {
+                let title = result.title.localizedCaseInsensitiveContains(query)
+                scored.append((title ? 0 : (result.detail.localizedCaseInsensitiveContains(query) ? 1 : 2), result))
+            }
+            if let prior {
+                for result in prior.results where result.kind == .chat { addChat(result) }
+            } else {
+                for session in sessions {
+                    guard !Task.isCancelled else { return cancelled }
+                    let matches = messages(for: session).filter { $0.text.localizedCaseInsensitiveContains(query) }
+                    let summary = session.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !matches.isEmpty || session.title.localizedCaseInsensitiveContains(query) || summary.localizedCaseInsensitiveContains(query) else { continue }
+                    addChat(CourseHomeSearchResult(
+                        id: "chat:\(session.id.uuidString)", kind: .chat, itemID: nil, sessionID: session.id, title: session.title,
+                        detail: summary.isEmpty ? String(format: chatDetail, session.displayedMessageCount) : String(summary.prefix(150)),
+                        matchedText: snippet(matches.first?.text), matchedMessageIDs: matches.map(\.id)
+                    ))
+                }
+            }
+            let results = scored.sorted { $0.score == $1.score ? $0.result.title.localizedStandardCompare($1.result.title) == .orderedAscending : $0.score < $1.score }.map(\.result)
+            let incomplete = missingHistory || indexed.values.contains { !$0.failedPageIndexes.isEmpty }
+            return CourseSearchKernelOutcome(results: results, availability: incomplete ? .unavailable : availability, ranOnMainThread: ranOnMain,
+                                             stillIndexing: indexed.values.contains { $0.availability == .indexing }, missingHistory: missingHistory)
         }
         return await withTaskCancellationHandler { await searchTask.value } onCancel: { searchTask.cancel() }
     }

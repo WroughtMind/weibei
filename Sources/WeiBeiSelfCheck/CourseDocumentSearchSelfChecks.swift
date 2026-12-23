@@ -471,7 +471,11 @@ private func checkSlowPageRecognition(item: StudyItem, multiPage: StudyItem, nat
     let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
     let probe = DirectPDFReadProbe()
     let index = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("slow.sqlite3"),
-        nativePDFTextLoader: nativeLoader, pdfOCRPageLoader: { _, page in
+        nativePDFTextLoader: { url, pages, maxCharacters, timeout in
+            nativeLoader(url, pages, maxCharacters, timeout)?.mapValues {
+                BoundedPDFTextPage(text: $0.text + " MIXED-NATIVE", isPartial: false)
+            }
+        }, pdfOCRPageLoader: { _, page in
             entered.signal()
             guard resume.wait(timeout: .now() + 8) == .success else { return .failed(pageIndex: page, reason: .recognition) }
             return probe.ocr(page)
@@ -486,16 +490,22 @@ private func checkSlowPageRecognition(item: StudyItem, multiPage: StudyItem, nat
     }
     try requireSearchCheck(returned.wait(timeout: .now() + 1) == .success, "聊天仍在等待后台图片识别")
     let partial = index.read(item: item, page: 1, location: nil)
-    try requireSearchCheck(partial.availability == .indexing && partial.isTruncated && partial.text == "1"
+    try requireSearchCheck(partial.availability == .indexing && partial.isTruncated && partial.text == "1 MIXED-NATIVE"
         && partial.failedPageIndexes.isEmpty && partial.indexedPageCount == 0,
         "聊天等待后台识别时丢失原生文字，或把未完成的页面计为已完成")
+    let interim = index.lookup(items: [item], query: "MIXED-NATIVE")[item.id]
+    try requireSearchCheck(interim?.text?.contains("MIXED-NATIVE") == true && interim?.availability == .indexing
+        && interim?.indexedPageCount == 0, "图片识别阻塞了原生文字搜索，或混排页被提前标为完成")
     resume.signal()
     let completed = waitForSearchResult(until: .now() + 3) {
         index.read(item: item, page: 1, location: nil)
     } where: { $0.availability != .indexing }
     try requireSearchCheck(completed?.availability == .ready && completed?.text?.contains(DirectPDFReadProbe.ocrText) == true
-        && completed?.text?.hasSuffix("1") == true && probe.ocrPages == [0], "慢识别结果没有补全，或重复识别了同一页")
+        && completed?.text?.hasSuffix("1 MIXED-NATIVE") == true && probe.ocrPages == [0], "慢识别结果没有补全，或重复识别了同一页")
 
+    let finalHit = index.lookup(items: [item], query: "MIXED-NATIVE")[item.id]
+    try requireSearchCheck(finalHit?.text?.components(separatedBy: "MIXED-NATIVE").count == 2
+        && finalHit?.indexedPageCount == 1, "补入识别结果时重复添加了文字层")
     // Even when SQLite cannot open, reading the next page and collecting late OCR must work.
     let scan = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("unavailable.sqlite3"),
         nativePDFTextLoader: { _, pages, _, _ in probe.native(pages.filter { $0 != 0 }) }, pdfOCRPageLoader: { _, page in

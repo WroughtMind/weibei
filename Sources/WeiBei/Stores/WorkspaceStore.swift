@@ -39,6 +39,7 @@ struct ThreePaneReorderDrag: Equatable { var role: WorkspacePaneRole, translatio
 enum CourseHomeSearchResultKind: String, Sendable { case material, note, chat }
 struct CourseHomeSearchResult: Identifiable, Sendable {
     let id: String, kind: CourseHomeSearchResultKind, itemID: String?, sessionID: UUID?, title: String, detail: String, matchedText: String?
+    var matchedMessageIDs: [UUID] = []
 }
 enum CourseWorkspaceDestination: String, CaseIterable, Sendable { case hub, relations, materials, notes, sessions, memory }
 enum CourseOwnedFileRole: String, Codable, Sendable {
@@ -128,7 +129,7 @@ enum ContentSourceRemovalError: LocalizedError {
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published var importedItems: [StudyItem] = [] { didSet { (itemIndexByIDCache, courseMaterialsCache, courseNotebookItemsCache, courseItemsByCourseIDCache) = (nil, nil, nil, nil) } }
-    @Published private var readerTabIDs: [String] = []
+    @Published var readerTabIDs: [String] = []
     @Published var selectedItemID: String? {
         willSet { if selectedItemID != newValue { commitCurrentReaderLocation() } }
         didSet {
@@ -204,9 +205,11 @@ final class WorkspaceStore: ObservableObject {
     @Published var learningMemoryStates: [ScopedLearningMemoryState] = []
     @Published var studySessions: [StudySession] = [] { didSet { (studySessionIndexByIDCache, orderedStudySessionsCache) = (nil, nil) } }
     let sessionMessagePersistence: StudySessionMessagePersistence
+    @Published var chatSearch: ChatSearch?
     @Published var activeStudySessionID: UUID? {
         didSet {
             if oldValue != activeStudySessionID {
+                chatSearch = nil
                 discardComposerPrediction(in: oldValue)
                 clearAutomaticSelectionAttachment()
             }
@@ -487,7 +490,8 @@ final class WorkspaceStore: ObservableObject {
         WeiBeiThemeRuntime.mode = appearanceMode
         let (resolvedBookmarks, migratedIdentities) = (resolvePersistedImportedFileBookmarks(), migrateLegacyImportedItemIdentities())
         if !startsAtBlankEntries { noteText = noteText(for: activeNoteItem) } else {
-            captureLastWork()
+            // The saved point also knows which pane had focus and which unsent draft belonged to it.
+            if lastWork == nil { captureLastWork() }
             readerTabIDs.removeAll()
             (selectedItemID, activeNotebookItemID, activeStudySessionID, activeCourseID, noteText, messages, agentDraft, pendingComposerDraft) = (nil, nil, nil, nil, "", [], "", nil)
             (blankNoteDraftMaterialID, pendingBlankNoteText, readerSearch, showLibrary, showReader, showAgent, showNotes, showDocumentSearch) = (nil, "", "", false, false, false, false, false)
@@ -556,7 +560,7 @@ final class WorkspaceStore: ObservableObject {
     private func itemIndex(withID itemID: String) -> Int? { Self.cachedIndex(for: itemID, in: importedItems, cache: &itemIndexByIDCache, keyPath: \.id) }
     private func courseIndex(withID courseID: UUID) -> Int? { Self.cachedIndex(for: courseID, in: courses, cache: &courseIndexByIDCache, keyPath: \.id) }
     private func studySessionIndex(withID sessionID: UUID) -> Int? { Self.cachedIndex(for: sessionID, in: studySessions, cache: &studySessionIndexByIDCache, keyPath: \.id) }
-    private func studySession(withID sessionID: UUID) -> StudySession? { studySessionIndex(withID: sessionID).map { studySessions[$0] } }
+    func studySession(withID sessionID: UUID) -> StudySession? { studySessionIndex(withID: sessionID).map { studySessions[$0] } }
     private var selectionAskThreadIDs: Set<UUID> {
         if let cache = selectionAskThreadIDsCache { return cache }
         let ids = Set(selectionAskThreads.map(\.id))

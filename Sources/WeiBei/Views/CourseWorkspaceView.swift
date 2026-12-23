@@ -38,6 +38,9 @@ struct CourseWorkspaceView: View {
     @State private var showsNewNotePrompt = false
     @State private var courseManagementPresentation: CourseManagementPresentation?
     @State private var coursePendingDeletion: Course?
+    @State private var checkedCourse: (id: UUID, available: Bool)?
+    @State private var courseToReconnect: Course?
+    @State private var reconnecting = false
     @State private var courseDeletionError: String?
     @State private var searchFocused = false
     @State private var showsCourses = false
@@ -67,9 +70,18 @@ struct CourseWorkspaceView: View {
         .sheet(isPresented: $showsNewNotePrompt) { newNoteSheet }
         .sheet(item: $courseManagementPresentation) { CourseManagementSheet(courseID: $0.courseID).environmentObject(store) }
         .confirmationDialog(store.ui("删除这门课程？", "Delete this course?"), isPresented: isPresent($coursePendingDeletion), titleVisibility: .visible, presenting: coursePendingDeletion) { course in
-            Button(role: .destructive) { deleteCourse(course) } label: { Text(store.ui("删除“\(course.title)”", "Delete “\(course.title)”")) }
+            if store.courseHasNeverHadFolder(course.id) || (store.courseRootURL(for: course.id) != nil && store.courseRootUnavailableReasons[course.id] == nil) {
+                Button(role: .destructive) { deleteCourse(course) } label: { Text(store.ui("删除“\(course.title)”", "Delete “\(course.title)”")) }
+            }
             Button(store.ui("取消", "Cancel"), role: .cancel) { coursePendingDeletion = nil }
         } message: { Text(courseDeletionMessage(for: $0)) }
+        .alert(store.ui("课程文件夹暂时离线", "Course folder unavailable"), isPresented: isPresent($courseToReconnect), presenting: courseToReconnect) { course in
+            Button(store.ui("重新连接", "Reconnect")) { reconnect(course) }
+            if let root = store.courseLibraryRootURL {
+                Button(store.ui("在访达中查看资料库", "Show library in Finder")) { store.revealMaterialFileInFinder(root) }
+            }
+            Button(store.ui("取消", "Cancel"), role: .cancel) {}
+        } message: { course in Text(reconnectMessage(course)) }
         .alert(store.ui("无法删除课程", "Could Not Delete Course"), isPresented: isPresent($courseDeletionError)) {
             Button(store.ui("好", "OK"), role: .cancel) {}
         } message: { Text(courseDeletionError ?? "") }
@@ -150,11 +162,25 @@ struct CourseWorkspaceView: View {
                             courseManagementPresentation = CourseManagementPresentation(courseID: course.id)
                         }
                         Spacer()
-                        Button(store.ui("删除课程…", "Delete course…"), role: .destructive) {
-                            showsCourses = false
-                            coursePendingDeletion = course
-                        }.foregroundStyle(WeiBeiTheme.failure)
+                        if let checkedCourse, checkedCourse.id == course.id, !reconnecting {
+                            if checkedCourse.available {
+                                Button(store.ui("删除课程…", "Delete course…"), role: .destructive) {
+                                    showsCourses = false
+                                    coursePendingDeletion = course
+                                }.foregroundStyle(WeiBeiTheme.failure)
+                            } else {
+                                Button(store.ui("重新连接…", "Reconnect…")) {
+                                    showsCourses = false
+                                    courseToReconnect = course
+                                }
+                            }
+                        } else { ProgressView().controlSize(.small) }
                     }.buttonStyle(WeiBeiTextActionButtonStyle()).padding(8)
+                    .task(id: course.id) {
+                        checkedCourse = nil
+                        let available = await store.canOfferCourseDeletion(course)
+                        if !Task.isCancelled { checkedCourse = (course.id, available) }
+                    }
                 }
             }
         }.help(store.ui("选择课程", "Choose a course"))
@@ -198,6 +224,27 @@ struct CourseWorkspaceView: View {
         (newNoteTitle, newNoteError, showsNewNotePrompt) = (store.ui("新笔记", "New Note"), nil, true)
     }
 
+    private func reconnectMessage(_ course: Course) -> String {
+        let location = [store.courseLibraryRootPath, course.sourceRootRelativePath].compactMap { $0 }.joined(separator: "/")
+        return store.ui("课程记录已保留。请接回磁盘或在访达中将原文件夹放回资料库，再点「重新连接」。\n\(location)",
+                        "Your course record is safe. Reconnect the drive or return the original folder to the library in Finder, then choose Reconnect.\n\(location)")
+    }
+
+    private func reconnect(_ course: Course) {
+        reconnecting = true
+        Task { @MainActor in
+            defer { reconnecting = false }
+            do {
+                try await store.reconnectCourseFolder(course.id)
+                checkedCourse = (course.id, true)
+                store.showTransientNoteStatus(store.ui("已重新连接「\(course.title)」", "Reconnected “\(course.title)”"))
+            } catch {
+                store.recordCourseLibraryUIFailure(error, operation: "reconnect_course", path: store.courseRootURL(for: course.id))
+                store.showImportantOperationError(reconnectMessage(course))
+            }
+        }
+    }
+
     private func deleteCourse(_ course: Course) {
         coursePendingDeletion = nil
         Task { @MainActor in
@@ -221,8 +268,7 @@ struct CourseWorkspaceView: View {
         return store.courseHasNeverHadFolder(course.id)
             ? store.ui("这门旧课程从未有课程文件夹。删除会移除课程和全部关系；外部原文件会留在通用资料或笔记中，可从侧边栏分别删除。",
                        "This legacy course never had a course folder. Deleting removes the course and all relations; external source files remain as independent materials or notes and can be deleted from the sidebar.")
-            : store.ui("课程文件夹当前不可访问。请先在 Finder 中把它放到当前魏碑资料库里，再重新打开魏碑。",
-                       "The course folder is unavailable. WeiBei won’t pretend to delete it; reconnect the real folder with Add Existing Folder first.")
+            : reconnectMessage(course)
     }
 
     private func createNewNote() {

@@ -74,6 +74,33 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertEqual(reloaded.selectedMaterialItem?.id, c.id)
     }
 
+    func testContinueFromBlankRestoresOrderedTabsFocusAndUnsentQuestion() throws {
+        let (root, store) = makeStore()
+        let a = makeItem("paper-a", "Alpha", kind: .pdf), b = makeItem("paper-b", "Beta", kind: .pdf)
+        let c = makeItem("paper-c", "Gamma", kind: .pdf)
+        store.importedItems = [a, b, c]
+        for item in [c, a, b] { store.openContextualItem(item.id, kind: .material) }
+        store.selectReaderTab(a.id)
+        store.updateReaderPageIndex(5)
+        let session = try XCTUnwrap(store.createStudySession(courseID: nil))
+        store.saveComposerDraft("不要在入口展示这句", for: session.id)
+        store.focus(.reader)
+        XCTAssertTrue(store.flushPendingWorkspaceSave())
+        let blank = openStore(at: root, startsAtBlankEntries: true)
+        XCTAssertTrue(blank.readerTabMaterials.isEmpty)
+        XCTAssertFalse(blank.lastWorkSummary.contains("不要在入口展示这句"))
+        blank.continueLastWork()
+        XCTAssertEqual(blank.readerTabMaterials.map(\.id), [c.id, a.id, b.id])
+        XCTAssertEqual(blank.selectedMaterialItem?.id, a.id)
+        XCTAssertEqual(blank.readerPageIndex, 5)
+        XCTAssertEqual(blank.focusedPane, .reader)
+        XCTAssertEqual(blank.composerDraft(for: session.id), "不要在入口展示这句")
+        blank.fileMissingSinceByItemID[c.id] = Date()
+        blank.continueLastWork()
+        XCTAssertEqual(blank.readerTabMaterials.map(\.id), [a.id, b.id])
+        XCTAssertTrue(blank.transientNoteStatus?.contains(c.title) == true)
+    }
+
     func testReaderTabsIsolateByActiveCourseAndFormatProgress() {
         let (_, store) = makeStore()
         let courseA = Course(title: "Algebra")

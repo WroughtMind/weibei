@@ -268,6 +268,20 @@ final class BlockView: UIView, UITextViewDelegate {
         return cachedGeometry!.layout
     }
     func character(at point: CGPoint) -> Int { layout(for: label).nearestTextIndex(at: CGPoint(x: point.x, y: bounds.height - point.y)) ?? 0 }
+    func firstMatch(_ query: String) -> CGRect? {
+        for target in [label] + attachmentLabels {
+            let range = (target.attributedText.string as NSString).range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
+            guard range.location != NSNotFound, let match = layout(for: target).rects(for: range).first else { continue }
+            let rect = Self.flipped(match, in: target.bounds.height)
+            var parent = target.superview
+            while let view = parent, view !== self {
+                if let scroll = view as? UIScrollView { scroll.scrollRectToVisible(target.convert(rect, to: scroll), animated: false) }
+                parent = view.superview
+            }
+            return target.convert(rect, to: self)
+        }
+        return nil
+    }
     func rect(for character: Int) -> CGRect? {
         let len = label.attributedText.length
         guard len > 0, let r = layout(for: label).rects(for: NSRange(location: min(character, len - 1), length: 1)).first else { return nil }

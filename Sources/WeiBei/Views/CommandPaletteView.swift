@@ -7,6 +7,9 @@ struct CommandPaletteView: View {
     @State private var query = ""
     @State private var hits: [GlobalSearchHit] = []
     @State private var searching = false
+    @State private var availability: CourseDocumentIndexAvailability = .ready
+    @State private var retry = 0
+    private var searchID: String { "\(store.activeCourseID?.uuidString ?? "")/\(currentCourseOnly)/\(store.commandPaletteChatsOnly)/\(retry)/\(query)" }
     @State private var selectedIndex = 0
     @State private var searchFocused = true
     @State private var currentCourseOnly = false
@@ -73,7 +76,8 @@ struct CommandPaletteView: View {
         case .note: store.ui("笔记", "Note")
         case .chat: store.ui("对话", "Chat")
         }
-        return PaletteCommand(title: hit.result.title, detail: "\(kind) · \(hit.courseTitle)", snippet: hit.result.matchedText, resultID: hit.id) { store.openGlobalSearchHit(hit, query: query) }
+        return PaletteCommand(title: hit.result.title, detail: "\(kind) · \(hit.courseTitle)", snippet: hit.result.matchedText, resultID: hit.id,
+                              session: hit.result.sessionID.flatMap { store.studySession(withID: $0) }) { store.openGlobalSearchHit(hit, query: query) }
     }
 
     private func computeFiltered() -> [PaletteCommand] {
@@ -88,11 +92,12 @@ struct CommandPaletteView: View {
                     store.activateStudySession(session.id, expectedCourseID: nil, expectedScopeNeedsReview: false)
                 }
             }
-            let matches = hits.filter { $0.result.kind == .chat && (!currentCourseOnly || $0.courseID == store.activeCourseID) }
-            return trimmed.isEmpty ? chats : matches.map { hitCommand($0, query: trimmed) } + chats.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
+            if trimmed.isEmpty { return chats }
+            if searching { return chats.filter { $0.title.localizedCaseInsensitiveContains(trimmed) } }
+            return hits.map { hitCommand($0, query: trimmed) }
         }
         let commands = buildCommands()
-        return trimmed.isEmpty ? commands : hits.map { hitCommand($0, query: trimmed) } + commands.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
+        return trimmed.isEmpty ? commands : commands.filter { $0.title.localizedCaseInsensitiveContains(trimmed) } + hits.map { hitCommand($0, query: trimmed) }
     }
 
     var body: some View {
@@ -134,7 +139,19 @@ struct CommandPaletteView: View {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 3) {
-                            if items.isEmpty {
+                            if availability != .ready {
+                                HStack {
+                                    Text(availability == .indexing
+                                         ? store.ui("正在索引，结果会陆续补齐", "Indexing. More results will appear here.")
+                                         : store.ui("部分资料或对话暂时无法搜索", "Some files or chats could not be searched."))
+                                        .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
+                                    Spacer()
+                                    if availability == .unavailable {
+                                        Button(store.ui("重试", "Retry")) { retry += 1 }.buttonStyle(WeiBeiTextActionButtonStyle())
+                                    }
+                                }.padding(10)
+                            }
+                            if items.isEmpty && availability == .ready {
                                 Text(searching ? store.ui("正在搜索…", "Searching…") : store.ui("没有匹配内容或命令", "No matching content or commands"))
                                     .weiBeiText(13).foregroundStyle(WeiBeiTheme.tertiaryInk)
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 18)
@@ -187,18 +204,25 @@ struct CommandPaletteView: View {
                  : store.ui("这条对话也会从这些课程中消失：\(names.joined(separator: "、"))。", "This Chat will also disappear from: \(names.joined(separator: ", "))."))
         }
         .onAppear { (query, searchFocused) = (store.commandPaletteQuery, true) }
-        .onChange(of: query) { _, _ in
+        .onChange(of: searchID) { _, _ in
+            availability = .ready
             (hits, searching) = ([], !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             withAnimation(WeiBeiMotion.feedback) { selectedIndex = 0 }
         }
-        .task(id: query) {
+        .task(id: searchID) {
+            let request = searchID
             let submitted = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !submitted.isEmpty else {
                 searching = false
                 return
             }
-            let outcome = await store.searchAllCourses(currentCourseID: store.activeCourseID, query: submitted)
-            if !Task.isCancelled { (hits, searching) = (outcome.hits, false) }
+            func display(_ outcome: GlobalSearchOutcome) {
+                guard !Task.isCancelled, request == searchID else { return }
+                (hits, availability, searching) = (outcome.hits, outcome.availability, false)
+            }
+            let outcome = await store.searchAllCourses(currentCourseID: store.activeCourseID, query: submitted,
+                                                       currentOnly: currentCourseOnly, chatsOnly: store.commandPaletteChatsOnly, onProgress: display)
+            display(outcome)
         }
         .onChange(of: items.count) { _, count in
             withAnimation(WeiBeiMotion.feedback) { selectedIndex = min(selectedIndex, max(count - 1, 0)) }

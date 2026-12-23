@@ -2008,10 +2008,12 @@ enum CatalystBusinessCheck {
             try await run(prefix + [.fill("connection-setup-key", key), .press("connection-setup-connect"), .awaitEl(id, desc)], in: window)
         }
         try require(try credentials.load()[credentialID] == nil, "first-chat fixture already has credentials")
-        try await until("unconnected chat and original composer") { try await el("agent-open-connection-settings") != nil && first(Composer.self, in: window) != nil }
+        try await until("unconfigured chat opens directly to the composer") { first(Composer.self, in: window) != nil }
+        let blankSetupMissing = try await el("agent-open-connection-settings") == nil
+        try require(blankSetupMissing, "a blank chat asked for credentials before the first question")
         let composer = first(Composer.self, in: window)!, draft = "连接完成后继续回答这个问题：中文 café。"
         setComposer(composer, text: draft)
-        try await until("onboarding question draft published") { store.pendingComposerDraft == draft }
+        try await until("onboarding question draft and inline setup") { try await el("agent-open-connection-settings") != nil && store.pendingComposerDraft == draft }
         try await run([.snap("onboarding-chat-entry"), .press("agent-open-connection-settings"), .awaitEl("connection-setup-connect", "credential form opens in settings")], in: window)
         try require(store.settingsPresented && settingsMounted(), "connection setup did not open in settings")
         try await run([.snap("onboarding-chat-credentials"), .press("connection-setup-close"), .awaitEl("agent-open-connection-settings", "connection settings close")], in: window)

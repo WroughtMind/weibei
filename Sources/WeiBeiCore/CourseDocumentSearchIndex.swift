@@ -320,7 +320,7 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
         return temporarySnapshot(of: file)
     }
 
-    public func lookup(items: [StudyItem], query: String, maximumCharactersPerItem: Int = 24_000) -> [String: CourseDocumentIndexResult] {
+    public func lookup(items: [StudyItem], query: String, maximumCharactersPerItem: Int = 24_000, waitForInitialResults: Bool = true) -> [String: CourseDocumentIndexResult] {
         var mappings: [(item: StudyItem, itemID: String, storageID: String)] = [], scheduledItems: [ScheduledItem] = [], seenIDs = Set<String>()
         for item in items where item.url != nil {
             let sid = Self.sha256Hex(item.id)
@@ -328,7 +328,7 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             if seenIDs.insert(sid).inserted, let s = Self.scheduledItem(item, storageID: sid) { scheduledItems.append(s) }
         }
         refreshChangedItemsForLookup(requestedStorageIDs: seenIDs, scheduledItems: scheduledItems)
-        waitForInitialIndexing(scheduledItems)
+        if waitForInitialResults { waitForInitialIndexing(scheduledItems) }
         guard !Task.isCancelled else { return [:] }
 
         return withLockedDatabase { db -> [String: CourseDocumentIndexResult] in
@@ -544,6 +544,10 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             let text = native?.text ?? "", partial = native?.isPartial == true
             if Self.hasMeaningfulText(text), !hasImages {
                 return storePDFPage(PDFExtraction(text, partial ? "text-partial" : "text"), item: item, storageID: storageID, signature: signature, pageIndex: pageIndex, in: db)
+            }
+            if !backgroundIndexing, Self.hasMeaningfulText(text), let db,
+               replacePDFPage(itemID: storageID, signature: signature, pageIndex: pageIndex, pageText: text, kind: "text", awaitingOCR: true, in: db) {
+                _ = markNativeAttempted(itemID: storageID, signature: signature, pageIndex: pageIndex, in: db)
             }
             let pending = PDFExtraction(text, "ocr-pending")
             schedulingLock.withLock { pendingOCR[key] = pending }
@@ -768,8 +772,10 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             guard !Task.isCancelled else { return true }
             for idx in batch {
                 guard matchesCurrent(item, storageID, signature) else { return false }
-                if let ext = extractions[idx], Self.hasMeaningfulText(ext.text), !PDFOCRTextExtractor.containsImages(on: document.page(at: idx)) {
-                    guard replacePDFPage(itemID: storageID, signature: signature, pageIndex: idx, pageText: ext.text, kind: ext.isPartial ? "text-partial" : "text", in: db) else { continue }
+                if let ext = extractions[idx], Self.hasMeaningfulText(ext.text) {
+                    let mixed = PDFOCRTextExtractor.containsImages(on: document.page(at: idx))
+                    guard replacePDFPage(itemID: storageID, signature: signature, pageIndex: idx, pageText: ext.text,
+                                         kind: ext.isPartial ? "text-partial" : "text", awaitingOCR: mixed, in: db) else { continue }
                 }
                 if markNativeAttempted(itemID: storageID, signature: signature, pageIndex: idx, in: db) { attempted.insert(idx) }
             }
@@ -797,16 +803,19 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
         } ?? false
     }
 
-    private func replacePDFPage(itemID: String, signature: String, pageIndex: Int, pageText: String, kind: String, in db: SQLiteDB) -> Bool {
+    private func replacePDFPage(itemID: String, signature: String, pageIndex: Int, pageText: String, kind: String, awaitingOCR: Bool = false, in db: SQLiteDB) -> Bool {
         db.withTransaction {
-            guard isExpected(signature, for: itemID), storedSignatureMatches(itemID, signature, in: db),
-                  deleteChunks(for: itemID, sortOrderRange: (pageIndex * 1_000)...(pageIndex * 1_000 + 999), in: db),
+            guard isExpected(signature, for: itemID), storedSignatureMatches(itemID, signature, in: db) else { return false }
+            // Search can use the text layer immediately. A concurrent direct read may already
+            // have stored a complete page, which must never be replaced by the text layer.
+            if awaitingOCR, db.scalarInt64("SELECT 1 FROM processed_pages WHERE item_id = ? AND page_index = ?", [.text(itemID), .int(pageIndex)]) != nil { return true }
+            guard deleteChunks(for: itemID, sortOrderRange: (pageIndex * 1_000)...(pageIndex * 1_000 + 999), in: db),
                   pageText.isEmpty || hasDatabaseCapacity() else { return false }
             let loc = "第 \(pageIndex + 1) 页\(kind.hasPrefix("ocr") ? "（OCR）" : "")"
             for (idx, body) in Self.chunked(pageText, maximumCharacters: 1_900).enumerated() {
                 guard !Task.isCancelled, insertChunk(itemID: itemID, sortOrder: pageIndex * 1_000 + idx, location: loc, text: "\(loc)\n\(body)", in: db) else { return false }
             }
-            return db.run("INSERT OR REPLACE INTO processed_pages (item_id, page_index, extraction_kind) VALUES (?, ?, ?)", [.text(itemID), .int(pageIndex), .text(kind)])
+            return awaitingOCR || db.run("INSERT OR REPLACE INTO processed_pages (item_id, page_index, extraction_kind) VALUES (?, ?, ?)", [.text(itemID), .int(pageIndex), .text(kind)])
         }
     }
 

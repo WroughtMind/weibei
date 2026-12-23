@@ -548,6 +548,9 @@ struct AgentPaneView: View {
                                              subtitle: store.agentConversationSubtitle, appearanceMode: store.appearanceMode,
                                              reorderRole: reorderRole, availableWidth: liveWidth < 300 ? 299 : (liveWidth < 420 ? 419 : 960)) { sessionMenu }
                         }
+                        if let match = store.chatSearch, match.sessionID == store.activeStudySessionID {
+                            chatMatchBar(match)
+                        }
 #if targetEnvironment(macCatalyst)
                         CatalystConversationView(wideTypography: comfy, bodyWidth: railOnly ? markdownWidth : contentWidth,
                                                  onFocusComposer: { ui.composerFocusTrigger &+= 1 }, onReadingMessage: updateAgentRailPosition)
@@ -557,7 +560,9 @@ struct AgentPaneView: View {
                                     contentWidth: contentWidth, markdownWidth: markdownWidth, railTurnStartIDs: railSnapshot?.startIDs ?? [])
 #endif
                         VStack(alignment: .leading, spacing: 8) {
-                            AgentUnconfiguredHint(store: store)
+                            if hasContext || !store.messages.isEmpty || !(store.pendingComposerDraft ?? store.agentDraft).isEmpty {
+                                AgentUnconfiguredHint(store: store)
+                            }
                             ComposerView(
                                 prompt: store.agentInputPrompt, focused: $draftFocused, fontSize: AgentChatLayoutMetrics.composerFontSize, lineLimit: nil,
                                 height: composerHeight, sendButtonSize: 32, trailingPadding: 44, sendTrailing: 6,
@@ -626,6 +631,13 @@ struct AgentPaneView: View {
                     (ui.visibleLimit, ui.revealingHistory, ui.activeRailID) = (AgentHistoryRevealPolicy.pageSize, false, nil)
                     ui.turnReadingPositions.passedByMessageID.removeAll()
                 }
+#if !targetEnvironment(macCatalyst)
+                .onChange(of: store.chatSearch?.messageID, initial: true) { _, id in
+                    guard let id, let index = store.messages.firstIndex(where: { $0.id == id }) else { return }
+                    ui.visibleLimit = max(ui.visibleLimit, store.messages.count - index)
+                    DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
+                }
+#endif
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
                 guard w > 1 else { return }
@@ -643,6 +655,23 @@ struct AgentPaneView: View {
             if usesWideChatLayout, ui.measuredWidth < 700 { ui.measuredWidth = max(ui.measuredWidth, 1100) }
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("stable-document-slot-agent").accessibilityLabel(Text(store.ui("对话窗格", "Chat pane")))
+    }
+
+    private func chatMatchBar(_ match: ChatSearch) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+            Text(match.query).lineLimit(1).truncationMode(.middle).help(match.query)
+            Spacer(minLength: 0)
+            Text("\(match.index + 1) / \(match.messageIDs.count)").monospacedDigit()
+            Button { store.chatSearch?.index -= 1 } label: { Image(systemName: "chevron.up") }
+                .disabled(match.index == 0).accessibilityLabel(store.ui("上一条匹配消息", "Previous matching message"))
+            Button { store.chatSearch?.index += 1 } label: { Image(systemName: "chevron.down") }
+                .disabled(match.index + 1 == match.messageIDs.count).accessibilityLabel(store.ui("下一条匹配消息", "Next matching message"))
+            Button { store.chatSearch = nil } label: { Image(systemName: "xmark") }
+                .accessibilityLabel(store.ui("结束查找", "Close search"))
+        }
+        .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).buttonStyle(.borderless)
+        .padding(.horizontal, 14).padding(.vertical, 7).background(WeiBeiTheme.accentSoft.opacity(0.25))
     }
 
 #if !targetEnvironment(macCatalyst)

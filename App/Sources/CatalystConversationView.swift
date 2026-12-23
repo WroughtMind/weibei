@@ -63,6 +63,7 @@ struct CatalystConversationView: View {
         var presentCitation: (([AgentReplySource], CGPoint) -> Void)?
         weak var workspace: WorkspaceStore?
         var displayedSessionID: UUID?, requestedMessageID: UUID?, floatingThreadID: UUID?, themeKey: ThemeKey?
+        private var searchMessage: UUID?, searchTerm: String?
         var previous: [UUID: AgentMessage] = [:], auxiliaryHosts: [String: CatalystHostingView] = [:]
         private var messageIndex: [UUID: Int] = [:], mainIndexDirty = true
         var pending: (session: StudySession, streamingOnlyID: UUID?)?, worker: Task<Void, Never>?
@@ -119,8 +120,11 @@ struct CatalystConversationView: View {
                 onFocus()
                 return true
             }
-            let reveal = floatingID == nil ? nil : workspace.selectionChatRevealMessageID, revealChanged = requestedMessageID != reveal
-            (requestedMessageID, floatingThreadID) = (reveal, floatingID)
+            let match = floatingID == nil ? workspace.chatSearch : nil
+            let reveal = floatingID == nil ? match?.messageID : workspace.selectionChatRevealMessageID
+            let revealChanged = floatingID == nil ? (searchMessage != reveal || searchTerm != match?.query) : requestedMessageID != reveal
+            if revealChanged { requestedMessageID = reveal }
+            (searchMessage, searchTerm, floatingThreadID) = (match?.messageID, match?.query, floatingID)
             let msgsChanged = parent.displayedMessages == nil ? lastSnapshot.revision != messageRevision : floatingMessages != parent.displayedMessages
             let nextSnap = SnapshotKey(revision: messageRevision, sessionID: targetID, streamingID: streaming.displayingMessageID, streamingText: streaming.text)
             let anyChanged = msgsChanged || lastSnapshot != nextSnap
@@ -256,9 +260,9 @@ struct CatalystConversationView: View {
                         await controller.refreshAppearance()
                     }
                     if let id = requestedMessageID, session.messages.contains(where: { $0.id == id }) {
-                        await controller.revealMessage(id)
                         requestedMessageID = nil
-                        if workspace?.selectionChatRevealMessageID == id { workspace?.selectionChatRevealMessageID = nil }
+                        await controller.revealMessage(id, matching: searchTerm)
+                        if floatingThreadID != nil, workspace?.selectionChatRevealMessageID == id { workspace?.selectionChatRevealMessageID = nil }
                     }
                 }
                 worker = nil

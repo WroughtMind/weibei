@@ -9,6 +9,34 @@ final class DailyWorkflowTests: XCTestCase {
         setenv("WEIBEI_SAFETY_TEST_MODE", "1", 1)
     }
 
+    func testGlobalSearchRanksCurrentCourseBeforeLimitingAndReadsHistoryOffMain() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = WorkspaceStore(workspaceDirectory: directory, startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        let course = Course(title: "本课"), other = Course(title: "外课")
+        store.courses = [course, other]
+        let messages = [AgentMessage(role: .user, text: "如何理解极限", source: nil),
+                        AgentMessage(role: .assistant, text: "极限的定义", source: nil)]
+        let session = StudySession(title: "讨论", relatedCourseIDs: [other.id, course.id], messageCount: messages.count)
+        let url = StudySessionMessageFile.fileURL(sessionID: session.id, in: directory)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try StudySessionMessageFile.encoder().encode(PersistedStudySessionMessages(sessionID: session.id, messages: messages)).write(to: url)
+        store.studySessions = (0...100).map { StudySession(title: "极限 \($0)", messages: [messages[0]], courseID: other.id) } + [session]
+        let top = await store.searchAllCourses(currentCourseID: course.id, query: "极限", resultLimit: 1)
+        XCTAssertEqual(top.hits.first?.result.sessionID, session.id)
+        let outcome = await store.searchAllCourses(currentCourseID: course.id, query: "极限", currentOnly: true, chatsOnly: true)
+        XCTAssertEqual(outcome.hits.count, 1)
+        XCTAssertEqual(outcome.hits.first?.result.matchedMessageIDs, messages.map(\.id))
+        XCTAssertTrue(store.studySession(withID: session.id)?.messages.isEmpty == true)
+        XCTAssertEqual(store.lastCourseHomeSearchRanOnMainThread, false)
+        let all = await store.searchAllCourses(currentCourseID: course.id, query: "极限")
+        XCTAssertEqual(all.hits.count, 102)
+        try Data("broken".utf8).write(to: url)
+        let missing = await store.searchAllCourses(currentCourseID: course.id, query: "极限", currentOnly: true)
+        XCTAssertEqual(missing.availability, .unavailable)
+        XCTAssertTrue(missing.hits.isEmpty)
+    }
+
     func testConcurrentChatsKeepTheirQuestionStreamAndCancellation() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = WorkspaceStore(workspaceDirectory: root.appendingPathComponent("Workspace"), startsAtBlankEntries: true, startsCourseFileMaintenance: false)
