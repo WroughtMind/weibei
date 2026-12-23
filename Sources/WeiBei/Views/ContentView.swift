@@ -858,7 +858,7 @@ private struct UnifiedTopBarView: View {
             updateService.showsToolbarControl ? toolbarAction(updateService.actionLabel(english: store.interfaceLanguage == .english), id: "update", enabled: !updateService.isBusy, action: updateService.installAvailableUpdate) : nil,
             store.canSearchCurrentDocument ? toolbarAction(searchPrompt, id: "search", selected: paneState.showDocumentSearch, action: toggleReaderSearch) : nil,
             toolbarAction(store.ui("切换深浅外观", "Toggle Light / Dark"), id: "appearance") { store.appearancePreference = store.appearanceMode.isDark ? .light : .dark },
-            store.lastPersistState == .failed ? toolbarAction(store.ui("重试保存", "Retry save"), id: "retry-save") { _ = store.retryWorkspaceSave() } : nil,
+            store.lastPersistState == .failed ? toolbarAction(store.ui("重试保存", "Retry save"), id: "retry-save") { Task { await store.retryWorkspaceSave() } } : nil,
             toolbarAction(store.ui("打开设置", "Open Settings"), id: "settings") { store.settingsPresented = true },
         ].compactMap { $0 }
         return [

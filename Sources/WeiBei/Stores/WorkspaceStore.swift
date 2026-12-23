@@ -407,6 +407,7 @@ final class WorkspaceStore: ObservableObject {
     private var noteSourceRelationIndex = NoteSourceRelationIndex(links: []), courseWorkspaceReturnFocus: PaneFocus?, workspacePersistenceRemovingCourseID: UUID?, workspaceRemovalCommitObserved = false
     var courseMembershipIndex = CourseItemMemberships(), activeCourseSecurityScopes: [String: URL] = [:], activeCourseRemovalTokens: [UUID: UUID] = [:], activeCourseRemovalTransactionID: UUID?, pendingCourseTrashReceiptCleanups: [CourseTrashReceiptCleanup] = [], activeCourseFileMutationCounts: [UUID: Int] = [:], activeItemFileMutationIDs = Set<String>()
     var courseReconciliationWaiters: [CheckedContinuation<Void, Never>] = []
+    var pendingCourseRecovery: Task<Void, Never>?
     var resolvedCourseRootURLs: [UUID: URL] = [:], courseRootUnavailableReasons: [UUID: String] = [:], courseReconciliationTask: Task<Void, Never>?, courseReconciliationInFlight = false, lastCourseReconciliationLookupCount = 0
 
     // Lazy O(1) lookup caches — invalidated on array writes; never @Published.
@@ -2512,12 +2513,16 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func importFilesFromPanel() { presentImportPanel() }
-    @discardableResult func retryWorkspaceSave() -> Bool {
-        (try? waitForCourseFileOperation {
-            _ = self.restorePortableCourseStates()
-            guard self.blockedPortableCourseIDs.isEmpty, await self.reconcileCourseFilesNow(persistsChanges: false) else { return false }
-            return await self.persistWorkspaceNow()
-        }) ?? false
+    @discardableResult func retryWorkspaceSave() async -> Bool {
+        // Rereading a healthy course replaces edits that are still waiting to be saved.
+        // Only a conflict or an unreadable file requires a fresh copy from the folder.
+        let blocked = blockedPortableCourseIDs.subtracting(oversizedPortableCourseIDs)
+        if !blocked.isEmpty {
+            restorePortableCourseStates(only: blocked)
+            guard blockedPortableCourseIDs.isDisjoint(with: blocked) else { return false }
+        }
+        guard await reconcileCourseFilesNow(persistsChanges: false) else { return false }
+        return await flushPendingWorkspaceSaveAsync()
     }
     func importCourseMaterialsFromPanel() { importCourseMaterialsFromPanel(courseID: activeCourseID) }
     func importCourseMaterialsFromPanel(courseID: UUID?) { presentImportPanel(assigningToCourseID: courseID, panelTitle: ui("选择课程资料或文件夹", "Choose course materials or a folder")) }
@@ -3566,32 +3571,35 @@ final class WorkspaceStore: ObservableObject {
         return result.status == .saved
     }
 
-    func updateLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope, kind: LearningMemoryKind, text rawText: String) -> Bool {
+    func updateLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope, kind: LearningMemoryKind, text rawText: String) async -> Bool {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let loc = learningMemoryLocation(memoryID, in: scope) else { return false }
         let entry = learningMemoryStates[loc.stateIndex].entries[loc.entryIndex]
-        guard entry.kind != kind || entry.text != text else { return workspaceSaveError == nil || retryWorkspaceSave() }
+        guard entry.kind != kind || entry.text != text else { return workspaceSaveError == nil ? true : await retryWorkspaceSave() }
         mutateLearningMemoryEntry(at: loc) { e, _ in (e.kind, e.text, e.evidence, e.origin, e.sessionID, e.messageID) = (kind, text, "[用户：界面修改]", .userStatement, nil, nil) }
-        return flushPendingWorkspaceSave()
+        return await flushPendingWorkspaceSaveAsync()
     }
 
     func resolveLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) { setLearningMemoryStatus(memoryID, in: scope, status: .resolved, resolutionEvidence: "[用户：界面确认]") }
     func restoreLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) { setLearningMemoryStatus(memoryID, in: scope, status: .active, resolutionEvidence: nil) }
 
-    @discardableResult func deleteLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) -> Bool {
+    @discardableResult func deleteLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) async -> Bool {
         guard let loc = learningMemoryLocation(memoryID, in: scope) else { return false }
         let (previousState, previousContextRevision) = (learningMemoryStates[loc.stateIndex], agentContextRevision)
         learningMemoryStates[loc.stateIndex].entries.remove(at: loc.entryIndex)
         learningMemoryStates[loc.stateIndex].revision &+= 1
         let deletedState = learningMemoryStates[loc.stateIndex]
         invalidateAgentContext()
-        guard flushPendingWorkspaceSave() else {
-            var rollbackApplied = false
-            if learningMemoryStates[loc.stateIndex] == deletedState {
-                (learningMemoryStates[loc.stateIndex], rollbackApplied) = (previousState, true)
+        guard await flushPendingWorkspaceSaveAsync() else {
+            // The course may have moved or been edited while waiting for disk.
+            let rollbackIndex = learningMemoryStates.firstIndex(of: deletedState)
+            if let rollbackIndex {
+                learningMemoryStates[rollbackIndex] = previousState
                 if agentContextRevision == previousContextRevision &+ 1 { agentContextRevision = previousContextRevision }
             }
-            if !(rollbackApplied && flushPendingWorkspaceSave()) {
+            let rollbackApplied = rollbackIndex != nil
+            let verified = rollbackApplied ? await flushPendingWorkspaceSaveAsync() : false
+            if !verified {
                 WeiBeiLog.workspace.error("code=learning_memory_delete_rollback_unverified scope=\(String(describing: scope), privacy: .private) memory=\(memoryID.uuidString, privacy: .private) rollback_applied=\(rollbackApplied, privacy: .public)")
             }
             return false

@@ -31,6 +31,6 @@ struct WorkspacePersistStatusDot: View {
 
     private func retrySave() {
         showingDetail = false
-        _ = store.retryWorkspaceSave()
+        Task { await store.retryWorkspaceSave() }
     }
 }
