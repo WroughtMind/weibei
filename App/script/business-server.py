@@ -167,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 import os, subprocess, ssl, threading
-if os.environ.get("WEIBEI_ACCEPTANCE_SCENARIO") == "picker":
+if server.server_port and os.environ.get("WEIBEI_ACCEPTANCE_SCENARIO") == "picker":
     key = args.output / "local-test-key.pem"
     cert = args.output / "local-test-cert.pem"
     subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
