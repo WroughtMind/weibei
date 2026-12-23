@@ -2571,7 +2571,7 @@ enum CourseProjectRootError: LocalizedError {
     case rootIdentityUnavailable, bookmarkUnavailable, bookmarkResolutionFailed, securityScopeDenied
     case libraryIdentityMismatch, metadataConflict, manifestMismatch, workspaceSaveFailed
     case destinationInsideLibrary, destinationContainsLibrary, destinationIsLibrary, destinationNotEmpty
-    case migrationFailed(String)
+    case migrationFailed(String), migrationRecoveryRequired(URL, URL)
 
     var errorDescription: String? { userFacingDescription(language: .chinese) }
 
@@ -2602,6 +2602,9 @@ enum CourseProjectRootError: LocalizedError {
         case .destinationContainsLibrary: return language.text("所选位置是当前资料库的上级目录，请选择其他位置。", "That location is a parent of the current library. Choose another place.")
         case .destinationIsLibrary: return language.text("所选位置已经是一个魏碑资料库，可以直接认领。", "That location is already a WeiBei library and can be claimed directly.")
         case .destinationNotEmpty: return language.text("所选位置下的「魏碑资料库」文件夹里已有内容，不能覆盖。请换一个位置。", "The WeiBei library folder in that location already has contents and cannot be overwritten. Choose another place.")
+        case .migrationRecoveryRequired(let first, let second):
+            return language.text("资料库位置未能恢复。请保留这两个位置的文件，核对后再重新连接。\n\(first.path)\n\(second.path)",
+                                 "The library location could not be restored. Keep both folders and check them before reconnecting.\n\(first.path)\n\(second.path)")
         case .migrationFailed(let detail):
             return detail.isEmpty
                 ? language.text("资料库迁移未完成，原资料库保持不变。", "The library move did not finish. The original library is unchanged.")

@@ -175,7 +175,7 @@ extension WorkspaceStore {
         }
     }
 
-    private func acquireSecurityScopedRoot(_ canonicalRoot: URL, expectedIdentity: ImportedFileIdentity) throws -> (bookmark: Data, scopedURL: URL, resolvedRoot: URL) {
+    func acquireSecurityScopedRoot(_ canonicalRoot: URL, expectedIdentity: ImportedFileIdentity) throws -> (bookmark: Data, scopedURL: URL, resolvedRoot: URL) {
         guard let bookmark = courseRootBookmarkMaker(canonicalRoot) else { throw CourseProjectRootError.bookmarkUnavailable }
         guard let resolution = courseRootBookmarkResolver(bookmark) else { throw CourseProjectRootError.bookmarkResolutionFailed }
         let scopedURL = resolution.url

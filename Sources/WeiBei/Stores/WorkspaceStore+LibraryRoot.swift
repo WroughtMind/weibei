@@ -10,7 +10,7 @@ extension WorkspaceStore {
         courseLibraryRootPath == nil && courseLibraryRootIdentity == nil && courseLibraryRootBookmarkData == nil && courseLibraryRootURL == nil
     }
 
-    var libraryLocationBusy: Bool { libraryLocationPickerPresented || libraryPlacementInFlight || libraryMigrationInFlight }
+    var libraryLocationBusy: Bool { libraryLocationPickerPresented || libraryPlacementInFlight || libraryMigrationInFlight || libraryMigrationProgress != nil }
 
     func bootstrapDefaultLibraryIfNeeded() {
         guard needsInitialLibrarySetup, !libraryLocationBusy else { return }
@@ -37,7 +37,7 @@ extension WorkspaceStore {
 
     @discardableResult
     func placeLibrary(at selectedURL: URL) async throws -> URL {
-        guard !libraryPlacementInFlight, !libraryMigrationInFlight else { throw CourseProjectRootError.libraryOperationInProgress }
+        guard !libraryPlacementInFlight, !libraryMigrationInFlight, libraryMigrationProgress == nil else { throw CourseProjectRootError.libraryOperationInProgress }
         libraryPlacementInFlight = true
         defer { libraryPlacementInFlight = false }
         let placedRoot: URL
@@ -164,7 +164,10 @@ extension WorkspaceStore {
     }
 
     func migrateLibrary(to destination: URL) async throws -> LibraryMigrationResult {
+        guard !libraryMigrationInFlight, libraryMigrationProgress == nil else { throw CourseProjectRootError.libraryOperationInProgress }
         guard let libraryRoot = courseLibraryRootURL else { throw CourseProjectRootError.missingLibrary }
+        let scoped = destination.startAccessingSecurityScopedResource()
+        defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
         let canonicalDestination: URL
         if fm.fileExists(atPath: destination.path) {
@@ -179,64 +182,80 @@ extension WorkspaceStore {
         if destPath.hasPrefix(rootPath + "/") { throw CourseProjectRootError.destinationInsideLibrary }
         if rootPath.hasPrefix(destPath + "/") { throw CourseProjectRootError.destinationContainsLibrary }
 
+        try validateLibraryRoot(canonicalDestination)
+        libraryMigrationProgress = .preparing
+        defer { libraryMigrationProgress = nil }
+        guard await freshActiveNoteEditorSnapshot() else { throw CourseProjectRootError.workspaceSaveFailed }
         await flushPendingNotePersistenceAsync(flushWorkspace: false)
-        guard await persistWorkspaceNow() else { throw CourseProjectRootError.workspaceSaveFailed }
+        guard await persistWorkspaceNow(), !noteEditingSession.dirty, noteEditingSession.saveStatus != .failed,
+              noteEditingSession.saveStatus != .externallyModified else { throw CourseProjectRootError.workspaceSaveFailed }
+        guard courseLibraryRootURL == libraryRoot, let oldID = courseLibraryRootIdentity,
+              let actualID = FileWorker.identity(at: libraryRoot), oldID.matchesAcrossVolumeDrift(actualID)
+        else { throw CourseProjectRootError.libraryIdentityMismatch }
+
         libraryMigrationInFlight = true
         defer { libraryMigrationInFlight = false }
-
-        let sameVolume = Self.volumeDeviceID(of: libraryRoot) == Self.volumeDeviceID(of: canonicalDestination.deletingLastPathComponent())
-        var movedBack: [URL] = []
+        let previous = (courseLibraryRootPath, courseLibraryRootIdentity, courseLibraryRootBookmarkData, courseLibraryRootURL, courseLibraryUnavailableReason)
+        let unavailable = courseRootUnavailableReasons
+        let originalScope = activeCourseSecurityScopes["library"]
         do {
-            if sameVolume {
-                if fm.fileExists(atPath: canonicalDestination.path) { try fm.removeItem(at: canonicalDestination) }
-                try fm.moveItem(at: libraryRoot, to: canonicalDestination)
-            } else {
-                let staging = canonicalDestination.deletingLastPathComponent().appendingPathComponent(canonicalDestination.lastPathComponent + "-weibei-migrating", isDirectory: true)
-                try? fm.removeItem(at: staging)
-                try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-                for entry in try fm.contentsOfDirectory(at: libraryRoot, includingPropertiesForKeys: nil) {
-                    let target = staging.appendingPathComponent(entry.lastPathComponent)
-                    try fm.moveItem(at: entry, to: target)
-                    movedBack.append(target)
+            let transfer = try await courseProjectFileWorker.publishLibrary(
+                from: libraryRoot, identity: actualID, to: canonicalDestination
+            ) { [weak self] phase in self?.libraryMigrationProgress = phase }
+            do {
+                libraryMigrationProgress = .confirming
+                guard let identity = importedFileIdentityResolver(canonicalDestination), identity == transfer.publishedID else {
+                    throw CourseProjectRootError.rootIdentityUnavailable
                 }
-                if fm.fileExists(atPath: canonicalDestination.path) { try fm.removeItem(at: canonicalDestination) }
-                try fm.moveItem(at: staging, to: canonicalDestination)
+                for course in courses {
+                    guard let rel = course.sourceRootRelativePath, let folder = PathPolicy.resolvedRelativePath(rel, inside: canonicalDestination),
+                          courseManifestCourseID(at: folder) == course.id else {
+                        throw CourseProjectRootError.migrationFailed(ui("课程 \(course.title) 的文件核对未通过", "Course file check failed for \(course.title)"))
+                    }
+                }
+                let (bookmark, scopedRoot, _) = try acquireSecurityScopedRoot(canonicalDestination, expectedIdentity: identity)
+                applyBoundLibraryRoot(canonicalDestination, identity: identity, bookmark: bookmark, securityScope: scopedRoot)
+                rebindCoursesInsideLibrary(canonicalDestination, clearingUnavailableReasons: true)
+                guard await persistWorkspaceNow() else { throw CourseProjectRootError.workspaceSaveFailed }
+            } catch {
+                libraryMigrationProgress = .restoring
+                let changedBinding = courseLibraryRootURL != libraryRoot
+                let restored = await courseProjectFileWorker.undoPublication(transfer)
+                if changedBinding {
+                    (courseLibraryRootPath, courseLibraryRootIdentity, courseLibraryRootBookmarkData, courseLibraryRootURL, courseLibraryUnavailableReason) = previous
+                    if let newScope = activeCourseSecurityScopes["library"] { courseSecurityScopeStopper(newScope) }
+                    activeCourseSecurityScopes["library"] = originalScope
+                    courseRootUnavailableReasons = unavailable
+                    rebindCoursesInsideLibrary(libraryRoot, clearingUnavailableReasons: false)
+                }
+                guard restored else {
+                    if FileWorker.identity(at: libraryRoot) != actualID { markLibraryUnavailable(ui("请核对迁移前后的资料库位置。", "Check both library locations.")) }
+                    throw CourseProjectRootError.migrationRecoveryRequired(libraryRoot, canonicalDestination)
+                }
+                if changedBinding, !(await persistWorkspaceNow()) {
+                    WeiBeiLog.workspace.error("code=library_migration_save_failed rollback_persisted=false")
+                }
+                throw error
             }
+            if let originalScope { courseSecurityScopeStopper(originalScope) }
+            if transfer.wasCopied {
+                libraryMigrationProgress = .cleaning
+                if !(await courseProjectFileWorker.retireOriginalLibrary(transfer)) {
+                    showImportantOperationError(ui("已启用新资料库。旧库有变动或无法移入废纸篓，请保留并核对 \(libraryRoot.path)。",
+                                                   "The new library is active. The original changed or could not be moved to Trash. Keep and review \(libraryRoot.path)."))
+                }
+            }
+            libraryMigrationInFlight = false
+            await flushPendingNotePersistenceAsync(flushWorkspace: false)
+            WeiBeiLog.workspace.notice("library_migration_completed")
+            return LibraryMigrationResult(destination: canonicalDestination, movedItemCount: transfer.itemCount)
         } catch {
-            for staged in movedBack.reversed() { try? fm.moveItem(at: staged, to: libraryRoot.appendingPathComponent(staged.lastPathComponent)) }
-            throw CourseProjectRootError.migrationFailed(error.localizedDescription)
-        }
-
-        let prev = (courseLibraryRootPath, courseLibraryRootIdentity, courseLibraryRootBookmarkData, courseLibraryRootURL, courseLibraryUnavailableReason)
-        guard let identity = importedFileIdentityResolver(canonicalDestination), let bookmark = courseRootBookmarkMaker(canonicalDestination) else {
-            applyBoundLibraryRoot(libraryRoot, identity: prev.1, bookmark: prev.2)
-            throw CourseProjectRootError.rootIdentityUnavailable
-        }
-        applyBoundLibraryRoot(canonicalDestination, identity: identity, bookmark: bookmark)
-        rebindCoursesInsideLibrary(canonicalDestination, clearingUnavailableReasons: true)
-        for course in courses {
-            guard let rel = course.sourceRootRelativePath, let folder = PathPolicy.resolvedRelativePath(rel, inside: canonicalDestination),
-                  courseManifestCourseID(at: folder) == course.id else {
-                throw CourseProjectRootError.migrationFailed(ui("课程 \(course.title) 的文件核对未通过", "Course file check failed for \(course.title)"))
+            libraryMigrationInFlight = false
+            if courseLibraryRootURL == libraryRoot, FileWorker.identity(at: libraryRoot) == actualID {
+                await flushPendingNotePersistenceAsync(flushWorkspace: false)
             }
+            throw (error as? CourseProjectRootError) ?? .migrationFailed(error.localizedDescription)
         }
-        libraryMigrationInFlight = false
-        await flushPendingNotePersistenceAsync(flushWorkspace: false)
-        guard await persistWorkspaceNow() else {
-            if sameVolume {
-                try fm.moveItem(at: canonicalDestination, to: libraryRoot)
-            } else {
-                for entry in try fm.contentsOfDirectory(at: canonicalDestination, includingPropertiesForKeys: nil) { try fm.moveItem(at: entry, to: libraryRoot.appendingPathComponent(entry.lastPathComponent)) }
-                try fm.removeItem(at: canonicalDestination)
-            }
-            (courseLibraryRootPath, courseLibraryRootIdentity, courseLibraryRootBookmarkData, courseLibraryRootURL, courseLibraryUnavailableReason) = prev
-            rebindCoursesInsideLibrary(libraryRoot, clearingUnavailableReasons: false)
-            let rollbackPersisted = await persistWorkspaceNow()
-            WeiBeiLog.workspace.error("code=library_migration_save_failed rollback_persisted=\(rollbackPersisted, privacy: .public)")
-            throw CourseProjectRootError.workspaceSaveFailed
-        }
-        WeiBeiLog.workspace.notice("library_migration_completed")
-        return LibraryMigrationResult(destination: canonicalDestination, movedItemCount: (try? fm.contentsOfDirectory(at: canonicalDestination, includingPropertiesForKeys: nil))?.count ?? 0)
     }
 
     private func rebindCoursesInsideLibrary(_ root: URL, clearingUnavailableReasons: Bool) {
@@ -253,22 +272,13 @@ extension WorkspaceStore {
 
     private func resolveMigrationDestinationFolder(_ selected: URL) throws -> URL {
         if courseManifestCourseID(at: selected) != nil { throw CourseProjectRootError.destinationIsLibrary }
-        if try !Self.hasVisibleEntries(selected) { return selected }
+        if try !FileWorker.hasLibraryDestinationContents(selected) { return selected }
         let nested = selected.appendingPathComponent(CourseLibraryLayout.defaultFolderName, isDirectory: true)
         guard FileManager.default.fileExists(atPath: nested.path) else { return nested }
         let nestedDir = try PathPolicy.existingDirectory(nested)
         if courseManifestCourseID(at: nestedDir) != nil { throw CourseProjectRootError.destinationIsLibrary }
-        guard try !Self.hasVisibleEntries(nestedDir) else { throw CourseProjectRootError.destinationNotEmpty }
+        guard try !FileWorker.hasLibraryDestinationContents(nestedDir) else { throw CourseProjectRootError.destinationNotEmpty }
         return nestedDir
-    }
-
-    private static func hasVisibleEntries(_ directory: URL) throws -> Bool {
-        try FileManager.default.contentsOfDirectory(atPath: directory.path).contains { !$0.hasPrefix(".") }
-    }
-
-    private static func volumeDeviceID(of url: URL) -> dev_t? {
-        var st = stat()
-        return stat(url.path, &st) == 0 ? st.st_dev : nil
     }
 
     func applyImportedCommonFiles(_ files: [(url: URL, isNote: Bool)], selectsFirstImportedItem: Bool, reclassifiesExistingMarkdown: Bool) -> [StudyItem] {
@@ -311,5 +321,115 @@ extension WorkspaceStore {
         if selectsFirstImportedItem, let first = selectedItems.first(where: \.isCourseMaterial) { selectMeasured(itemID: first.id, opensNotebook: false) }
         else if didChangeItems { save() }
         return selectedItems
+    }
+}
+
+enum LibraryMigrationProgress: Equatable, Sendable {
+    case preparing, copying(Int, Int), checking(Int, Int), moving, confirming, restoring, cleaning
+}
+
+extension CourseProjectFileWorker {
+    struct LibraryPublication: Sendable {
+        let original, publishedFrom, destination: URL
+        let originalID, publishedID: ImportedFileIdentity
+        let previousDestinationID: ImportedFileIdentity?
+        let itemCount: Int
+        var wasCopied: Bool { original != publishedFrom }
+    }
+
+    nonisolated static func hasLibraryDestinationContents(_ directory: URL) throws -> Bool {
+        try FileManager.default.contentsOfDirectory(atPath: directory.path).contains { name in
+            guard name == ".DS_Store" || name == ".localized" else { return true }
+            let url = directory.appendingPathComponent(name)
+            return Self.isSymbolicLink(at: url) || (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) != true
+        }
+    }
+
+    typealias ReportLibraryProgress = @MainActor @Sendable (LibraryMigrationProgress) -> Void
+
+    func publishLibrary(from source: URL, identity: ImportedFileIdentity, to destination: URL,
+                        progress: ReportLibraryProgress) async throws -> LibraryPublication {
+        guard let parent = Self.identity(at: destination.deletingLastPathComponent()) else { throw CourseProjectRootError.rootIdentityUnavailable }
+        if parent.volumeID != identity.volumeID {
+            return try await copyAndPublishLibrary(from: source, identity: identity, to: destination, progress: progress)
+        }
+        await progress(.moving)
+        let count = try FileManager.default.contentsOfDirectory(atPath: source.path).count
+        return try publish(source, identity: identity, original: source, originalID: identity, destination: destination, count: count)
+    }
+
+    // Keep the original tree intact until the copy, manifests, bookmark and workspace are all confirmed.
+    func copyAndPublishLibrary(from source: URL, identity: ImportedFileIdentity, to destination: URL,
+                               progress: ReportLibraryProgress) async throws -> LibraryPublication {
+        let fm = FileManager.default
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".weibei-migrating-\(UUID())", isDirectory: true)
+        guard Self.identity(at: source) == identity else { throw CourseProjectRootError.libraryIdentityMismatch }
+        let entries = try fm.contentsOfDirectory(atPath: source.path)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        guard let stagedID = Self.identity(at: staging) else { throw CourseProjectRootError.rootIdentityUnavailable }
+        do {
+            for (index, name) in entries.enumerated() {
+                await progress(.copying(index, entries.count))
+                guard Self.identity(at: staging) == stagedID, Self.identity(at: source) == identity else { throw CourseProjectRootError.libraryIdentityMismatch }
+                try fm.copyItem(at: source.appendingPathComponent(name), to: staging.appendingPathComponent(name))
+            }
+            for (index, name) in entries.enumerated() {
+                await progress(.checking(index, entries.count))
+                guard fm.contentsEqual(atPath: source.appendingPathComponent(name).path, andPath: staging.appendingPathComponent(name).path) else {
+                    throw CourseProjectFileWorkerError.verificationFailed
+                }
+            }
+            await progress(.moving)
+            guard Self.identity(at: source) == identity, Set(try fm.contentsOfDirectory(atPath: source.path)) == Set(entries),
+                  Set(try fm.contentsOfDirectory(atPath: staging.path)) == Set(entries) else { throw CourseProjectFileWorkerError.verificationFailed }
+            return try publish(staging, identity: stagedID, original: source, originalID: identity, destination: destination, count: entries.count)
+        } catch {
+            if Self.identity(at: staging) == stagedID { try? fm.removeItem(at: staging) }
+            throw error
+        }
+    }
+
+    private func publish(_ source: URL, identity: ImportedFileIdentity, original: URL, originalID: ImportedFileIdentity,
+                         destination: URL, count: Int) throws -> LibraryPublication {
+        let previous = Self.identity(at: destination)
+        if previous != nil {
+            guard !Self.isSymbolicLink(at: destination), try !Self.hasLibraryDestinationContents(destination) else {
+                throw CourseProjectRootError.destinationNotEmpty
+            }
+        }
+        guard Self.identity(at: source) == identity, Self.identity(at: destination) == previous else { throw CourseProjectRootError.libraryIdentityMismatch }
+        // Swap an existing empty directory so a rollback can restore it, including its Finder metadata.
+        let moved = previous != nil ? Self.renameSwap(from: source, to: destination) : Self.renameWithoutReplacement(from: source, to: destination)
+        guard moved else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return LibraryPublication(original: original, publishedFrom: source, destination: destination, originalID: originalID,
+                                  publishedID: identity, previousDestinationID: previous, itemCount: count)
+    }
+
+    func undoPublication(_ move: LibraryPublication) -> Bool {
+        guard Self.identity(at: move.destination) == move.publishedID, Self.identity(at: move.publishedFrom) == move.previousDestinationID else { return false }
+        let restored = move.previousDestinationID == nil
+            ? Self.renameWithoutReplacement(from: move.destination, to: move.publishedFrom)
+            : Self.renameSwap(from: move.destination, to: move.publishedFrom)
+        guard restored, Self.identity(at: move.publishedFrom) == move.publishedID else { return false }
+        if move.wasCopied {
+            // A published folder may contain new user files. Keep it recoverable even on rollback.
+            return moveToLibraryTrash(move.publishedFrom)
+        }
+        return true
+    }
+
+    func retireOriginalLibrary(_ move: LibraryPublication) -> Bool {
+        guard move.wasCopied, Self.identity(at: move.destination) == move.publishedID,
+              FileManager.default.contentsEqual(atPath: move.original.path, andPath: move.destination.path),
+              Self.identity(at: move.original) == move.originalID else { return false }
+        if let id = move.previousDestinationID, Self.identity(at: move.publishedFrom) == id {
+            _ = rmdir(move.publishedFrom.path)
+        }
+        return moveToLibraryTrash(move.original)
+    }
+
+    private func moveToLibraryTrash(_ url: URL) -> Bool {
+        let isolated = url.deletingLastPathComponent().appendingPathComponent(".weibei-test-trash-\(UUID())")
+        return (try? moveReplacedFileToTrash(at: url, selfCheckDestination: isolated)) != nil
     }
 }

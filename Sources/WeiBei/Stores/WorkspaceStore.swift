@@ -149,6 +149,7 @@ final class WorkspaceStore: ObservableObject {
     @Published var courses: [Course] = [] { didSet { courseIndexByIDCache = nil } }
     var courseLibraryRootPath: String?, courseLibraryRootIdentity: ImportedFileIdentity?, courseLibraryRootBookmarkData: Data?, courseLibraryRootURL: URL?, courseLibraryUnavailableReason: String?, fileMissingSinceByItemID: [String: Date] = [:]
     @Published var libraryMigrationInFlight = false
+    @Published var libraryMigrationProgress: LibraryMigrationProgress?
     @Published var libraryLocationPickerPresented = false
     @Published var libraryPlacementInFlight = false
     @Published var courseItemMemberships: [CourseItemMembership] = [] { didSet { (courseMembershipIndex, membershipIndicesByCourseItemCache) = (CourseItemMemberships(values: courseItemMemberships), nil) } }

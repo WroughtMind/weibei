@@ -44,7 +44,9 @@ struct ContentView: View {
 #if !targetEnvironment(macCatalyst)
                     topBar(contentInset: safeTop)
 #endif
-                    if store.isCourseLibraryRootVolatile {
+                    if let phase = store.libraryMigrationProgress, !store.settingsPresented {
+                        LibraryMigrationStatus(phase: phase).padding(.horizontal, 16).padding(.vertical, 8).padding(.top, catalystSafeTop(safeTop))
+                    } else if store.isCourseLibraryRootVolatile {
                         CourseLibraryVolatilityBanner().padding(.top, catalystSafeTop(safeTop))
                     }
                     ZStack(alignment: .top) {

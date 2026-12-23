@@ -398,7 +398,7 @@ struct SettingsView: View {
                 }
                 .disabled(migration.isMigrating)
             }
-            if migration.pendingDestination != nil || migration.isMigrating || migration.error != nil || migration.success != nil {
+            if migration.pendingDestination != nil || migration.isMigrating || store.libraryMigrationProgress != nil || migration.error != nil || migration.success != nil {
                 VStack(alignment: .leading, spacing: 8) {
                     if let destination = migration.pendingDestination {
                         Text(store.needsInitialLibrarySetup
@@ -415,7 +415,9 @@ struct SettingsView: View {
                             Button(store.ui("取消", "Cancel")) { migration.pendingDestination = nil }.buttonStyle(WeiBeiDialogButtonStyle(prominence: .secondary))
                         }
                     }
-                    if migration.isMigrating {
+                    if let progress = store.libraryMigrationProgress {
+                        LibraryMigrationStatus(phase: progress)
+                    } else if migration.isMigrating {
                         ProgressView().progressViewStyle(.linear)
                         Text(store.ui("正在设置资料库位置…", "Setting up the library location…")).foregroundStyle(WeiBeiTheme.secondaryInk)
                     }
@@ -448,9 +450,10 @@ struct SettingsView: View {
     }
 
     static func libraryMigrationFailureText(store: WorkspaceStore, error: Error) -> String {
-        let reason = (error as? CourseProjectRootError)?.errorDescription ?? error.localizedDescription
-        return store.ui("迁移没有确认完成；魏碑仍保留原资料库记录，尚未启用目标位置。原因：\(reason)",
-                        "The move was not confirmed. WeiBei still keeps the original library record and has not activated the destination. Reason: \(error.localizedDescription)")
+        let reason = (error as? CourseProjectRootError)?.userFacingDescription(language: store.interfaceLanguage) ?? error.localizedDescription
+        if case CourseProjectRootError.migrationRecoveryRequired = error { return reason }
+        return store.ui("迁移未完成，当前资料库为 \(store.courseLibraryRootPath ?? "—")。\n\(reason)",
+                        "Migration incomplete. Current library: \(store.courseLibraryRootPath ?? "—").\n\(reason)")
     }
 
     static func isCloudSyncPath(_ url: URL) -> Bool {
