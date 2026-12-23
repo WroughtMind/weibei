@@ -10,7 +10,8 @@ struct CommandPaletteView: View {
     @State private var availability: CourseDocumentIndexAvailability = .ready
     @State private var retry = 0
     private var searchID: String { "\(store.activeCourseID?.uuidString ?? "")/\(currentCourseOnly)/\(store.commandPaletteChatsOnly)/\(retry)/\(query)" }
-    @State private var selectedIndex = 0
+    @State private var selectedID: String?
+    @State private var pointer: CGPoint?
     @State private var searchFocused = true
     @State private var currentCourseOnly = false
     @State private var renaming: StudySession?
@@ -95,6 +96,7 @@ struct CommandPaletteView: View {
             }
         }
         if store.commandPaletteChatsOnly {
+            if !trimmed.isEmpty && !searching { return hits.map { hitCommand($0, query: trimmed) } }
             let sessions = currentCourseOnly ? store.activeCourseID.map(store.studySessions(in:)) ?? [] : store.historicalStudySessions
             let chats = sessions.map { session in
                 var context = session.relatedCourseIDs.compactMap { store.course(withID: $0)?.title }
@@ -104,9 +106,7 @@ struct CommandPaletteView: View {
                     store.activateStudySession(session.id, expectedCourseID: nil, expectedScopeNeedsReview: false)
                 }
             }
-            if trimmed.isEmpty { return chats }
-            if searching { return chats.filter { $0.title.localizedCaseInsensitiveContains(trimmed) } }
-            return hits.map { hitCommand($0, query: trimmed) }
+            return trimmed.isEmpty ? chats : chats.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
         }
         let commands = buildCommands()
         return trimmed.isEmpty ? commands : commands.filter { $0.title.localizedCaseInsensitiveContains(trimmed) } + hits.map { hitCommand($0, query: trimmed) }
@@ -114,7 +114,14 @@ struct CommandPaletteView: View {
 
     var body: some View {
         let items = computeFiltered()
-        ZStack {
+        let index = items.firstIndex { $0.id == selectedID } ?? 0
+        let activeID = items.isEmpty ? nil : items[index].id
+        func move(_ delta: Int) {
+            guard !items.isEmpty else { return }
+            let next = (index + delta + items.count) % items.count
+            withAnimation(WeiBeiMotion.feedback) { selectedID = items[next].id }
+        }
+        return ZStack {
             WeiBeiTheme.chrome.opacity(0.18).overlay(Rectangle().fill(.thinMaterial).opacity(0.08))
                 .ignoresSafeArea().onTapGesture { store.commandPalettePresented = false }
             VStack(spacing: 0) {
@@ -135,7 +142,7 @@ struct CommandPaletteView: View {
                             ForEach([false, true], id: \.self) { scoped in
                                 Button(scoped ? store.ui("当前课程", "This course") : store.ui("全部对话", "All chats")) {
                                     currentCourseOnly = scoped
-                                    selectedIndex = 0
+                                    selectedID = nil
                                 }.buttonStyle(WeiBeiTextActionButtonStyle(active: currentCourseOnly == scoped))
                                     .accessibilityAddTraits(currentCourseOnly == scoped ? .isSelected : [])
                             }
@@ -172,25 +179,25 @@ struct CommandPaletteView: View {
                                     .weiBeiText(13).foregroundStyle(WeiBeiTheme.tertiaryInk)
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 18)
                             } else {
-                                ForEach(Array(items.enumerated()), id: \.element.id) { commandRow($1, index: $0) }
+                                ForEach(items) { commandRow($0, selected: $0.id == activeID) }
                             }
                         }
                         .padding(8)
                     }
                     .frame(maxHeight: 408)
-                    .onChange(of: selectedIndex) { _, index in
+                    .onChange(of: index) { _, index in
                         if items.indices.contains(index) { withAnimation(WeiBeiMotion.layout) { proxy.scrollTo(items[index].id, anchor: .center) } }
                     }
                 }
             }
-            .frame(width: 500).weibeiFloatingPanel(cornerRadius: 8, shadowOpacity: 0.16)
+            .frame(maxWidth: 500).weibeiFloatingPanel(cornerRadius: 8, shadowOpacity: 0.16).padding(.horizontal, 12)
             .background {
                 PaletteKeyboardBridge { keyCode in
                     guard renaming == nil, pendingDeletion == nil else { return false }
                     switch keyCode {
-                    case 126: moveSelection(-1, count: items.count)
-                    case 125: moveSelection(1, count: items.count)
-                    case 36: if items.indices.contains(selectedIndex) { run(items[selectedIndex]) }
+                    case 126: move(-1)
+                    case 125: move(1)
+                    case 36: if items.indices.contains(index) { run(items[index]) }
                     case 53: store.commandPalettePresented = false
                     default: return false
                     }
@@ -223,7 +230,7 @@ struct CommandPaletteView: View {
         .onChange(of: searchID) { _, _ in
             availability = .ready
             (hits, searching) = ([], !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            withAnimation(WeiBeiMotion.feedback) { selectedIndex = 0 }
+            selectedID = nil
         }
         .task(id: searchID) {
             let request = searchID
@@ -234,19 +241,19 @@ struct CommandPaletteView: View {
             }
             @MainActor func display(_ outcome: GlobalSearchOutcome) {
                 guard !Task.isCancelled, request == searchID else { return }
+                // A later result may be inserted above the row under the Return key.
+                let keep = selectedID ?? computeFiltered().first?.id
                 (hits, availability, searching) = (outcome.hits, outcome.availability, false)
+                let refreshed = computeFiltered()
+                selectedID = refreshed.first { $0.id == keep }?.id ?? refreshed.first?.id
             }
             let outcome = await store.searchAllCourses(currentCourseID: store.activeCourseID, query: submitted,
                                                        currentOnly: currentCourseOnly, chatsOnly: store.commandPaletteChatsOnly, onProgress: display)
             display(outcome)
         }
-        .onChange(of: items.count) { _, count in
-            withAnimation(WeiBeiMotion.feedback) { selectedIndex = min(selectedIndex, max(count - 1, 0)) }
-        }
     }
 
-    private func commandRow(_ command: PaletteCommand, index: Int) -> some View {
-        let selected = index == selectedIndex
+    private func commandRow(_ command: PaletteCommand, selected: Bool) -> some View {
         return HStack(spacing: 1) {
             Button { run(command) } label: {
                 HStack(spacing: 12) {
@@ -272,11 +279,11 @@ struct CommandPaletteView: View {
             }
         }
         .id(command.id)
-        .onHover { if $0 { withAnimation(WeiBeiMotion.hover) { selectedIndex = index } } }
-    }
-
-    private func moveSelection(_ delta: Int, count: Int) {
-        if count > 0 { withAnimation(WeiBeiMotion.feedback) { selectedIndex = (selectedIndex + delta + count) % count } }
+        .onContinuousHover(coordinateSpace: .global) { phase in
+            guard case .active(let point) = phase, point != pointer else { return }
+            pointer = point
+            if selectedID != command.id { withAnimation(WeiBeiMotion.hover) { selectedID = command.id } }
+        }
     }
     private func run(_ command: PaletteCommand) {
         store.commandPalettePresented = false
@@ -291,7 +298,7 @@ private struct PaletteCommand: Identifiable {
     var detail: String? = nil, snippet: String? = nil, resultID: String? = nil
     var session: StudySession? = nil
     var action: () -> Void
-    var id: String { resultID ?? title }
+    var id: String { session?.id.uuidString ?? resultID ?? title }
 }
 
 #if !targetEnvironment(macCatalyst)

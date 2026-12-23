@@ -790,9 +790,9 @@ struct AgentPaneView: View {
             Text(match.query).lineLimit(1).truncationMode(.middle).help(match.query)
             Spacer(minLength: 0)
             Text("\(match.index + 1) / \(match.messageIDs.count)").monospacedDigit()
-            Button { store.chatSearch?.index -= 1 } label: { Image(systemName: "chevron.up") }
+            Button { store.chatSearch?.move(by: -1) } label: { Image(systemName: "chevron.up") }
                 .disabled(match.index == 0).accessibilityLabel(store.ui("上一条匹配消息", "Previous matching message"))
-            Button { store.chatSearch?.index += 1 } label: { Image(systemName: "chevron.down") }
+            Button { store.chatSearch?.move(by: 1) } label: { Image(systemName: "chevron.down") }
                 .disabled(match.index + 1 == match.messageIDs.count).accessibilityLabel(store.ui("下一条匹配消息", "Next matching message"))
             Button { store.chatSearch = nil } label: { Image(systemName: "xmark") }
                 .accessibilityLabel(store.ui("结束查找", "Close search"))
