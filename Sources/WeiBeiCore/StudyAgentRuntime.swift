@@ -455,6 +455,7 @@ public enum AgentFailureKind: String, Codable, Equatable, Sendable {
         case (NSURLErrorDomain, NSURLErrorUserCancelledAuthentication), (NSURLErrorDomain, NSURLErrorCancelled): return .cancelled
         case ("agent", 400): return .requestRejected
         case ("agent", 401), ("agent", 403): return .unauthorized
+        case ("agent", 402): return .insufficientQuota
         case ("agent", 429): return .rateLimited
         case ("agent", 500...599): return .serverError
         default:

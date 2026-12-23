@@ -121,10 +121,10 @@ struct CatalystConversationView: View {
                 return true
             }
             let match = floatingID == nil ? workspace.chatSearch : nil
-            let reveal = floatingID == nil ? match?.messageID : workspace.selectionChatRevealMessageID
+            let reveal = floatingID == nil ? (workspace.conversationRevealMessageID ?? match?.messageID) : workspace.selectionChatRevealMessageID
             let revealChanged = floatingID == nil ? (searchMessage != reveal || searchTerm != match?.query) : requestedMessageID != reveal
             if revealChanged { requestedMessageID = reveal }
-            (searchMessage, searchTerm, floatingThreadID) = (match?.messageID, match?.query, floatingID)
+            (searchMessage, searchTerm, floatingThreadID) = (reveal, match?.query, floatingID)
             let msgsChanged = parent.displayedMessages == nil ? lastSnapshot.revision != messageRevision : floatingMessages != parent.displayedMessages
             let nextSnap = SnapshotKey(revision: messageRevision, sessionID: targetID, streamingID: streaming.displayingMessageID, streamingText: streaming.text)
             let anyChanged = msgsChanged || lastSnapshot != nextSnap
@@ -262,6 +262,7 @@ struct CatalystConversationView: View {
                     if let id = requestedMessageID, session.messages.contains(where: { $0.id == id }) {
                         requestedMessageID = nil
                         await controller.revealMessage(id, matching: searchTerm)
+                        if floatingThreadID == nil, workspace?.conversationRevealMessageID == id { workspace?.conversationRevealMessageID = nil }
                         if floatingThreadID != nil, workspace?.selectionChatRevealMessageID == id { workspace?.selectionChatRevealMessageID = nil }
                     }
                 }

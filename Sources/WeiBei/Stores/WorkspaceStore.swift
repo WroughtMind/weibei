@@ -206,10 +206,11 @@ final class WorkspaceStore: ObservableObject {
     @Published var studySessions: [StudySession] = [] { didSet { (studySessionIndexByIDCache, orderedStudySessionsCache) = (nil, nil) } }
     let sessionMessagePersistence: StudySessionMessagePersistence
     @Published var chatSearch: ChatSearch?
+    @Published var conversationRevealMessageID: UUID?
     @Published var activeStudySessionID: UUID? {
         didSet {
             if oldValue != activeStudySessionID {
-                chatSearch = nil
+                (chatSearch, conversationRevealMessageID) = (nil, nil)
                 discardComposerPrediction(in: oldValue)
                 clearAutomaticSelectionAttachment()
             }
@@ -237,10 +238,16 @@ final class WorkspaceStore: ObservableObject {
     private(set) var paletteComposerID: UUID?
     @Published var commandPalettePresented = false {
         willSet { if newValue && !commandPalettePresented { paletteComposerID = focusedComposerID ?? activeStudySessionID } }
-        didSet { if !commandPalettePresented { (commandPaletteChatsOnly, commandPaletteQuery, paletteComposerID) = (false, "", nil) } }
+        didSet {
+            if !commandPalettePresented {
+                (commandPaletteChatsOnly, commandPaletteQuery, paletteComposerID) = (false, "", nil)
+                sourceChoices = nil
+            }
+        }
     }
     @Published var commandPaletteChatsOnly = false
     @Published var commandPaletteQuery = ""
+    var sourceChoices: (reference: String, ids: [String])?
     var librarySearch = ""
     @Published private(set) var readerSourceHighlight = ""
     @Published private(set) var readerSourceHighlightPageIndex: Int?
@@ -2160,7 +2167,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func recordReaderPageNavigationPoint() { if selectedMaterialItem?.kind == .pdf { recordNavigationPoint() } }
-    var canOpenSelectedSourceReference: Bool { selectionContext?.isNoteSelection == true && sourceReferenceItem(from: selectionContext?.text) != nil }
+    var canOpenSelectedSourceReference: Bool { selectionContext?.isNoteSelection == true && !sourceReferenceMatches(selectionContext?.text).isEmpty }
     func openExcerptSource(_ record: SelectionRemarkRecord) {
         guard let id = record.itemID, let item = item(withID: id) else { return }
         excerptBookPresented = false
@@ -2170,8 +2177,16 @@ final class WorkspaceStore: ObservableObject {
     func openSelectedSourceReference() { if let text = selectionContext?.text { openSourceReference(text) } }
 
     @discardableResult func openSourceReference(_ rawReference: String, itemID: String? = nil) -> Bool {
-        guard let item = itemID != nil ? itemID.flatMap(item(withID:)) : sourceReferenceItem(from: rawReference) else { return false }
         let ref = SourceReferenceTitle.parse(rawReference)
+        let matches = itemID.map { id in [item(withID: id)].compactMap { $0 } } ?? sourceReferenceMatches(rawReference)
+        guard let item = matches.first, fileMissingSinceByItemID[item.id] == nil || matches.count > 1 else {
+            return reportMissingCourseDocument()
+        }
+        if matches.count > 1 {
+            sourceChoices = (rawReference, matches.map(\.id))
+            (commandPaletteChatsOnly, commandPaletteQuery, commandPalettePresented) = (false, ref.title, true)
+            return false
+        }
         select(itemID: item.id)
         if item.isNotebookNote {
             revealDocumentPane(.notes, clearSelection: false)
@@ -2189,15 +2204,26 @@ final class WorkspaceStore: ObservableObject {
         if let discussionID = source.discussionID {
             if selectionAskThreadIDs.contains(discussionID) {
                 openSelectionAskThread(discussionID, revealMessageID: source.messageID)
-                return selectionChatError == nil ? true : reportMissingCourseDocument()
+                guard selectionChatError == nil else { return reportMissingCourseDocument(.discussion) }
+                if let messageID = source.messageID, !conversationMessages(in: discussionID).contains(where: { $0.id == messageID }) {
+                    selectionChatRevealMessageID = nil
+                    return reportMissingCourseDocument(.discussion)
+                }
+                return true
             }
-            guard activateStudySession(discussionID, expectedCourseID: nil, expectedScopeNeedsReview: false) else { return reportMissingCourseDocument() }
-            if let messageID = source.messageID { NotificationCenter.default.post(name: .weiBeiScrollAgentToMessage, object: messageID) }
+            guard activateStudySession(discussionID, expectedCourseID: nil, expectedScopeNeedsReview: false) else { return reportMissingCourseDocument(.discussion) }
+            if let messageID = source.messageID {
+                guard messages.contains(where: { $0.id == messageID }) else { return reportMissingCourseDocument(.discussion) }
+                chatSearch = nil
+                conversationRevealMessageID = messageID
+            }
+            revealDocumentPane(.agent, clearSelection: false)
             return true
         }
         guard let itemID = source.itemID, let item = item(withID: itemID),
-              source.courseID.map({ course(withID: $0) != nil && courseMembershipIndex.courseIDs(for: itemID).contains($0) }) ?? true,
-              item.isSample || item.isNotebookNote || item.urlPath != nil else { return reportMissingCourseDocument() }
+              fileMissingSinceByItemID[itemID] == nil,
+              source.courseID.map({ course(withID: $0) != nil && courseIDs(for: itemID).contains($0) }) ?? true,
+              item.isSample || item.isNotebookNote || item.urlPath != nil else { return reportMissingCourseDocument(source.kind) }
         let chatID = activeStudySessionID
         if let courseID = source.courseID { activateCourse(courseID) }
         if item.isNotebookNote {
@@ -2220,21 +2246,14 @@ final class WorkspaceStore: ObservableObject {
         return activeStudySessionID == chatID
     }
 
-    @discardableResult func openAgentCitation(kind: String, value: String) -> Bool {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        if openSourceReference("来源：\(trimmed)") || openSourceReference(trimmed) { return true }
-        guard let item = resolveStudyItem(matchingCitationTitle: trimmed) else { return reportMissingCourseDocument() }
-        if item.isNotebookNote || kind == "note" {
-            select(itemID: item.id)
-            revealDocumentPane(.notes, clearSelection: false)
-            return true
+    @discardableResult private func reportMissingCourseDocument(_ kind: AgentReplySourceKind = .material) -> Bool {
+        let message = switch kind {
+        case .discussion: ui("找不到原讨论或这条消息，可能已经删除。", "The discussion or message could not be found. It may have been deleted.")
+        case .note: ui("找不到原笔记，请检查它是否移出了课程。", "The note could not be found. Check whether it was moved out of this course.")
+        case .selection: ui("这段选区的来源已不可用。", "The source of this selection is unavailable.")
+        case .material: ui("找不到原文稿，请检查课程和文件位置。", "The document could not be found. Check the course and file location.")
         }
-        return openCourseMaterial(item.id) ? true : reportMissingCourseDocument()
-    }
-
-    @discardableResult private func reportMissingCourseDocument() -> Bool {
-        showTransientNoteStatus(ui("这份文稿已不在课程里", "This document is no longer in the course."))
+        showTransientNoteStatus(message)
         return false
     }
     var normalizedThreePaneOrder: [WorkspacePaneRole] { WorkspacePaneRole.normalized(threePaneOrder) }
@@ -2707,29 +2726,30 @@ final class WorkspaceStore: ObservableObject {
     }
     private static func hasMeaningfulSelectionCharacter(_ text: String) -> Bool { text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.punctuationCharacters.contains($0) && !CharacterSet.controlCharacters.contains($0) } }
 
-    private func sourceReferenceItem(from rawReference: String?) -> StudyItem? {
-        let ref = SourceReferenceTitle.parse(rawReference ?? "")
-        guard !ref.title.isEmpty else { return nil }
+    private func sourceReferenceMatches(_ raw: String?) -> [StudyItem] {
+        let ref = SourceReferenceTitle.parse(raw ?? "")
+        let needle = normalizeCitationTitle(ref.title)
+        guard !needle.isEmpty else { return [] }
+        func matches(_ item: StudyItem, test: (String) -> Bool) -> Bool {
+            test(displayTitle(for: item)) || test(displaySubtitle(for: item))
+        }
         if let ordinal = ref.courseItemOrdinal {
-            let index = ordinal - 1
-            guard importedItems.indices.contains(index) else { return nil }
-            let item = importedItems[index], (title, subtitle) = (displayTitle(for: item), displaySubtitle(for: item))
-            return (title == ref.title || subtitle == ref.title || titlesLooselyMatch(title, ref.title) || titlesLooselyMatch(subtitle, ref.title)) ? item : nil
+            guard importedItems.indices.contains(ordinal - 1) else { return [] }
+            let item = importedItems[ordinal - 1]
+            return matches(item) { titlesLooselyMatch($0, ref.title) } ? [item] : []
         }
-        let matches = importedItems.filter { displayTitle(for: $0) == ref.title || displaySubtitle(for: $0) == ref.title }
-        return matches.isEmpty ? resolveStudyItem(matchingCitationTitle: ref.title) : (matches.count == 1 ? matches[0] : nil)
-    }
-    private func resolveStudyItem(matchingCitationTitle rawTitle: String) -> StudyItem? {
-        let needle = normalizeCitationTitle(rawTitle)
-        guard !needle.isEmpty else { return nil }
-        func pick(_ matches: [StudyItem]) -> StudyItem? { matches.isEmpty ? nil : (matches.count == 1 ? matches[0] : (matches.first(where: \.isCourseMaterial) ?? matches[0])) }
-        if let match = pick(importedItems.filter { normalizeCitationTitle(displayTitle(for: $0)) == needle || normalizeCitationTitle(displaySubtitle(for: $0)) == needle }) { return match }
-        if let match = pick(importedItems.filter { titlesLooselyMatch(displayTitle(for: $0), rawTitle) || titlesLooselyMatch(displaySubtitle(for: $0), rawTitle) }) { return match }
-        let contained = importedItems.filter {
-            let (t, s) = (normalizeCitationTitle(displayTitle(for: $0)), normalizeCitationTitle(displaySubtitle(for: $0)))
-            return t.contains(needle) || needle.contains(t) || s.contains(needle) || (!s.isEmpty && needle.contains(s))
+        let exact = importedItems.filter { matches($0) { $0 == ref.title } }
+        if !exact.isEmpty { return exact }
+        let normalized = importedItems.filter { matches($0) { normalizeCitationTitle($0) == needle } }
+        if !normalized.isEmpty { return normalized }
+        let loose = importedItems.filter { matches($0) { titlesLooselyMatch($0, ref.title) } }
+        if !loose.isEmpty { return loose }
+        return importedItems.filter { item in
+            matches(item) {
+                let title = normalizeCitationTitle($0)
+                return !title.isEmpty && (title.contains(needle) || needle.contains(title))
+            }
         }
-        return contained.count <= 1 ? contained.first : contained.min { abs(normalizeCitationTitle(displayTitle(for: $0)).count - needle.count) < abs(normalizeCitationTitle(displayTitle(for: $1)).count - needle.count) }
     }
     private func titlesLooselyMatch(_ lhs: String, _ rhs: String) -> Bool {
         let (a, b) = (normalizeCitationTitle(lhs), normalizeCitationTitle(rhs))

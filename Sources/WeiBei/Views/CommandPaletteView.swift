@@ -82,6 +82,18 @@ struct CommandPaletteView: View {
 
     private func computeFiltered() -> [PaletteCommand] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let choices = store.sourceChoices, trimmed == store.commandPaletteQuery {
+            return choices.ids.compactMap { id in
+                guard let item = store.item(withID: id) else { return nil }
+                let course = store.courseIDs(for: id).compactMap { store.course(withID: $0)?.title }.joined(separator: " · ")
+                let path = item.url.map { $0.deletingLastPathComponent().lastPathComponent } ?? item.subtitle
+                let detail = [item.isNotebookNote ? store.ui("笔记", "Note") : store.ui("文稿", "Document"), course, path]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                return PaletteCommand(title: store.displayTitle(for: item), detail: detail, resultID: id) {
+                    store.openSourceReference(choices.reference, itemID: id)
+                }
+            }
+        }
         if store.commandPaletteChatsOnly {
             let sessions = currentCourseOnly ? store.activeCourseID.map(store.studySessions(in:)) ?? [] : store.historicalStudySessions
             let chats = sessions.map { session in
@@ -139,6 +151,10 @@ struct CommandPaletteView: View {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 3) {
+                            if store.sourceChoices != nil, query == store.commandPaletteQuery {
+                                Text(store.ui("有多个同名来源，请选择要打开的文件。", "Several sources match. Choose the file to open."))
+                                    .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).padding(10)
+                            }
                             if availability != .ready {
                                 HStack {
                                     Text(availability == .indexing
@@ -212,7 +228,7 @@ struct CommandPaletteView: View {
         .task(id: searchID) {
             let request = searchID
             let submitted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !submitted.isEmpty else {
+            guard !submitted.isEmpty, store.sourceChoices == nil || submitted != store.commandPaletteQuery else {
                 searching = false
                 return
             }

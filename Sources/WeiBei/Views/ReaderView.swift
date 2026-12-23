@@ -333,7 +333,7 @@ struct ReaderView: View {
         var contentRailItems: [ContentRailItem] = [], railTargetPageIndex: Int?, railHoveredPageIndex: Int?
     }
     private struct HTMLState {
-        var resourceIssues: [String] = [], issueDetailsPresented = false, contentRailItems: [ContentRailItem] = []
+        var resourceIssues: [String] = [], sourceHasMoved = false, issueDetailsPresented = false, contentRailItems: [ContentRailItem] = []
         var contentRailActiveID: String?, contentRailTarget: WebReaderContentRailTarget?
         var pendingVisibleLocation: WebReaderContentRailActiveChange?, pendingActiveCommit: Task<Void, Never>?
     }
@@ -641,19 +641,27 @@ struct ReaderView: View {
 
     @ViewBuilder
     private var htmlIssueIndicator: some View {
-        if store.selectedMaterialItem?.kind.isWebDocument == true, !html.resourceIssues.isEmpty {
+        if store.selectedMaterialItem?.kind.isWebDocument == true, !html.resourceIssues.isEmpty || html.sourceHasMoved {
             let isOffice = store.selectedMaterialItem?.kind.isOffice == true
-            let title = isOffice ? store.ui("原文位置已变化", "Source location changed") : store.ui("部分网页资源未能带入", "Some webpage resources could not be imported")
+            let title = !isOffice ? store.ui("部分网页资源未能带入", "Some webpage resources could not be imported")
+                : (html.resourceIssues.isEmpty ? store.ui("摘录位置需要确认", "Check excerpt location") : store.ui("部分文稿内容未能显示", "Some document content is unavailable"))
+            let moved = store.ui("原文已更新，摘录仍保留在笔记中。请在文稿中重新查找摘录原句。", "The source changed. The excerpt is still in your notes. Search for the quoted text in the document.")
             Button { html.issueDetailsPresented.toggle() } label: { Circle().fill(.orange).frame(width: 7, height: 7).frame(width: 24, height: 24) }
                 .buttonStyle(.plain).accessibilityLabel(title)
-                .help(isOffice ? html.resourceIssues.joined(separator: "\n") : store.ui("部分图片、排版或交互未能加载，正文已导入。", "Some images, styles or interactions are unavailable. The document was imported."))
+                .help(isOffice ? (html.sourceHasMoved ? [moved] + html.resourceIssues : html.resourceIssues).joined(separator: "\n") : store.ui("部分图片、排版或交互未能加载，正文已导入。", "Some images, styles or interactions are unavailable. The document was imported."))
                 .popover(isPresented: $html.issueDetailsPresented) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(title).font(.headline)
                         if !isOffice {
                             Text(store.ui("正文已保存。以下配套文件未能读取，部分排版、图片或交互可能不完整：", "The document is saved. These supporting files could not be read, so some styles, images or interactions may be incomplete:"))
                         }
-                        Text(html.resourceIssues.prefix(12).joined(separator: "\n")).font(.caption)
+                        if html.sourceHasMoved { Text(moved).font(.caption).textSelection(.enabled) }
+                        if !html.resourceIssues.isEmpty {
+                            ScrollView {
+                                Text(html.resourceIssues.joined(separator: "\n")).font(.caption).textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                            }.frame(maxHeight: 210)
+                        }
                     }.lineLimit(nil).fixedSize(horizontal: false, vertical: true).padding().frame(maxWidth: 320)
                 }.padding(6)
         }
@@ -1088,6 +1096,7 @@ struct ReaderView: View {
             html: html, htmlLoadID: htmlLoadID, url: url, contentRevision: item.contentRevision, search: ReaderSearchBridge(store: store, material: item),
             appearanceMode: store.appearanceMode, adaptsDocumentColors: url != nil ? store.adaptImportedDocumentColors : nil,
             hidesHostedDocument: store.materialPickerPresented, onResourceIssuesChange: { self.html.resourceIssues = $0 },
+            onOfficeSourceChanged: { self.html.sourceHasMoved = true },
             contentRailTarget: url != nil ? self.html.contentRailTarget : nil,
             selectionAskMarks: marksMemo.askJSON(for: item.id, threads: asked),
             selectionRemarkMarks: url != nil ? marksMemo.remarkJSON(for: item.id, records: remarks, activeID: activeRemarkID, revealRequest: store.excerptRevealRequest) : "[]",
@@ -2538,6 +2547,7 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
     var onSelectionAskMark: (String, SelectionPopoverAnchor?) -> Void = { _, _ in }
     var onSelectionRemarkMark: (String, SelectionPopoverAnchor?) -> Void = { _, _ in }
     var onDocumentTap: () -> Void = {}, onResourceIssuesChange: ([String]) -> Void = { _ in }
+    var onOfficeSourceChanged: () -> Void = {}
     var onPlainTextPositionChange: (Int) -> Void = { _ in }
     var translationContext: ReaderTranslationContext?, onTranslationStatus: (ReaderTranslationStatus) -> Void = { _ in }
     var interfaceLanguage: WeiBeiInterfaceLanguage = .chinese
@@ -2553,7 +2563,7 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
         html: String? = nil, htmlLoadID: UUID? = nil, url: URL? = nil, contentRevision: UInt64 = 0,
         search: ReaderSearchBridge = .init(), appearanceMode: WeiBeiAppearanceMode = .paper,
         adaptsDocumentColors: Bool? = nil, hidesHostedDocument: Bool = false,
-        onResourceIssuesChange: @escaping ([String]) -> Void = { _ in },
+        onResourceIssuesChange: @escaping ([String]) -> Void = { _ in }, onOfficeSourceChanged: @escaping () -> Void = {},
         contentRailTarget: WebReaderContentRailTarget? = nil, selectionAskMarks: String = "[]", selectionRemarkMarks: String = "[]",
         onContentRailChange: @escaping ([WebReaderContentRailSection]) -> Void = { _ in },
         onContentRailActiveChange: @escaping (WebReaderContentRailActiveChange) -> Void = { _ in },
@@ -2567,6 +2577,7 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
     ) {
         (self.html, self.htmlLoadID, self.url, self.contentRevision, self.search) = (html, htmlLoadID, url, contentRevision, search)
         (self.appearanceMode, self.adaptsDocumentColors, self.hidesHostedDocument) = (appearanceMode, adaptsDocumentColors ?? (url == nil), hidesHostedDocument)
+        self.onOfficeSourceChanged = onOfficeSourceChanged
         (self.onResourceIssuesChange, self.contentRailTarget, self.selectionAskMarks, self.selectionRemarkMarks) = (onResourceIssuesChange, contentRailTarget, selectionAskMarks, selectionRemarkMarks)
         (self.onContentRailChange, self.onContentRailActiveChange, self.onContentRailTargetUnavailable) = (onContentRailChange, onContentRailActiveChange, onContentRailTargetUnavailable)
         (self.onSelectionAskMark, self.onSelectionRemarkMark, self.onDocumentTap, self.onPlainTextPositionChange) = (onSelectionAskMark, onSelectionRemarkMark, onDocumentTap, onPlainTextPositionChange)
@@ -2979,7 +2990,7 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
                 let handler = isAsk ? parent.onSelectionAskMark : parent.onSelectionRemarkMark
                 onMain { handler(id, anchor) }
             case "officeSourceChanged":
-                if validToken { parent.onResourceIssuesChange(["原文已更新，这条摘录的原位置需要重新确认。摘录内容仍保留在笔记中。"]) }
+                if validToken { parent.onOfficeSourceChanged() }
             case "officeReady":
                 guard validToken, let body else { return }
                 if body["loaded"] as? Bool == true {

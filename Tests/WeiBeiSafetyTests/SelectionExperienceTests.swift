@@ -101,6 +101,23 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertTrue(blank.transientNoteStatus?.contains(c.title) == true)
     }
 
+    func testAmbiguousSourceRequiresAnExplicitChoiceAndDiscussionFailureNamesItsType() {
+        let (_, store) = makeStore()
+        let a = makeItem("source-a", "第一讲", kind: .pdf), b = makeItem("source-b", "第一讲", kind: .pdf)
+        store.importedItems = [a, b]
+        XCTAssertFalse(store.openSourceReference("来源：第一讲，第 3 页"))
+        XCTAssertEqual(store.sourceChoices?.ids, [a.id, b.id])
+        XCTAssertNil(store.selectedMaterialItem)
+        store.commandPalettePresented = false
+        XCTAssertTrue(store.openSourceReference("来源：第一讲，第 3 页", itemID: b.id))
+        XCTAssertEqual(store.selectedMaterialItem?.id, b.id)
+        XCTAssertEqual(store.readerPageIndex, 2)
+        var citation = AgentReplySource(itemID: nil, kind: .discussion, title: "课堂", label: "原讨论", excerpt: "")
+        citation.discussionID = UUID()
+        XCTAssertFalse(store.openAgentReplySource(citation))
+        XCTAssertTrue(store.transientNoteStatus?.contains(store.ui("讨论", "discussion")) == true)
+    }
+
     func testReaderTabsIsolateByActiveCourseAndFormatProgress() {
         let (_, store) = makeStore()
         let courseA = Course(title: "Algebra")

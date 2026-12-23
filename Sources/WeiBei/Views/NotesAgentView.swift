@@ -632,10 +632,13 @@ struct AgentPaneView: View {
                     ui.turnReadingPositions.passedByMessageID.removeAll()
                 }
 #if !targetEnvironment(macCatalyst)
-                .onChange(of: store.chatSearch?.messageID, initial: true) { _, id in
+                .onChange(of: store.conversationRevealMessageID ?? store.chatSearch?.messageID, initial: true) { _, id in
                     guard let id, let index = store.messages.firstIndex(where: { $0.id == id }) else { return }
                     ui.visibleLimit = max(ui.visibleLimit, store.messages.count - index)
-                    DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(id, anchor: .top)
+                        if store.conversationRevealMessageID == id { store.conversationRevealMessageID = nil }
+                    }
                 }
 #endif
             }

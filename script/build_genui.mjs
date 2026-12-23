@@ -32,6 +32,19 @@ const options = {
       return { contents: source.replace(declaration, `  if (name === 'echarts-core') name = 'echarts-full'
   const file = name === 'mermaid' ? 'Editor/mermaid-runtime.js' : \`\${name}.js\``), loader: 'ts', resolveDir: dirname(path) };
     });
+    builder.onLoad({ filter: /dsh-genui\/src\/client\/blocks\/advanced\.tsx$/ }, async ({ path }) => {
+      const source = await readFile(path, 'utf8');
+      const pending = /if \(state\.status === 'loading'\) return <div className=\{css\.mermaidFallback\}>.*?<\/div><\/div>/;
+      assert(pending.test(source), '上游关系图的加载状态已变化，请核对绘制完成通知');
+      return {
+        // The host waits for the SVG (or the library's visible error). Do not
+        // expose a transient source-code block while loading the local renderer.
+        contents: source
+          .replace(pending, "if (state.status === 'loading') return <div data-weibei-diagram-pending='' aria-busy='true' />")
+          .replace('<div className={css.mermaidErr}>', '<div className={css.mermaidErr} data-genui-error="">'),
+        loader: 'tsx', resolveDir: dirname(path),
+      };
+    });
     builder.onLoad({ filter: /katex.*\.css$/ }, async ({ path }) => ({
       contents: (await readFile(path, 'utf8')).replace(/,\s*url\([^)]*\.(?:woff|ttf)\)\s*format\("[^"]+"\)/g, ''),
       loader: 'css', resolveDir: dirname(path),

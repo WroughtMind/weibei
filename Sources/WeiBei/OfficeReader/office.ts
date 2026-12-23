@@ -23,6 +23,7 @@ const parse = (xml: string) => {
 const math = (xml: string) => renderOmml(parse(xml).documentElement);
 let viewer: PptxViewer | undefined;
 let pageSizing: ResizeObserver | undefined;
+let wordZoom: HTMLButtonElement | undefined;
 let root: HTMLElement;
 let kind: string;
 const notes = new Map<string, Element[]>();
@@ -40,14 +41,31 @@ let english = false;
 const t = (zh: string, en: string) => (english ? en : zh);
 const pageLabel = (page: number) => t(`第 ${page} 页`, `Page ${page}`);
 
+let fileName = '';
 function fail(error: unknown) {
   loadError = error instanceof Error ? error.message : String(error);
-  viewer?.destroy(); disposeGraphics();
+  viewer?.destroy(); viewer = undefined; disposeGraphics();
+  pageSizing?.disconnect();
+  const panel = document.createElement('section');
+  panel.setAttribute('role', 'alert');
+  panel.style.cssText = 'margin:0 auto;max-width:32em;padding:24px 12px;font:15px/1.7 -apple-system;overflow-wrap:anywhere;color:var(--weibei-note-ink)';
+  const heading = document.createElement('strong');
+  const type = kind === 'docx' ? 'Word' : 'PowerPoint';
+  heading.textContent = t('无法读取这份' + type + '文稿', 'Unable to read this ' + type + ' document');
+  const name = document.createElement('div');
+  name.textContent = fileName;
   const message = document.createElement('p');
-  message.setAttribute('role', 'alert');
-  message.style.cssText = 'font:15px/1.8 -apple-system;padding:24px;white-space:pre-wrap';
-  message.textContent = t(`这份文稿暂时无法完整显示。\n${loadError}\n原文件已保留。`, `This document cannot be shown in full.\n${loadError}\nThe original file is unchanged.`);
-  root.replaceChildren(message);
+  message.textContent = t('原文件已保留。请在原应用中确认文件能打开，再重新选择文件。', 'Your original is unchanged. Check that it opens in its original app, then select the file again.');
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = t('技术详情', 'Technical details');
+  summary.style.cursor = 'pointer';
+  const detail = document.createElement('div');
+  detail.textContent = loadError;
+  detail.style.cssText = 'font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;-webkit-user-select:text;user-select:text;padding-top:6px';
+  details.append(summary, detail);
+  panel.append(heading, name, message, details);
+  root.replaceChildren(panel);
   post('officeReady', { error: loadError });
 }
 
@@ -174,7 +192,24 @@ function sections() {
 const postSections = () => post('contentRailSections', { sections: sections() });
 let officeNavigationInProgress = false;
 let presentationHasReportedPosition = false;
-async function goTo(location: string) {
+let searchToken = 0;
+let searchNote: HTMLElement | undefined;
+let searchSelection: Range | undefined;
+
+function clearPresentationMatch() {
+  searchToken++;
+  viewer?.clearSearchHighlights();
+  const selection = window.getSelection();
+  if (searchSelection && selection?.rangeCount === 1) {
+    const current = selection.getRangeAt(0);
+    if (current.startContainer === searchSelection.startContainer && current.startOffset === searchSelection.startOffset &&
+        current.endContainer === searchSelection.endContainer && current.endOffset === searchSelection.endOffset) selection.removeAllRanges();
+  }
+  if (searchNote?.isConnected && searchNote.matches(':popover-open')) searchNote.hidePopover();
+  searchNote = searchSelection = undefined;
+}
+
+async function goTo(location: string, token?: number) {
   officeNavigationInProgress = true;
   let activeID = location;
   if (viewer) {
@@ -185,12 +220,16 @@ async function goTo(location: string) {
     if (target < 0) { officeNavigationInProgress = false; return false; }
     activeID = viewer.presentationData!.slides[target].slidePath;
     await viewer.goToSlide(target, { behavior: 'instant', block: 'start' });
+    if (token !== undefined && token !== searchToken) { officeNavigationInProgress = false; return false; }
   }
   const element = sourceElement(location);
   const note = element?.closest<HTMLElement>('[data-note-part]');
   if (note) {
     note.previousElementSibling!.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-    note.showPopover();
+    if (!note.matches(':popover-open')) {
+      note.showPopover();
+      if (token !== undefined) searchNote = note;
+    }
     element!.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   } else if (element && (!viewer || location.includes('#'))) element.scrollIntoView({ block: 'center', behavior: 'instant' });
   else if (!viewer) { officeNavigationInProgress = false; return false; }
@@ -211,30 +250,16 @@ const searchHighlightStyle = {
 async function find(query: string) {
   if (!viewer) return (window as any).find(query, false, false, true, false, true, false);
   if (query !== searchQuery) { searchQuery = query; searchResult = -1; }
-  viewer.clearSearchHighlights();
-  if (!query) return false;
-  const results = viewer.searchText(query);
-  const noteResults = Array.from(notes.values()).flat().filter(p => p.textContent?.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
-  const count = results.length + noteResults.length;
+  const count = searchResults(query)?.length ?? 0;
   if (!count) return false;
   searchResult = (searchResult + 1) % count;
-  if (searchResult < results.length) {
-    const match = await viewer.highlightSearchResult(results[searchResult], searchHighlightStyle);
-    match?.element.scrollIntoView({ block: 'center', behavior: 'instant' });
-    return Boolean(match);
-  }
-  const location = noteResults[searchResult - results.length].getAttribute('data-weibei-location')!;
-  await goTo(location);
-  const block = sourceElement(location);
-  if (!block) return false;
-  const range = document.createRange(); range.selectNodeContents(block); range.collapse(true);
-  const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
-  return (window as any).find(query, false, false, false, false, true, false);
+  await activateSearchResult(searchResult);
+  return true;
 }
 
 function searchResults(query: string) {
   if (!viewer) return null;
-  viewer.clearSearchHighlights();
+  clearPresentationMatch();
   pptSearchHits = query ? viewer.searchText(query) : [];
   pptNoteSearchHits = [];
   if (query) viewer.presentationData?.slides.forEach((slide, slideIndex) => {
@@ -273,13 +298,15 @@ function searchResults(query: string) {
   return ordered.map(({ row }) => row);
 }
 async function activateSearchResult(index: number) {
+  clearPresentationMatch();
+  const token = searchToken;
   const target = pptSearchOrder[index];
   const hit = target && !target.note ? pptSearchHits[target.index] : undefined;
   if (!viewer) return;
   if (!hit) {
     const note = target?.note ? pptNoteSearchHits[target.index] : undefined;
     if (!note) return;
-    await goTo(note.location);
+    if (!(await goTo(note.location, token)) || token !== searchToken) return;
     const block = sourceElement(note.location);
     if (!block) return;
     const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
@@ -296,12 +323,14 @@ async function activateSearchResult(index: number) {
       range.setStart(first.node, note.start - first.start);
       range.setEnd(last.node, note.end - last.start);
       const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
+      searchSelection = range.cloneRange();
     }
     return;
   }
-  viewer.clearSearchHighlights();
-  await viewer.goToSlide(hit.slideIndex);
+  await viewer.goToSlide(hit.slideIndex, { behavior: 'instant', block: 'center' });
+  if (token !== searchToken) return;
   const match = await viewer.highlightSearchResult(hit, searchHighlightStyle);
+  if (token !== searchToken) return;
   match?.element.scrollIntoView({ block: 'center', behavior: 'instant' });
 }
 
@@ -356,7 +385,13 @@ function attachNote(index: number, wrapper: HTMLElement | null) {
     }
     body.append(block);
   }
-  note.addEventListener('beforetoggle', event => { if ((event as ToggleEvent).newState === 'open') positionNote(note); });
+  function keepUserNote() { if (searchNote === note) searchNote = searchSelection = undefined; }
+  note.addEventListener('pointerdown', keepUserNote);
+  note.addEventListener('keydown', keepUserNote);
+  note.addEventListener('beforetoggle', event => {
+    if ((event as ToggleEvent).newState === 'open') positionNote(note);
+    else keepUserNote();
+  });
   verifyEquationsQuietly(note, path);
   wrapper.append(button, note);
 }
@@ -367,13 +402,24 @@ function setLanguage(language?: string) {
     const page = Number(label.dataset.weibeiSlideLabel);
     if (Number.isFinite(page)) label.textContent = pageLabel(page);
   });
+  if (wordZoom) updateWordZoomLabel(wordZoom);
   if (viewer || root) postSections();
+}
+
+function updateWordZoomLabel(button: HTMLButtonElement) {
+  button.textContent = button.getAttribute('aria-pressed') === 'true' ? t('适合栏宽', 'Fit width') : t('放大至 100%', 'Actual size');
 }
 
 async function open(url: string | ArrayBuffer, format: string, language?: string) {
   english = language === 'english';
   root = document.getElementById('office-document')!;
   document.documentElement.style.setProperty('-webkit-text-size-adjust', '100%');
+  fileName = '';
+  if (typeof url === 'string') {
+    try { fileName = decodeURIComponent(new URL(url, document.baseURI).pathname.split('/').pop() ?? ''); } catch { fileName = ''; }
+  }
+  clearPresentationMatch();
+  wordZoom = undefined;
   kind = format; loadError = ''; resourceIssues = []; notes.clear(); noteParts.clear(); equations.clear(); mainPart = '';
   officeNavigationInProgress = false; presentationHasReportedPosition = false;
   try {
@@ -413,27 +459,58 @@ async function open(url: string | ArrayBuffer, format: string, language?: string
     }
     if (loadError) throw new Error(loadError);
     if (format === 'docx') {
+      const zoom = document.createElement('button');
+      zoom.type = 'button';
+      zoom.id = 'office-word-zoom';
+      zoom.dataset.weibeiAnnotationUi = 'true';
+      zoom.setAttribute('aria-pressed', 'false');
+      updateWordZoomLabel(zoom);
+      zoom.style.cssText = 'position:fixed;z-index:10;bottom:12px;right:14px;font:500 13px -apple-system;color:var(--weibei-note-ink,#333);background:var(--weibei-note-fill,#fff);border:1px solid #8886;border-radius:8px;padding:6px 12px;box-shadow:0 1px 4px #0001;cursor:pointer';
+      root.append(zoom);
+      wordZoom = zoom;
       const fitPages = () => {
         if (root.clientWidth <= 32) return;
         const pages = Array.from(root.querySelectorAll<HTMLElement>('section.docx'));
         const center = window.innerHeight / 2;
+        const actual = zoom.getAttribute('aria-pressed') === 'true';
+        const wrapper = root.querySelector<HTMLElement>('.docx-wrapper');
+        if (wrapper) wrapper.style.alignItems = actual ? 'flex-start' : 'center';
+        zoom.hidden = !pages.some(page => page.offsetWidth > root.clientWidth - 32);
         // Keep the same point on the page when an already fitted document changes width.
         const anchor = pages.find(page => page.style.zoom && page.getBoundingClientRect().bottom >= center);
         const before = anchor?.getBoundingClientRect();
         pages.forEach(page => {
-          page.style.zoom = String(Math.min(1, (root.clientWidth - 32) / page.offsetWidth));
+          page.style.zoom = actual ? '1' : String(Math.min(1, (root.clientWidth - 32) / page.offsetWidth));
         });
         if (anchor && before && before.height > 0) {
           const after = anchor.getBoundingClientRect();
           window.scrollBy({ top: after.top + (center - before.top) * after.height / before.height - center, behavior: 'instant' });
         }
       };
+      zoom.addEventListener('click', () => {
+        const actual = zoom.getAttribute('aria-pressed') !== 'true';
+        zoom.setAttribute('aria-pressed', String(actual));
+        updateWordZoomLabel(zoom);
+        fitPages();
+        if (!actual) window.scrollTo({ left: 0, behavior: 'instant' });
+      });
       pageSizing = new ResizeObserver(fitPages); pageSizing.observe(root); fitPages();
     }
     await document.fonts.ready;
-    const broken = await Promise.all(Array.from(root.querySelectorAll('img, svg image')).map(async element => { const img = new Image(); img.src = element instanceof HTMLImageElement ? element.src : (element as SVGImageElement).href.baseVal; try { await img.decode(); return false; } catch { return true; } }));
+    const broken = await Promise.all(Array.from(root.querySelectorAll('img, svg image')).map(async element => {
+      const img = new Image();
+      img.src = element instanceof HTMLImageElement ? element.src : (element as SVGImageElement).href.baseVal;
+      try { await img.decode(); return false; } catch {
+        const label = t('图片无法显示', 'Image unavailable');
+        if (element instanceof HTMLImageElement) {
+          element.alt = [label, element.alt].filter(Boolean).join(' · ');
+          element.style.outline = '1px dashed #8888';
+        } else { element.setAttribute('aria-label', label); }
+        return true;
+      }
+    }));
     const brokenCount = broken.filter(Boolean).length;
-    if (brokenCount > 0) reportResourceIssue(t(`文稿中有 ${brokenCount} 张图片未能显示，正文已导入`, `${brokenCount} images could not be shown; the text was imported`));
+    if (brokenCount > 0) reportResourceIssue(t('有 ' + brokenCount + ' 张图片无法显示。可继续阅读正文，或在原应用中查看图片。', brokenCount + ' image(s) unavailable. Keep reading here or check the images in the original app.'));
     postSections();
     if (format === 'docx') reportWordActive('initial');
     post('officeReady', { loaded: true });
