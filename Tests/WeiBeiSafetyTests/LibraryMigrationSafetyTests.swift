@@ -25,6 +25,9 @@ final class LibraryMigrationSafetyTests: XCTestCase {
         try "第一讲正文".write(to: noteSource, atomically: true, encoding: .utf8)
         _ = try f.store.importFileIntoCourseForSelfCheck(noteSource, courseID: courseID, role: .material)
 
+        // The published folder may have a different identity, for example after copying to another volume.
+        let courseIndex = try XCTUnwrap(f.store.courses.firstIndex { $0.id == courseID })
+        f.store.courses[courseIndex].sourceRootIdentity?.volumeID &+= 1
         let result = try migrate(f.store, to: destination)
 
         XCTAssertEqual(result.destination.standardizedFileURL, destination.standardizedFileURL)
@@ -35,6 +38,7 @@ final class LibraryMigrationSafetyTests: XCTestCase {
         XCTAssertEqual(f.store.courseLibraryRootPath, destination.standardizedFileURL.path)
         let movedCourseRoot = try XCTUnwrap(f.store.courseRootURL(for: courseID))
         XCTAssertTrue(movedCourseRoot.path.hasPrefix(destination.path))
+        XCTAssertEqual(f.store.course(withID: courseID)?.sourceRootIdentity, CourseProjectFileWorker.identity(at: movedCourseRoot))
         XCTAssertEqual(f.store.courseManifestCourseID(at: movedCourseRoot), courseID)
         XCTAssertTrue(fileExists(movedCourseRoot.appendingPathComponent(".weibei/course.json")))
         let migratedItem = try XCTUnwrap(f.store.importedItems.first {
@@ -78,7 +82,7 @@ final class LibraryMigrationSafetyTests: XCTestCase {
     }
 
     func testCopyMigrationOnlyRetiresUnchangedOriginalsAfterConfirmation() async throws {
-        let f = try makeFixture("weibei-migration-copy")
+        let f = try makeFolders("weibei-migration-copy")
         let note = f.library.appendingPathComponent("笔记.md")
         try "原文".write(to: note, atomically: true, encoding: .utf8)
         let id = try XCTUnwrap(CourseProjectFileWorker.identity(at: f.library))
@@ -86,12 +90,14 @@ final class LibraryMigrationSafetyTests: XCTestCase {
         let bystander = f.base.appendingPathComponent("新位置-weibei-migrating")
         try "其他文稿".write(to: bystander, atomically: true, encoding: .utf8)
         var phases: [LibraryMigrationProgress] = []
-        let worker = f.store.courseProjectFileWorker
+        let worker = CourseProjectFileWorker()
         let receipt = try await worker.copyAndPublishLibrary(from: f.library, identity: id, to: destination) {
             phases.append($0)
         }
         XCTAssertTrue(phases.contains(.copying(0, receipt.itemCount)))
+        XCTAssertTrue(phases.contains(.copying(receipt.itemCount, receipt.itemCount)))
         XCTAssertTrue(phases.contains(.checking(0, receipt.itemCount)))
+        XCTAssertTrue(phases.contains(.checking(receipt.itemCount, receipt.itemCount)))
         XCTAssertEqual(try String(contentsOf: bystander, encoding: .utf8), "其他文稿")
         XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "原文")
         try "后来的编辑".write(to: note, atomically: true, encoding: .utf8)
@@ -106,7 +112,7 @@ final class LibraryMigrationSafetyTests: XCTestCase {
     }
 
     func testCopyMigrationRejectsRacingDestinationWithoutTouchingEitherTree() async throws {
-        let f = try makeFixture("weibei-migration-race")
+        let f = try makeFolders("weibei-migration-race")
         let note = f.library.appendingPathComponent("笔记.md")
         try "原文".write(to: note, atomically: true, encoding: .utf8)
         let id = try XCTUnwrap(CourseProjectFileWorker.identity(at: f.library))
@@ -114,7 +120,7 @@ final class LibraryMigrationSafetyTests: XCTestCase {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
         let other = destination.appendingPathComponent("其他文件.md")
         do {
-            _ = try await f.store.courseProjectFileWorker.copyAndPublishLibrary(from: f.library, identity: id, to: destination) {
+            _ = try await CourseProjectFileWorker().copyAndPublishLibrary(from: f.library, identity: id, to: destination) {
                 if $0 == .moving { try? "原有文件".write(to: other, atomically: true, encoding: .utf8) }
             }
             XCTFail("复制期间目标变为非空，必须中止")
@@ -310,6 +316,17 @@ final class LibraryMigrationSafetyTests: XCTestCase {
 
     private func fileExists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
+    private func makeFolders(_ name: String, libraryName: String = "资料库") throws -> (base: URL, workspace: URL, library: URL) {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
+        let workspace = base.appendingPathComponent("workspace", isDirectory: true)
+        let library = base.appendingPathComponent(libraryName, isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        return (base, workspace, library)
+    }
+
     private func makeFixture(
         _ name: String,
         libraryName: String = "资料库",
@@ -319,13 +336,7 @@ final class LibraryMigrationSafetyTests: XCTestCase {
             try data.write(to: url, options: .atomic)
         }
     ) throws -> Fixture {
-        let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
-        let workspace = base.appendingPathComponent("workspace", isDirectory: true)
-        let library = base.appendingPathComponent(libraryName, isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        let (base, workspace, library) = try makeFolders(name, libraryName: libraryName)
         let store = WorkspaceStore(
             workspaceDirectory: workspace,
             courseRootBookmarkMaker: bookmarkMaker,

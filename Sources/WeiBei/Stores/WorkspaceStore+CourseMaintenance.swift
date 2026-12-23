@@ -24,7 +24,7 @@ extension WorkspaceStore {
 
     @discardableResult
     func reconcileCourseFilesNow(courseID requestedCourseID: UUID? = nil, persistsChanges: Bool = true) async -> Bool {
-        guard !courseReconciliationInFlight, !libraryMigrationInFlight else { return false }
+        guard !courseReconciliationInFlight, !libraryMigrationInFlight, libraryMigrationProgress == nil else { return false }
         courseReconciliationInFlight = true
         defer {
             courseReconciliationInFlight = false

@@ -93,6 +93,7 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertEqual(blank.readerTabMaterials.map(\.id), [c.id, a.id, b.id])
         XCTAssertEqual(blank.selectedMaterialItem?.id, a.id)
         XCTAssertEqual(blank.readerPageIndex, 5)
+        XCTAssertEqual(blank.readerTargetPageIndex, 5)
         XCTAssertEqual(blank.focusedPane, .reader)
         XCTAssertEqual(blank.composerDraft(for: session.id), "不要在入口展示这句")
         blank.fileMissingSinceByItemID[c.id] = Date()
@@ -111,7 +112,7 @@ final class SelectionExperienceTests: XCTestCase {
         store.commandPalettePresented = false
         XCTAssertTrue(store.openSourceReference("来源：第一讲，第 3 页", itemID: b.id))
         XCTAssertEqual(store.selectedMaterialItem?.id, b.id)
-        XCTAssertEqual(store.readerPageIndex, 2)
+        XCTAssertEqual(store.readerTargetPageIndex, 2)
         var citation = AgentReplySource(itemID: nil, kind: .discussion, title: "课堂", label: "原讨论", excerpt: "")
         citation.discussionID = UUID()
         XCTAssertFalse(store.openAgentReplySource(citation))
