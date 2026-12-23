@@ -77,7 +77,10 @@ final class ImageMarkdownView: SourceCitationMarkdownView {
             holder.size = CGSize(width: contentWidth, height: ceil(image.size.height) + 7)
             scroll.frame.size = holder.size
             holder.view = scroll
-            return holder.attributedString()
+            let run = NSMutableAttributedString(attributedString: holder.attributedString())
+            run.addAttribute(.init("mathLatexContent"), value: holder.attributedStringRepresentation().string,
+                             range: NSRange(location: 0, length: run.length))
+            return run
         }
         let raw = text.string, matches = Self.inlineRegex.matches(in: raw, range: NSRange(location: 0, length: text.length))
         guard !matches.isEmpty else { return text }

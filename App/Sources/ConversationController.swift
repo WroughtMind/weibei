@@ -1310,8 +1310,11 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         let scroll = try unwrap(view.scrollViews(in: view.markdown).first, "长公式必须能横向阅读")
         try expect(scroll.contentSize.width > scroll.bounds.width && scroll.bounds.width <= 280 &&
                    formula.node.copyAction?.value == latex && wide.copyableText.contains("A\tB\n3\t4"), "公式或表格复制丢失结构")
-        try expect(view.copyText() == "$$\n" + latex + "\n$$" && wide.copyableText.hasPrefix(view.copyText()),
-                   "选区和整条复制都应保留公式边界，单独复制 LaTeX 仍使用源码")
+        let expectedFormula = "$$\n" + latex + "\n$$"
+        let fullSelection = NSRange(location: 0, length: view.label.attributedText.length)
+        try expect(view.copyText(range: fullSelection) == expectedFormula && view.copyText() == expectedFormula,
+                   "完整选区复制丢失公式边界，正文长度 \(fullSelection.length)，复制结果 \(view.copyText().prefix(12))")
+        try expect(wide.copyableText.hasPrefix(expectedFormula), "整条复制丢失公式边界 \(wide.copyableText.prefix(12))")
         try expect(wide.copyableMarkdown.contains("$$" + latex + "$$"), "Markdown 原文丢失定界符")
 
         for block in blocks where block.imageSources.isEmpty {

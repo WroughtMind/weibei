@@ -44,18 +44,35 @@ private extension Array where Element == MarkdownInlineNode {
 }
 
 extension MarkdownBlockNode {
+    // The renderer can add paragraph separators around an attachment.
+    // Preserve the parsed content independently of the label's UTF-16 length.
+    var attachmentText: String? {
+        switch self {
+        case let .table(_, rows):
+            return rows.map { $0.cells.map { $0.content.chatText }.joined(separator: "\t") }.joined(separator: "\n")
+        case let .paragraph(nodes):
+            var formula: String?
+            for node in nodes {
+                switch node {
+                case let .math(text, _) where formula == nil: formula = text
+                case let .text(text) where text.allSatisfy(\.isWhitespace): continue
+                case .softBreak, .lineBreak: continue
+                default: return nil
+                }
+            }
+            return formula.map { "$$\n\($0.trimmingCharacters(in: .whitespacesAndNewlines))\n$$" }
+        default: return nil
+        }
+    }
+
     /// Copy the parsed document, including offscreen paragraphs. No view creation
     /// or reparsing, and pasting a table into a spreadsheet keeps its columns.
     var chatText: String {
         func lines(_ parts: [MarkdownBlockNode]) -> String { parts.map(\.chatText).joined(separator: "\n") }
         switch self {
-        case let .paragraph(content), let .heading(_, content):
-            if content.count == 1, case let .math(text, _) = content[0] {
-                return "$$\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))\n$$"
-            }
-            return content.chatText
-        case let .table(_, rows):
-            return rows.map { $0.cells.map { $0.content.chatText }.joined(separator: "\t") }.joined(separator: "\n")
+        case let .paragraph(content): return attachmentText ?? content.chatText
+        case let .heading(_, content): return content.chatText
+        case .table: return attachmentText ?? ""
         case let .codeBlock(_, text): return text
         case let .blockquote(items): return lines(items)
         case let .bulletedList(_, items): return items.map { "• " + lines($0.children) }.joined(separator: "\n")

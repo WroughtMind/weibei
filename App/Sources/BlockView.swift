@@ -341,16 +341,18 @@ final class BlockView: UIView, UITextViewDelegate {
         return res.string
     }
     func copyText(range: NSRange? = nil) -> String {
-        // A table or stand-alone equation occupies a single selectable attachment.
-        // Copy the source cells and delimiters, including math inside table cells.
-        if let record, case .markdown = record.kind, label.attributedText.length == 1,
-           range.map({ Self.clamped($0, length: 1)?.length == 1 }) ?? true {
-            switch record.node {
-            case .table: return record.node.chatText
-            case let .paragraph(nodes) where nodes.count == 1:
-                if case .math = nodes[0] { return record.node.chatText }
-            default: break
+        if let record, case .markdown = record.kind, let source = record.node.attachmentText {
+            guard let range else { return source }
+            let text = label.attributedText
+            guard let safe = Self.clamped(range, length: text.length) else { return "" }
+            if safe.length == text.length { return source }
+            var containsAttachment = false
+            text.enumerateAttribute(.litextAttachment, in: safe) { item, _, stop in
+                guard item is TextLabel.Attachment else { return }
+                containsAttachment = true
+                stop.pointee = true
             }
+            if containsAttachment { return source }
         }
         return switch record?.kind {
         case .markdown: Self.plainText(in: label, range: range)
