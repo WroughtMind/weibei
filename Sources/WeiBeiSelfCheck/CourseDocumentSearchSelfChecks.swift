@@ -166,7 +166,7 @@ func checkCourseDocumentSearchReadiness() throws {
         }
     )
     coverageIndex.schedule([coveragePDF])
-    let completeMiss = waitForSearchResult(until: Date().addingTimeInterval(8)) {
+    let completeMiss = waitForSearchResult(until: .now() + 8) {
         coverageIndex.lookup(items: [coveragePDF], query: "绝不命中")[coveragePDF.id]
     } where: { $0.indexedPageCount == 2 }
     try requireSearchCheck(
@@ -177,7 +177,7 @@ func checkCourseDocumentSearchReadiness() throws {
     )
     let currentRevision = completeMiss?.sourceRevision
     try makeSearchRetryPDF(at: coveragePDFURL, pageCount: 1)
-    let changedResult = waitForSearchResult(until: Date().addingTimeInterval(8)) {
+    let changedResult = waitForSearchResult(until: .now() + 8) {
         coverageIndex.lookup(items: [coveragePDF], query: "绝不命中")[coveragePDF.id]
     } where: {
         $0.sourceRevision != nil && $0.sourceRevision != currentRevision && $0.totalPageCount == 1
@@ -215,7 +215,7 @@ func checkCourseDocumentSearchReadiness() throws {
     }
     defer { concurrentReaders.wait() }
     retryIndex.schedule([retryPDF])
-    let failedResult = waitForSearchResult(until: Date().addingTimeInterval(8)) {
+    let failedResult = waitForSearchResult(until: .now() + 8) {
         retryIndex.lookup(items: [retryPDF], query: "绝不命中")[retryPDF.id]
     } where: { $0.failedPageIndexes == [0] }
     let failedContext = CourseKnowledgeIndex.build(
@@ -243,7 +243,7 @@ func checkCourseDocumentSearchReadiness() throws {
     )
     retryProbe.allowRecovery()
     try requireSearchCheck(retryIndex.retryFailedPDFPages(in: retryPDF), "当前失败页不能手动重试")
-    let recovered = waitForSearchResult(until: Date().addingTimeInterval(8)) {
+    let recovered = waitForSearchResult(until: .now() + 8) {
         retryIndex.lookup(items: [retryPDF], query: "手动重试恢复")[retryPDF.id]
     } where: { $0.indexedPageCount == 1 && $0.failedPageIndexes.isEmpty }
     try requireSearchCheck(
@@ -415,13 +415,15 @@ func checkDirectSourceReading() throws {
     let continuation = index.read(item: pdf, page: 6, location: nil, cursor: native.nextCursor)
     try requireSearchCheck((native.text ?? "") + (continuation.text ?? "") == DirectPDFReadProbe.nativeText
         && probe.nativePages == [5] && probe.snapshotCount == 1, "PDF 续读遗漏正文或重复复制、提取")
-    let scanned = index.read(item: pdf, page: 4, location: nil)
+    let scanned = waitForSearchResult(until: .now() + 3) {
+        index.read(item: pdf, page: 4, location: nil)
+    } where: { $0.availability != .indexing }
     let repeated = index.read(item: pdf, page: 4, location: nil)
-    try requireSearchCheck(scanned.text == DirectPDFReadProbe.ocrText && repeated.text == scanned.text
+    try requireSearchCheck(scanned?.text == DirectPDFReadProbe.ocrText && repeated.text == scanned?.text
         && probe.nativePages == [5, 3] && probe.ocrPages == [3] && probe.snapshotCount == 2,
         "扫描页读取没有复用同页识别结果或重复复制整份文件")
     index.schedule([pdf])
-    let searched = waitForSearchResult(until: Date().addingTimeInterval(8)) {
+    let searched = waitForSearchResult(until: .now() + 8) {
         index.searchPassages(item: pdf, query: DirectPDFReadProbe.ocrText)
     } where: { $0.availability == .ready }
     try requireSearchCheck(searched?.passages.contains(where: { $0.pageIndex == 3 }) == true
@@ -441,7 +443,7 @@ func checkDirectSourceReading() throws {
     }
     let mixedIndex = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("mixed.sqlite3"),
                                                nativePDFTextLoader: nativeLoader)
-    let body = waitForSearchResult(until: Date().addingTimeInterval(150)) {
+    let body = waitForSearchResult(until: .now() + 150) {
         mixedIndex.read(item: mixed, page: 1, location: nil)
     } where: { $0.availability != .indexing }
     try requireSearchCheck(body?.availability == .ready && body?.text?.contains("SCANNED BODY") == true && body?.text?.split(separator: "\n").contains("1") == true,
@@ -449,21 +451,23 @@ func checkDirectSourceReading() throws {
     let background = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("mixed-background.sqlite3"),
                                                nativePDFTextLoader: nativeLoader)
     background.schedule([mixed])
-    let backgroundBody = waitForSearchResult(until: Date().addingTimeInterval(8)) {
+    let backgroundBody = waitForSearchResult(until: .now() + 8) {
         background.searchPassages(item: mixed, query: "SCANNED BODY")
     } where: { !$0.passages.isEmpty }
     try requireSearchCheck(backgroundBody?.passages.first?.text.contains("SCANNED BODY") == true,
                            "后台索引未返回扫描页正文：\(String(reflecting: backgroundBody))")
     let failedIndex = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("mixed-failed.sqlite3"),
         nativePDFTextLoader: nativeLoader, pdfOCRPageLoader: { _, page in .failed(pageIndex: page, reason: .recognition) })
-    let failed = failedIndex.read(item: mixed, page: 1, location: nil)
-    try requireSearchCheck(failed.text?.contains("1") == true && failed.isTruncated && failed.failedPageIndexes == [0],
+    let failed = waitForSearchResult(until: .now() + 3) {
+        failedIndex.read(item: mixed, page: 1, location: nil)
+    } where: { $0.availability != .indexing }
+    try requireSearchCheck(failed?.text?.contains("1") == true && failed?.isTruncated == true && failed?.failedPageIndexes == [0],
                            "图片识别失败时丢弃原生文字或谎报整页已完整读取")
 
-    try checkSlowPageRecognition(item: mixed, nativeLoader: nativeLoader, root: root)
+    try checkSlowPageRecognition(item: mixed, multiPage: pdf, nativeLoader: nativeLoader, root: root)
 }
 
-private func checkSlowPageRecognition(item: StudyItem, nativeLoader: @escaping CourseNativePDFTextLoader, root: URL) throws {
+private func checkSlowPageRecognition(item: StudyItem, multiPage: StudyItem, nativeLoader: @escaping CourseNativePDFTextLoader, root: URL) throws {
     let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
     let probe = DirectPDFReadProbe()
     let index = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("slow.sqlite3"),
@@ -475,34 +479,47 @@ private func checkSlowPageRecognition(item: StudyItem, nativeLoader: @escaping C
     defer { resume.signal() }
     index.schedule([item])
     try requireSearchCheck(entered.wait(timeout: .now() + 3) == .success, "后台没有开始识别混排页")
+    let returned = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        _ = index.read(item: item, page: 1, location: nil)
+        returned.signal()
+    }
+    try requireSearchCheck(returned.wait(timeout: .now() + 1) == .success, "聊天仍在等待后台图片识别")
     let partial = index.read(item: item, page: 1, location: nil)
     try requireSearchCheck(partial.availability == .indexing && partial.isTruncated && partial.text == "1"
         && partial.failedPageIndexes.isEmpty && partial.indexedPageCount == 0,
         "聊天等待后台识别时丢失原生文字，或把未完成的页面计为已完成")
     resume.signal()
-    let completed = index.read(item: item, page: 1, location: nil)
-    try requireSearchCheck(completed.availability == .ready && completed.text?.contains(DirectPDFReadProbe.ocrText) == true
-        && completed.text?.hasSuffix("1") == true && probe.ocrPages == [0], "慢识别结果没有补全，或重复识别了同一页")
+    let completed = waitForSearchResult(until: .now() + 3) {
+        index.read(item: item, page: 1, location: nil)
+    } where: { $0.availability != .indexing }
+    try requireSearchCheck(completed?.availability == .ready && completed?.text?.contains(DirectPDFReadProbe.ocrText) == true
+        && completed?.text?.hasSuffix("1") == true && probe.ocrPages == [0], "慢识别结果没有补全，或重复识别了同一页")
 
-    let scan = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("slow-scan.sqlite3"),
-        nativePDFTextLoader: { _, _, _, _ in [:] }, pdfOCRPageLoader: { _, page in
+    // Even when SQLite cannot open, reading the next page and collecting late OCR must work.
+    let scan = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("unavailable.sqlite3"),
+        nativePDFTextLoader: { _, pages, _, _ in probe.native(pages.filter { $0 != 0 }) }, pdfOCRPageLoader: { _, page in
             entered.signal()
             guard resume.wait(timeout: .now() + 8) == .success else { return .failed(pageIndex: page, reason: .recognition) }
             return probe.ocr(page)
         })
-    let cancelled = DispatchSemaphore(value: 0)
-    let task = Task.detached {
-        _ = scan.read(item: item, page: 1, location: nil)
-        cancelled.signal()
+    DispatchQueue.global().async {
+        _ = scan.read(item: multiPage, page: 1, location: nil)
+        returned.signal()
     }
     try requireSearchCheck(entered.wait(timeout: .now() + 3) == .success, "聊天没有启动扫描页识别")
-    task.cancel()
-    try requireSearchCheck(cancelled.wait(timeout: .now() + 1) == .success, "取消读取仍在等待文字识别")
-    let empty = scan.read(item: item, page: 1, location: nil)
+    try requireSearchCheck(returned.wait(timeout: .now() + 1) == .success, "首次读取扫描页仍需用户取消才能继续")
+    let empty = scan.read(item: multiPage, location: nil)
     try requireSearchCheck(empty.availability == .indexing && empty.isTruncated && empty.passages.isEmpty
-        && empty.failedPageIndexes.isEmpty, "纯扫描页未完成时被误报成空白或识别失败")
+        && empty.failedPageIndexes.isEmpty && empty.nextCursor != nil, "纯扫描页未完成时被误报成空白、失败或阻断了续读")
+    let next = scan.read(item: multiPage, location: nil, cursor: empty.nextCursor, maximumCharacters: 5)
+    try requireSearchCheck(next.passages.first?.pageIndex == 1 && next.text == String(DirectPDFReadProbe.nativeText.prefix(5)),
+        "第一页仍在识别时不能继续读第二页的原生文字")
     resume.signal()
-    try requireSearchCheck(scan.read(item: item, page: 1, location: nil).text == DirectPDFReadProbe.ocrText && probe.ocrPages == [0, 0],
+    let recognized = waitForSearchResult(until: .now() + 3) {
+        scan.read(item: multiPage, page: 1, location: nil)
+    } where: { $0.availability != .indexing }
+    try requireSearchCheck(recognized?.text == DirectPDFReadProbe.ocrText && probe.ocrPages == [0, 0],
         "首次聊天结束后，纯扫描页没有补全")
 }
 
@@ -595,7 +612,7 @@ func checkCourseDocumentSearchConnectionReuse() throws {
             "搜索索引初始化只应清理 ReadSnapshots，不应删除同级文件"
         )
         first.schedule([item])
-        let firstHit = waitForSearchResult(until: Date().addingTimeInterval(8)) {
+        let firstHit = waitForSearchResult(until: .now() + 8) {
             first.lookup(items: [item], query: "公开市场操作")[item.id]
         } where: {
             $0.availability == .ready && $0.text?.contains("公开市场操作") == true
@@ -725,15 +742,16 @@ private final class CourseSearchIndexGate: @unchecked Sendable {
     }
 }
 
+// Use uptime so a sleeping Mac cannot consume the recognition deadline.
 private func waitForSearchResult(
-    until deadline: Date,
+    until deadline: DispatchTime,
     lookup: () -> CourseDocumentIndexResult?,
     where matches: (CourseDocumentIndexResult) -> Bool
 ) -> CourseDocumentIndexResult? {
     repeat {
         if let result = lookup(), matches(result) { return result }
         Thread.sleep(forTimeInterval: 0.02)
-    } while Date() < deadline
+    } while DispatchTime.now() < deadline
     return lookup()
 }
 
