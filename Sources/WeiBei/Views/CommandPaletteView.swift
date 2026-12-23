@@ -232,7 +232,7 @@ struct CommandPaletteView: View {
                 searching = false
                 return
             }
-            func display(_ outcome: GlobalSearchOutcome) {
+            @MainActor func display(_ outcome: GlobalSearchOutcome) {
                 guard !Task.isCancelled, request == searchID else { return }
                 (hits, availability, searching) = (outcome.hits, outcome.availability, false)
             }

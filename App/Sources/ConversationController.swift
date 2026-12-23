@@ -392,7 +392,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
                 _ = await store.prepare(message, width: bodyWidth)
                 guard !Task.isCancelled, generation == scenarioGeneration else { return }
             }
-            withAnchoredLayout { _ in
+            withAnchoredLayout { [self] _ in
                 messages.insert(contentsOf: incoming, at: 0)
                 UIView.performWithoutAnimation { collection.performBatchUpdates { collection.insertSections(IndexSet(integersIn: 0..<incoming.count)) } }
             }
@@ -665,7 +665,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             let changes = pendingChanges
             pendingChanges.removeAll()
             changeScheduled = false
-            withAnchoredLayout { _ in
+            withAnchoredLayout { [self] _ in
                 for block in changes.values where messages.contains(where: { $0.blocks.contains(where: { $0 === block }) }) {
                     block.width = 0
                     let body = store.view(for: block, width: bodyWidth)

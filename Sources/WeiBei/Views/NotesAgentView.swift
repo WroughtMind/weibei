@@ -1829,7 +1829,7 @@ private struct QuestionBubble: View {
         let shape = RoundedRectangle(cornerRadius: compact ? 12 : 15, style: .continuous)
         HStack(alignment: .bottom, spacing: 6) {
             ChatCopyButton(label: store.ui("复制提问原文", "Copy question")) { text }
-                .fixedSize()
+                .accessibilityIdentifier("chat-copy-question").fixedSize()
             Group {
 #if targetEnvironment(macCatalyst)
                 QuestionText(text: text, size: size, appearance: store.appearanceMode)
@@ -1925,9 +1925,10 @@ struct AgentBubble: View {
                         let partial = message.completionState == .generating
                         let hint = partial ? store.ui("复制已显示的文字", "Copy visible text") : store.ui("复制整条回答", "Copy the whole answer")
                         ChatCopyButton(label: hint) { plainText?() ?? visibleText }
+                            .accessibilityIdentifier("chat-copy-answer")
                         ChatCopyButton(label: store.ui("复制 Markdown", "Copy Markdown"), icon: "chevron.left.forwardslash.chevron.right") {
                             markdown?() ?? visibleText
-                        }
+                        }.accessibilityIdentifier("chat-copy-markdown")
                         if let onQuote {
                             let label = store.ui("引用到输入框", "Quote into the input")
                             Button { onQuote(plainText?() ?? visibleText) } label: {

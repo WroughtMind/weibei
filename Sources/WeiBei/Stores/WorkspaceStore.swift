@@ -2555,7 +2555,7 @@ final class WorkspaceStore: ObservableObject {
                 let progress = CourseFileOperationProgress(completed: offset + 1, total: expandedURLs.count, currentFileName: rawURL.lastPathComponent)
                 await MainActor.run { [weak self] in self?.courseFileOperationProgress = progress }
             }
-            await MainActor.run { [weak self] in
+            await MainActor.run { [weak self, copied, failures] in
                 guard let self else { return completion([]) }
                 self.courseFileOperationProgress = nil
                 let selectedItems = self.applyImportedCommonFiles(copied, selectsFirstImportedItem: selectsFirstImportedItem, reclassifiesExistingMarkdown: reclassifiesExistingMarkdown)

@@ -136,6 +136,24 @@ enum CatalystBusinessCheck {
         composer.text = text
         composer.delegate?.textViewDidChange?(composer)
     }
+    /// Scrolling out of the viewport is fine. Clipping inside the bubble or its collection cell is not.
+    private static func questionFits(_ text: String, in window: UIWindow) -> Bool {
+        window.layoutIfNeeded()
+        guard let field = first(UITextView.self, in: window, where: {
+            $0.accessibilityIdentifier == "chat-question-text" && $0.text == text && $0.window === window && !$0.bounds.isEmpty
+        }), field.isSelectable, !field.isScrollEnabled else { return false }
+        let needed = field.sizeThatFits(CGSize(width: field.bounds.width, height: .greatestFiniteMagnitude))
+        let frame = rect(field, in: window)
+        guard frame.height + 1 >= needed.height, frame.width + 1 >= needed.width else { return false }
+        for ancestor in sequence(first: field as UIView, next: { $0.superview }).dropFirst() {
+            if ancestor is UICollectionView { return true }
+            if ancestor.clipsToBounds || ancestor is UICollectionViewCell {
+                guard rect(ancestor, in: window).insetBy(dx: -1, dy: -1).contains(frame) else { return false }
+            }
+        }
+        return false
+    }
+
     private static func submitComposer(_ composer: UITextView) throws {
         try require(composer.isFirstResponder || composer.becomeFirstResponder(), "composer did not receive keyboard focus")
         let acceptsReturn = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
@@ -838,6 +856,11 @@ enum CatalystBusinessCheck {
                     }
                 }
             }
+            try await checkUntil("full_question_fits_native_bubble", "the full question fits the measured message cell") {
+                questionFits(question, in: window)
+            }
+            try await run([.press("chat-copy-question")])
+            try check("copy_preserves_full_question", UIPasteboard.general.string == question)
             try await answerControl("/continue-answer")
             try await until("real HTTP stream began") {
                 store.isAgentRunningInActiveChat && store.agentStreaming.displayingChatID == store.activeStudySessionID && store.agentStreaming.text.count > 80

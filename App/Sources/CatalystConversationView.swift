@@ -78,8 +78,11 @@ struct CatalystConversationView: View {
             c.openSource = { [weak workspace] in _ = workspace?.openAgentReplySource($0) }
             navigation = NotificationCenter.default.addObserver(forName: .weiBeiScrollAgentToMessage, object: nil, queue: .main) { [weak self, weak c] note in
                 guard let id = note.object as? UUID else { return }
-                if let sid = note.userInfo?["sessionID"] as? UUID, sid != (self?.floatingThreadID ?? self?.workspace?.activeStudySessionID) { return }
-                Task { @MainActor in await c?.revealMessage(id) }
+                let sessionID = note.userInfo?["sessionID"] as? UUID
+                Task { @MainActor [weak self, weak c] in
+                    if let sessionID, sessionID != (self?.floatingThreadID ?? self?.workspace?.activeStudySessionID) { return }
+                    await c?.revealMessage(id)
+                }
             }
             bind(workspace, controller: c)
             return c
@@ -242,7 +245,7 @@ struct CatalystConversationView: View {
                         }
                     } else {
                         controller.updateSavedHistory(session.messages)
-                        if session.messages.count(where: { previous[$0.id] != nil }) < previous.count {
+                        if session.messages.count(where: { self.previous[$0.id] != nil }) < previous.count {
                             let existingIDs = Set(session.messages.map(\.id))
                             controller.removeMessages(except: existingIDs)
                             previous = previous.filter { existingIDs.contains($0.key) }
