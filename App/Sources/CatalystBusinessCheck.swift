@@ -870,6 +870,118 @@ enum CatalystBusinessCheck {
             }
             if scenario == "toolbar" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.interfaceLanguage = .chinese
+                store.appearanceStyle = .paperInk
+                store.appearancePreference = .light
+                store.setInterfaceTextScale(.standard)
+                if store.courseLibraryRootURL == nil { store.bootstrapDefaultLibraryIfNeeded() }
+                let front = root.appendingPathComponent("信号与系统.txt")
+                let back = root.appendingPathComponent("课堂练习.txt")
+                let sketch = root.appendingPathComponent("采样笔记.md")
+                try "第二讲    采样和混叠\n\n从连续到离散\n\n采样是把连续信号转换为离散序列的过程。每一次采样，都会记录一个时刻的信号值。\n\n看一看电影里车轮的辐条。为什么车轮向前转动，画面里却像在倒退？\n\n试着改变采样频率，观察它对还原信号的影响。".write(to: front, atomically: true, encoding: .utf8)
+                try "练习    相机里的车轮\n\n1. 每秒拍摄 24 张照片，车轮每秒转 23 圈。每两帧之间，辐条向前转了几度？\n\n2. 如果倒着转，最少需要多少度？\n\n3. 改成每秒拍摄 60 张照片，再算一次。".write(to: back, atomically: true, encoding: .utf8)
+                try "# 采样笔记\n\n## 观察\n\n两帧之间，车轮向前转了 **350°**。\n\n## 换个角度\n\n- 顺时针转 350°\n- 逆时针转 10°\n\n两者到达同一个位置。".write(to: sketch, atomically: true, encoding: .utf8)
+                let a = try await importHoverMaterial(front, into: store)
+                let b = try await importHoverMaterial(back, into: store)
+                let notes: [StudyItem] = await withCheckedContinuation { cont in
+                    store.importFiles([sketch], selectsFirstImportedItem: false, markdownAsNotes: true) { cont.resume(returning: $0) }
+                }
+                let note = try unwrap(notes.first, "missing note")
+                store.select(itemID: a.id)
+                store.select(itemID: b.id)
+                store.selectReaderTab(a.id)
+                store.openCourseNote(note.id)
+                store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
+                _ = store.createStudySession(courseID: nil)
+                store.setAgentProviderID(.custom)
+                store.updateAgentBaseURL(endpoint)
+                store.setAgentAuthMethod(.apiKey)
+                store.updateModelName("catalyst-local-check")
+                try require(AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .custom, baseURL: endpoint), "fixture credentials")
+                let editorWeb = try await waitEditorReady(store, noteID: note.id)
+                let window = try unwrap(editorWeb.window, "missing document window")
+                let marks = ["READ", "CHAT", "NOTE"]
+                func probe(_ mark: String) -> HoverPassThroughRegion.Probe? {
+                    first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "\(mark)-title-hover" && !$0.bounds.isEmpty }
+                }
+                try await until("all three panes, paper tabs, draft and real UI") {
+                    store.readerTabMaterials.map(\.id) == [a.id, b.id] && store.selectedItemID == a.id &&
+                    marks.compactMap(probe).count == 3 && visiblePanes(in: window).count == 3 && AgentProviderReadiness.isReadyToChat(for: store)
+                }
+                let composer = try unwrap(first(Composer.self, in: window), "missing input")
+                let question = "电影里的车轮为什么会倒转？请用采样解释一下。"
+                setComposer(composer, text: question)
+                try await until("compose") { store.pendingComposerDraft == question }
+                try submitComposer(composer)
+                try await until("lesson answer") {
+                    !store.isAgentRunningInActiveChat && store.messages.last?.text.contains("这就是混叠") == true
+                }
+                let path = LabMetrics.directory
+                func picture(_ name: String) throws { try snap(window, "demo-" + name + ".png") }
+                let middle = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+                func release() async throws {
+                    try await sendWorkspacePointer(to: middle)
+                    try await until("exit releases all headings") { marks.allSatisfy { probe($0)?.toolbarVisible == false } }
+                }
+                try await release()
+                let frames = visiblePanes(in: window).map { rect($0, in: window) }
+                let rows = marks.compactMap(probe).map { rect($0, in: window) }
+                guard let read = probe("READ") else { throw Failure("READ probe") }
+                let pointer = CGPoint(x: rows[0].midX, y: rows[0].midY)
+                try Data().write(to: path.appendingPathComponent("demo-start"))
+                try await until("recording started") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                try picture("reading")
+                func enter(_ i: Int) async throws {
+                    try await sendWorkspacePointer(to: CGPoint(x: rows[i].midX, y: rows[i].midY))
+                    try await until("only \(marks[i]) opens") {
+                        marks.enumerated().allSatisfy { probe($0.element)?.toolbarVisible == ($0.offset == i) }
+                    }
+                    _ = try await verifyTitleCenter(marks[i], row: rows[i], tolerance: 1)
+                }
+                try await enter(0)
+                try await until("paper tabs expand with the active header") { read.bounds.height > rows[0].height }
+                try picture("panes")
+                func choose(_ index: Int, id: String) async throws {
+                    let row = rows[0], point = CGPoint(x: row.minX + row.width * (index == 0 ? 0.24 : 0.74), y: row.minY - PaneTitleMetrics.slipHeight(1) / 2)
+                    try await sendWorkspacePointer(to: CGPoint(x: (pointer.x + point.x) / 2, y: row.minY + 2))
+                    try await sendWorkspacePointer(to: point)
+                    try await until("reader slips stay active along diagonal") { read.toolbarVisible == true }
+                    try await sendWorkspacePointer(to: point, click: true)
+                    try await until("paper tab \(index) switches source without touching the editor") {
+                        store.selectedItemID == id && store.activeNoteItemID == note.id && store.readerTabMaterials.count == 2
+                    }
+                }
+                try await choose(1, id: b.id)
+                try picture("switch")
+                try await choose(0, id: a.id)
+                try check("paper_tab_diagonal_switch_back", store.selectedItemID == a.id && store.readerTabIDs.count == 2)
+                try await enter(1)
+                try picture("chat")
+                try await enter(2)
+                try picture("note")
+                try await release()
+                try check("only_intended_header", visiblePanes(in: window).map { rect($0, in: window) } == frames)
+                let before = read.visits, prior = read.openings
+                _ = try await ui("sweep-window-point", "SceneWindow", value: "\(Double(pointer.x)),\(Double(pointer.y))")
+                try await until("XCTest pass crosses the header and exits") { read.visits > before && !read.armedForCheck && read.toolbarVisible == false }
+                try check("passing_pointer_does_not_open", read.openings == prior)
+                result["crossed_row_events"] = read.visits - before
+                try await enter(1)
+                let drag = [rows[1].midX, rows[1].midY, CGFloat(24), CGFloat(94)].map { String(Double($0)) }
+                _ = try await ui("drag-window-point", "SceneWindow", value: drag.joined(separator: ","))
+                try await release()
+                try check("vertical_drag_keeps_order", visiblePanes(in: window).map { rect($0, in: window) } == frames)
+                try await enter(0)
+                try await choose(1, id: b.id)
+                try await release()
+                try picture("released")
+                try Data().write(to: path.appendingPathComponent("demo-stop"))
+                try await until("recording saved") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
+            if scenario == "toolbar" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 try await until("the workspace owns its document window") {
                     allScenes().contains { $0.titlebar?.toolbar?.identifier == "weibei.workspace" && $0.keyWindow != nil }
                 }

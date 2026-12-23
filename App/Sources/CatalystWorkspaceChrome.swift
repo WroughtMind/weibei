@@ -814,6 +814,8 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         var slipHeight: CGFloat = 0
         private var pendingEntry: Task<Void, Never>?, restingPoint: CGPoint?
         private var held = false, dragged = false
+        private(set) var visits = 0, openings = 0
+        var armedForCheck: Bool { pendingEntry != nil || inside }
         private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(moved(_:)))
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
         override func didMoveToWindow() {
@@ -863,6 +865,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
                 return
             }
             let onTitle = bounds.contains(point)
+            if onTitle { visits += 1 }
             let toSlips = (restingPoint != nil || inside) && toolbarVisible == false
                 && bounds.inset(by: UIEdgeInsets(top: -slipHeight, left: 0, bottom: 0, right: 0)).contains(point)
             switch phase {
@@ -926,6 +929,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         private func setInside(_ next: Bool) {
             guard next != inside else { return }
             inside = next
+            if next { openings += 1 }
             changed?(next)
         }
         @objc private func moved(_ r: UIHoverGestureRecognizer) {
