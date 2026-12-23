@@ -147,6 +147,7 @@ struct LearningMemoryListSection: View {
     var kindFilter: LearningMemoryKind? = nil
     @State private var editingMemory: LearningMemoryEntry?
     @State private var memoryPendingDeletion: LearningMemoryEntry?
+    @State private var deletingMemory = false
 
     private var cleanedSearch: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -186,6 +187,7 @@ struct LearningMemoryListSection: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: centerEmptyState ? .infinity : nil)
+        .disabled(deletingMemory)
         .sheet(item: $editingMemory) { LearningMemoryEditSheet(scope: scope, memory: $0).environmentObject(store) }
         .confirmationDialog(
             store.ui("删除这条学习记忆？", "Delete this learning memory?"),
@@ -193,7 +195,13 @@ struct LearningMemoryListSection: View {
             titleVisibility: .visible, presenting: memoryPendingDeletion
         ) { memory in
             Button(store.ui("删除记忆", "Delete Memory"), role: .destructive) {
-                if store.deleteLearningMemory(memory.id, in: scope) { memoryPendingDeletion = nil }
+                deletingMemory = true
+                Task { @MainActor in
+                    defer { deletingMemory = false }
+                    if !(await store.deleteLearningMemory(memory.id, in: scope)) {
+                        store.showImportantOperationError(store.workspaceSaveError ?? store.ui("未能删除这条记忆，请重试。", "Couldn’t delete this memory. Please try again."))
+                    }
+                }
             }
             Button(store.ui("取消", "Cancel"), role: .cancel) { memoryPendingDeletion = nil }
         } message: { _ in
@@ -282,6 +290,8 @@ private struct LearningMemoryEditSheet: View {
     let memory: LearningMemoryEntry
     @State private var kind: LearningMemoryKind
     @State private var text: String
+    @State private var saving = false
+    @State private var error: String?
 
     init(scope: LearningMemoryScope, memory: LearningMemoryEntry) {
         (self.scope, self.memory, _kind, _text) = (scope, memory, State(initialValue: memory.kind), State(initialValue: memory.text))
@@ -297,16 +307,25 @@ private struct LearningMemoryEditSheet: View {
                 .weiBeiText(13).foregroundColor(WeiBeiTheme.ink).scrollContentBackground(.hidden)
                 .frame(minHeight: 110).padding(8).background(WeiBeiTheme.paperInset.opacity(0.45))
                 .overlay { RoundedRectangle(cornerRadius: 8).stroke(WeiBeiTheme.hairline, lineWidth: 1) }
+            if let error {
+                Text(error).weiBeiText(12).foregroundStyle(WeiBeiTheme.failure).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button(store.ui("取消", "Cancel")) { dismiss() }.buttonStyle(WeiBeiDialogButtonStyle(prominence: .secondary))
-                Button(store.ui("保存修改", "Save")) {
-                    if store.updateLearningMemory(memory.id, in: scope, kind: kind, text: text) { dismiss() }
+                Button(saving ? store.ui("保存中…", "Saving…") : store.ui("保存修改", "Save")) {
+                    (saving, error) = (true, nil)
+                    Task { @MainActor in
+                        defer { saving = false }
+                        if await store.updateLearningMemory(memory.id, in: scope, kind: kind, text: text) { dismiss() }
+                        else { error = store.workspaceSaveError ?? store.ui("未能保存这条记忆，请重试。", "Couldn’t save this memory. Please try again.") }
+                    }
                 }
                 .buttonStyle(WeiBeiDialogButtonStyle(prominence: .primary))
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        .disabled(saving).interactiveDismissDisabled(saving)
         .padding(22).frame(width: 460).foregroundStyle(WeiBeiTheme.ink).background(WeiBeiTheme.paper).weiBeiFittedSheet()
     }
 }

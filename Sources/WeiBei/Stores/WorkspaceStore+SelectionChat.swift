@@ -32,7 +32,7 @@ extension WorkspaceStore {
     func composerDraft(for sessionID: UUID?) -> String {
         guard let sessionID else { return "" }
         return sessionID == activeStudySessionID ? (pendingComposerDraft ?? agentDraft)
-            : (sessionDrafts.textBySession[sessionID] ?? sessionIndex(sessionID).map { studySessions[$0].draft } ?? "")
+            : (sessionDrafts.textBySession[sessionID] ?? studySession(withID: sessionID)?.draft ?? "")
     }
     func saveComposerDraft(_ draft: String, for sessionID: UUID?) {
         guard let sessionID else { return }

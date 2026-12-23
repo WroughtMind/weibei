@@ -21,7 +21,7 @@ extension WorkspaceStore {
     func captureLastWork() {
         guard showReader || showNotes || showAgent else { return }
         let draft = pendingComposerDraft ?? agentDraft
-        let hasChat = activeStudySession?.hasChatHistory == true || !draft.isEmpty
+        let hasChat = activeStudySession.map(hasConversationContent) == true
         guard selectedMaterialItem != nil || activeNoteItem != nil || hasChat else { return }
         lastWork = WorkspaceResumePoint(
             materialID: selectedMaterialItem?.id, noteID: activeNoteItem?.id, chatID: hasChat ? activeStudySessionID : nil,
@@ -52,10 +52,8 @@ extension WorkspaceStore {
                 if item(withID: id)?.isNotebookNote == true, fileMissingSinceByItemID[id] == nil { openContextualItem(id, kind: .note) }
                 else { missing.append(item(withID: id)?.title ?? ui("已移除的笔记", "Removed note")) }
             }
-            if let id = point.chatID, studySessions.contains(where: { $0.id == id }) {
-                activateStudySession(id, expectedCourseID: nil, expectedScopeNeedsReview: false)
-                (agentDraft, pendingComposerDraft) = (point.draft, point.draft.isEmpty ? nil : point.draft)
-            }
+            // A later edit (including clearing the composer) wins over the old resume summary.
+            if let id = point.chatID { activateStudySession(id, expectedCourseID: nil, expectedScopeNeedsReview: false) }
             (threePaneOrder, showReader, showNotes, showAgent) = (point.order, point.reader, point.notes, point.chat)
             restoreCurrentStudyLocation()
             if let pane = point.focus, pane == .library || (pane == .reader && point.reader) ||

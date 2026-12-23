@@ -367,6 +367,59 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertEqual(store.conversationQuotes(in: sessionID).map(\.text), ["保留的引用"])
     }
 
+    func testMissingCourseRejectsInPlaceWithoutBlockingTheMainActorOnSave() async throws {
+        let (root, store) = makeStore(configureOpenAI: true)
+        let id = try XCTUnwrap(store.createStudySession(courseID: nil)?.id)
+        let question = "先解释为什么。\n  2. 再给一个例子。"
+        store.saveComposerDraft(question, for: id)
+        let reason = store.askAgent(targetCourseID: UUID(), targetSessionID: id)
+        XCTAssertNotNil(reason)
+        XCTAssertNil(store.importantOperationError)
+        XCTAssertFalse(store.isAgentRunning(in: id))
+        XCTAssertEqual(store.messages.first?.text, question)
+        XCTAssertEqual(store.messages.last?.retryQuestion, question)
+        XCTAssertEqual(store.composerDraft(for: id), question)
+        let saved = await store.flushPendingWorkspaceSaveAsync()
+        XCTAssertTrue(saved)
+        let reopened = openStore(at: root, startsAtBlankEntries: false)
+        XCTAssertEqual(reopened.activeStudySessionID, id)
+        XCTAssertEqual(reopened.composerDraft(for: id), question)
+        XCTAssertEqual(reopened.conversationMessages(in: id).last?.retryQuestion, question)
+    }
+
+    func testUnsentQuestionsCanBeSwitchedAndResumedWithoutBecomingHistory() async throws {
+        let (root, store) = makeStore()
+        store.showAgent = true
+        let first = try XCTUnwrap(store.createStudySession(courseID: nil)?.id)
+        XCTAssertEqual(store.createStudySession(courseID: nil)?.id, first)
+        store.saveComposerDraft("第一条\n  缩进", for: first)
+        let second = try XCTUnwrap(store.createStudySession(courseID: nil)?.id)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(store.composerDraft(for: second), "")
+        store.saveComposerDraft("第二条", for: second)
+        XCTAssertTrue(store.activateStudySession(first, expectedCourseID: nil, expectedScopeNeedsReview: false))
+        XCTAssertEqual(store.composerDraft(for: first), "第一条\n  缩进")
+        XCTAssertEqual(store.composerDraft(for: second), "第二条")
+        let saved = await store.flushPendingWorkspaceSaveAsync()
+        XCTAssertTrue(saved)
+        let reopened = openStore(at: root)
+        XCTAssertEqual(reopened.agentDraft, "")
+        XCTAssertEqual(Set(reopened.switchableStudySessions.map(\.id)), [first, second])
+        XCTAssertTrue(reopened.historicalStudySessions.isEmpty)
+        XCTAssertFalse(reopened.lastWorkSummary.contains("第一条"))
+        reopened.continueLastWork()
+        XCTAssertEqual(reopened.agentDraft, "第一条\n  缩进")
+        reopened.saveComposerDraft("改写后的提问", for: first)
+        reopened.continueLastWork()
+        XCTAssertEqual(reopened.agentDraft, "改写后的提问")
+        XCTAssertTrue(reopened.activateStudySession(second, expectedCourseID: nil, expectedScopeNeedsReview: false))
+        XCTAssertEqual(reopened.agentDraft, "第二条")
+        reopened.deleteStudySession(first)
+        reopened.deleteStudySession(second)
+        XCTAssertEqual(reopened.agentDraft, "")
+        XCTAssertTrue(reopened.switchableStudySessions.isEmpty)
+    }
+
     func testUnsentConversationQuoteSurvivesWorkspaceReopenWithoutAQuestion() throws {
         let (root, store) = makeStore()
         let sessionID = try XCTUnwrap(store.createStudySession(courseID: nil)?.id)

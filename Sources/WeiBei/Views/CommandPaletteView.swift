@@ -97,9 +97,13 @@ struct CommandPaletteView: View {
         }
         if store.commandPaletteChatsOnly {
             if !trimmed.isEmpty && !searching { return hits.map { hitCommand($0, query: trimmed) } }
-            let sessions = currentCourseOnly ? store.activeCourseID.map(store.studySessions(in:)) ?? [] : store.historicalStudySessions
+            let sessions = currentCourseOnly ? store.activeCourseID.map(store.studySessions(in:)) ?? [] : store.switchableStudySessions
             let chats = sessions.map { session in
                 var context = session.relatedCourseIDs.compactMap { store.course(withID: $0)?.title }
+                if !session.hasChatHistory {
+                    context.insert(store.ui("未发送", "Unsent"), at: 0)
+                    context.append(session.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                }
                 if store.isAgentRunning(in: session.id) { context.insert(store.ui("处理中", "Working"), at: 0) }
                 if store.activeStudySessionID == session.id { context.insert(store.ui("当前对话", "Current chat"), at: 0) }
                 return PaletteCommand(title: session.title, detail: context.joined(separator: " · "), resultID: session.id.uuidString, session: session) {

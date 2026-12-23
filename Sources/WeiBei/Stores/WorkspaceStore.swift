@@ -407,6 +407,7 @@ final class WorkspaceStore: ObservableObject {
     private var noteSourceRelationIndex = NoteSourceRelationIndex(links: []), courseWorkspaceReturnFocus: PaneFocus?, workspacePersistenceRemovingCourseID: UUID?, workspaceRemovalCommitObserved = false
     var courseMembershipIndex = CourseItemMemberships(), activeCourseSecurityScopes: [String: URL] = [:], activeCourseRemovalTokens: [UUID: UUID] = [:], activeCourseRemovalTransactionID: UUID?, pendingCourseTrashReceiptCleanups: [CourseTrashReceiptCleanup] = [], activeCourseFileMutationCounts: [UUID: Int] = [:], activeItemFileMutationIDs = Set<String>()
     var courseReconciliationWaiters: [CheckedContinuation<Void, Never>] = []
+    var pendingCourseRecovery: Task<Void, Never>?
     var resolvedCourseRootURLs: [UUID: URL] = [:], courseRootUnavailableReasons: [UUID: String] = [:], courseReconciliationTask: Task<Void, Never>?, courseReconciliationInFlight = false, lastCourseReconciliationLookupCount = 0
 
     // Lazy O(1) lookup caches — invalidated on array writes; never @Published.
@@ -509,7 +510,10 @@ final class WorkspaceStore: ObservableObject {
         let (resolvedBookmarks, migratedIdentities) = (resolvePersistedImportedFileBookmarks(), migrateLegacyImportedItemIdentities())
         if !startsAtBlankEntries { noteText = noteText(for: activeNoteItem) } else {
             // The saved point also knows which pane had focus and which unsent draft belonged to it.
-            if lastWork == nil { captureLastWork() }
+            if lastWork == nil {
+                if let activeStudySessionID { restoreAgentDraft(for: activeStudySessionID) }
+                captureLastWork()
+            }
             readerTabIDs.removeAll()
             (selectedItemID, activeNotebookItemID, activeStudySessionID, activeCourseID, noteText, messages, agentDraft, pendingComposerDraft) = (nil, nil, nil, nil, "", [], "", nil)
             (blankNoteDraftMaterialID, pendingBlankNoteText, readerSearch, showLibrary, showReader, showAgent, showNotes, showDocumentSearch) = (nil, "", "", false, false, false, false, false)
@@ -750,6 +754,16 @@ final class WorkspaceStore: ObservableObject {
         return ordered
     }
     var historicalStudySessions: [StudySession] { orderedStudySessions.filter(\.hasChatHistory) }
+    // Unsent work is available in the chat switcher, but is not conversation history.
+    var switchableStudySessions: [StudySession] { orderedStudySessions.filter(hasConversationContent) }
+    func hasConversationContent(_ session: StudySession) -> Bool {
+        session.hasChatHistory || !session.composerQuotes.isEmpty || !composerDraft(for: session.id).isEmpty
+    }
+    private var reusableBlankSession: StudySession? {
+        guard let id = freshlyCreatedEmptyStudySessionID, id == activeStudySessionID,
+              let session = studySession(withID: id), !hasConversationContent(session) else { return nil }
+        return session
+    }
     func studySessions(in courseID: UUID) -> [StudySession] { historicalStudySessions.filter { $0.relatedCourseIDs.contains(courseID) } }
     func learningMemoryKindLabel(_ kind: LearningMemoryKind) -> String {
         switch kind {
@@ -778,26 +792,22 @@ final class WorkspaceStore: ObservableObject {
         let session = StudySession(title: title)
         studySessions.append(session)
         sessionMessagePersistence.markLoaded(session.id)
-        (activeStudySessionID, freshlyCreatedEmptyStudySessionID, messages) = (session.id, session.id, [])
-        restoreAgentReplyState(from: session)
+        freshlyCreatedEmptyStudySessionID = session.id
+        switchActiveStudySession(to: session)
         return session
     }
     @discardableResult func createStudySession(courseID: UUID?) -> StudySession? {
-        if let blankID = freshlyCreatedEmptyStudySessionID, let session = studySession(withID: blankID), session.messages.isEmpty, session.composerQuotes.isEmpty {
-            (activeStudySessionID, messages, agentDraft, pendingComposerDraft, sessionDrafts.textBySession[session.id]) = (session.id, [], "", nil, "")
-            return session
-        }
+        if let session = reusableBlankSession { return session }
         saveActiveAgentDraft()
         syncActiveStudySession()
         let session = createBlankStudySession(title: ui("新对话", "New Chat"))
-        (agentDraft, pendingComposerDraft, lastAgentReplyContextRevision) = ("", nil, nil)
         invalidateAgentContext()
         save()
         return session
     }
-    private func switchActiveStudySession(to session: StudySession, restoreDraft: Bool = true) {
+    private func switchActiveStudySession(to session: StudySession) {
         (activeStudySessionID, messages) = (session.id, session.messages)
-        if restoreDraft { restoreAgentDraft(for: session.id) }
+        restoreAgentDraft(for: session.id)
         restoreAgentReplyState(from: session)
     }
     @discardableResult func activateStudySession(_ id: UUID, expectedCourseID: UUID?, expectedScopeNeedsReview: Bool) -> Bool {
@@ -808,8 +818,7 @@ final class WorkspaceStore: ObservableObject {
         }
         saveActiveAgentDraft()
         syncActiveStudySession()
-        if let blankID = freshlyCreatedEmptyStudySessionID, blankID != id,
-           studySession(withID: blankID)?.messages.isEmpty == true, conversationQuotes(in: blankID).isEmpty {
+        if let blankID = reusableBlankSession?.id {
             studySessions.removeAll { $0.id == blankID }
             sessionDrafts.textBySession.removeValue(forKey: blankID)
         }
@@ -875,7 +884,7 @@ final class WorkspaceStore: ObservableObject {
     }
     func ensureActiveStudySession(preferFresh: Bool = false) {
         if !preferFresh, let session = loadStudySessionForActivation(activeStudySessionID) ?? loadStudySessionForActivation(orderedStudySessions.first?.id) {
-            return switchActiveStudySession(to: session, restoreDraft: false)
+            return switchActiveStudySession(to: session)
         }
         _ = createBlankStudySession(title: ui("新对话", "New chat"))
     }
@@ -2504,12 +2513,16 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func importFilesFromPanel() { presentImportPanel() }
-    @discardableResult func retryWorkspaceSave() -> Bool {
-        (try? waitForCourseFileOperation {
-            _ = self.restorePortableCourseStates()
-            guard self.blockedPortableCourseIDs.isEmpty, await self.reconcileCourseFilesNow(persistsChanges: false) else { return false }
-            return await self.persistWorkspaceNow()
-        }) ?? false
+    @discardableResult func retryWorkspaceSave() async -> Bool {
+        // Rereading a healthy course replaces edits that are still waiting to be saved.
+        // Only a conflict or an unreadable file requires a fresh copy from the folder.
+        let blocked = blockedPortableCourseIDs.subtracting(oversizedPortableCourseIDs)
+        if !blocked.isEmpty {
+            restorePortableCourseStates(only: blocked)
+            guard blockedPortableCourseIDs.isDisjoint(with: blocked) else { return false }
+        }
+        guard await reconcileCourseFilesNow(persistsChanges: false) else { return false }
+        return await flushPendingWorkspaceSaveAsync()
     }
     func importCourseMaterialsFromPanel() { importCourseMaterialsFromPanel(courseID: activeCourseID) }
     func importCourseMaterialsFromPanel(courseID: UUID?) { presentImportPanel(assigningToCourseID: courseID, panelTitle: ui("选择课程资料或文件夹", "Choose course materials or a folder")) }
@@ -3558,32 +3571,35 @@ final class WorkspaceStore: ObservableObject {
         return result.status == .saved
     }
 
-    func updateLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope, kind: LearningMemoryKind, text rawText: String) -> Bool {
+    func updateLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope, kind: LearningMemoryKind, text rawText: String) async -> Bool {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let loc = learningMemoryLocation(memoryID, in: scope) else { return false }
         let entry = learningMemoryStates[loc.stateIndex].entries[loc.entryIndex]
-        guard entry.kind != kind || entry.text != text else { return workspaceSaveError == nil || retryWorkspaceSave() }
+        guard entry.kind != kind || entry.text != text else { return workspaceSaveError == nil ? true : await retryWorkspaceSave() }
         mutateLearningMemoryEntry(at: loc) { e, _ in (e.kind, e.text, e.evidence, e.origin, e.sessionID, e.messageID) = (kind, text, "[用户：界面修改]", .userStatement, nil, nil) }
-        return flushPendingWorkspaceSave()
+        return await flushPendingWorkspaceSaveAsync()
     }
 
     func resolveLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) { setLearningMemoryStatus(memoryID, in: scope, status: .resolved, resolutionEvidence: "[用户：界面确认]") }
     func restoreLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) { setLearningMemoryStatus(memoryID, in: scope, status: .active, resolutionEvidence: nil) }
 
-    @discardableResult func deleteLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) -> Bool {
+    @discardableResult func deleteLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) async -> Bool {
         guard let loc = learningMemoryLocation(memoryID, in: scope) else { return false }
         let (previousState, previousContextRevision) = (learningMemoryStates[loc.stateIndex], agentContextRevision)
         learningMemoryStates[loc.stateIndex].entries.remove(at: loc.entryIndex)
         learningMemoryStates[loc.stateIndex].revision &+= 1
         let deletedState = learningMemoryStates[loc.stateIndex]
         invalidateAgentContext()
-        guard flushPendingWorkspaceSave() else {
-            var rollbackApplied = false
-            if learningMemoryStates[loc.stateIndex] == deletedState {
-                (learningMemoryStates[loc.stateIndex], rollbackApplied) = (previousState, true)
+        guard await flushPendingWorkspaceSaveAsync() else {
+            // The course may have moved or been edited while waiting for disk.
+            let rollbackIndex = learningMemoryStates.firstIndex(of: deletedState)
+            if let rollbackIndex {
+                learningMemoryStates[rollbackIndex] = previousState
                 if agentContextRevision == previousContextRevision &+ 1 { agentContextRevision = previousContextRevision }
             }
-            if !(rollbackApplied && flushPendingWorkspaceSave()) {
+            let rollbackApplied = rollbackIndex != nil
+            let verified = rollbackApplied ? await flushPendingWorkspaceSaveAsync() : false
+            if !verified {
                 WeiBeiLog.workspace.error("code=learning_memory_delete_rollback_unverified scope=\(String(describing: scope), privacy: .private) memory=\(memoryID.uuidString, privacy: .private) rollback_applied=\(rollbackApplied, privacy: .public)")
             }
             return false
@@ -3758,7 +3774,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func recordAgentTargetFailure(question: String, error: Error, appendUserMessage: Bool = true, targetCourseID: UUID? = nil, visibleQuestion: String? = nil, preserveComposerDraft: Bool = false, targetSessionID: UUID? = nil) {
-        if targetSessionID == nil { ensureActiveStudySession() }
+        if targetSessionID == nil, activeStudySession == nil { ensureActiveStudySession() }
         guard let sessionID = targetSessionID ?? activeStudySessionID, let session = studySession(withID: sessionID) else { return }
         let thread = selectionAskThread(withID: session.id), run = AgentConversationRun(chatID: session.id)
         run.selectionThreadID = thread?.id
@@ -3769,8 +3785,10 @@ final class WorkspaceStore: ObservableObject {
             focusedPane = .agent
             if appendUserMessage { appendAgentMessage(AgentMessage(role: .user, text: visibleQuestion ?? question, source: sourceTitle)) }
             appendAgentMessage(AgentMessage(role: .assistant, text: AgentFailureKind.generic.userMessage(language: interfaceLanguage, userFacingDetail: Self.userFacingAgentFailureDetail(for: error), draftPreserved: true), source: sourceTitle, completionState: .interrupted, origin: AgentReplyOrigin(requestID: UUID(), chatID: session.id, courseID: targetCourseID ?? session.courseID), failureKind: .generic, retryQuestion: question))
-            _ = flushPendingWorkspaceSave()
         }
+        // This also runs inside the async send path. Waiting on the main run
+        // loop here prevents the save task itself and the error UI from running.
+        _ = startImmediateWorkspaceSave()
     }
 
     private func currentVisualAssetsForAgent(access: AgentProjectAccessSnapshot, selectedItem: StudyItem?) async -> [StudyAgentVisualAsset] {
@@ -4539,7 +4557,7 @@ final class WorkspaceStore: ObservableObject {
         commitCurrentReaderLocation()
         captureLastWork()
         let resumePoints = sanitizedCourseResumePoints(), unlinkedMemberships = courseItemMemberships.filter { $0.courseRelativePath == nil }
-        let sessions = studySessions.filter { $0.id != freshlyCreatedEmptyStudySessionID || !$0.messages.isEmpty || !composerDraft(for: $0.id).isEmpty || !$0.composerQuotes.isEmpty }.map { session -> StudySession in
+        let sessions = studySessions.filter { $0.id != freshlyCreatedEmptyStudySessionID || hasConversationContent($0) }.map { session -> StudySession in
             var persisted = sessionMessagePersistence.annotatingMessageCount(session)
             persisted.draft = session.id == activeStudySessionID ? pendingComposerDraft ?? agentDraft : sessionDrafts.textBySession[session.id] ?? session.draft
             return persisted
@@ -4620,15 +4638,18 @@ final class WorkspaceStore: ObservableObject {
         (pendingWorkspaceSaveTask, workspacePersistenceSkippingCourseIDs) = (nil, skippingPortableCourseIDs)
         workspaceSaveGeneration &+= 1
     }
-    /// Flush any coalesced save (quit / resign active / note flush / agent send).
-    @discardableResult func flushPendingWorkspaceSave() -> Bool {
+    private func startImmediateWorkspaceSave() -> Task<Bool, Never> {
         checkpointActiveAgentStreamingText()
         prepareImmediateWorkspacePersistence()
-        return (try? waitForCourseFileOperation { await self.startWorkspacePersistenceLoop().value }) ?? false
+        return startWorkspacePersistenceLoop()
+    }
+    /// Only for synchronous lifecycle callbacks. Async callers must await the save directly.
+    @discardableResult func flushPendingWorkspaceSave() -> Bool {
+        let save = startImmediateWorkspaceSave()
+        return (try? waitForCourseFileOperation { await save.value }) ?? false
     }
     @discardableResult func flushPendingWorkspaceSaveAsync() async -> Bool {
-        checkpointActiveAgentStreamingText()
-        return await persistWorkspaceNow()
+        await startImmediateWorkspaceSave().value
     }
     @discardableResult func persistWorkspaceNow(skippingPortableCourseIDs: Set<UUID> = []) async -> Bool {
         prepareImmediateWorkspacePersistence(skippingPortableCourseIDs: skippingPortableCourseIDs)

@@ -545,7 +545,15 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
     }
 
     func updateJumpToLatestAppearance(_ appearance: WeiBeiAppearanceMode) {
-        (jumpToLatestAppearance, view.backgroundColor) = (appearance, WeiBeiNativePalette.paper(for: appearance))
+        // Text and table cells still have the previous palette until refreshAppearance
+        // has prepared them. Keep their paper underneath for that same interval.
+        if usesWorkspaceChrome {
+            if messages.isEmpty { view.backgroundColor = .clear }
+            else if appearance != jumpToLatestAppearance, view.backgroundColor == .clear {
+                view.backgroundColor = WeiBeiNativePalette.paper(for: jumpToLatestAppearance)
+            }
+        } else { view.backgroundColor = WeiBeiNativePalette.paper(for: appearance) }
+        jumpToLatestAppearance = appearance
         let ink = WeiBeiNativePalette.ink(for: appearance)
         (latest.tintColor, latest.backgroundColor, latest.layer.borderColor, latest.layer.shadowColor) =
             (ink.withAlphaComponent(0.85), WeiBeiNativePalette.paperRaised(for: appearance),
@@ -566,7 +574,10 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
     }
 
     func refreshAppearance() async {
-        let generation = scenarioGeneration, follow = followsLatest, anchor = captureAnchor()
+        let generation = scenarioGeneration, follow = followsLatest, anchor = captureAnchor(), revision = store.themeRevision
+        defer {
+            if usesWorkspaceChrome, store.themeRevision == revision { view.backgroundColor = .clear }
+        }
         for message in messages { guard await store.prepare(message, width: bodyWidth), generation == scenarioGeneration else { return } }
         withAnchoredLayout(follow: follow, anchor: anchor) { _ in
             if messages.enumerated().contains(where: { collection.numberOfItems(inSection: $0.offset) != $0.element.blocks.count + 2 }) { collection.reloadData() }
@@ -1256,6 +1267,20 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         _ = probe.store.setTheme(.weiBei(fontSize: 14, appearance: .paper))
         await probe.refreshAppearance()
         try expect(probe.messages[0].blocks.count == 3 && probe.collection.numberOfItems(inSection: 0) == 5, "切换字号后列表未恢复全部正文")
+        probe.messages = [LabMessage(author: "换肤检查", markdown: "可读正文\n\n| 观测 | 结果 |\n| --- | --- |\n| 样本 | 可读表格 |")]
+        probe.reloadCollection()
+        for appearance in [WeiBeiAppearanceMode.paper, .inkstone, .paper] {
+            _ = probe.store.setTheme(.weiBei(fontSize: 16, appearance: appearance))
+            probe.updateJumpToLatestAppearance(appearance)
+            await probe.refreshAppearance()
+            let texts = viewTexts(for: probe.messages[0], in: probe.store, width: probe.bodyWidth)
+            for marker in ["可读正文", "可读表格"] {
+                let value = try unwrap(texts.first { $0.string.contains(marker) }, "切换外观丢失\(marker)")
+                let index = (value.string as NSString).range(of: marker).location
+                let ink = value.attribute(.foregroundColor, at: index, effectiveRange: nil) as? UIColor
+                try expect(ink == WeiBeiNativePalette.ink(for: appearance), "\(marker)仍然使用旧主题颜色")
+            }
+        }
     }
 
     private func viewTexts(for message: LabMessage, in target: ContentStore, width: CGFloat) -> [NSAttributedString] {
@@ -1335,6 +1360,25 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         try expect(scroll.contentSize.width > scroll.bounds.width && scroll.bounds.width <= 280 &&
                    formula.node.copyAction?.value == latex && wide.copyableText.contains("A\tB\n3\t4"), "公式或表格复制丢失结构")
         let bar = try unwrap(view.subviews.compactMap { $0 as? HorizontalScrollBar }.first { !$0.isHidden }, "公式缺少滚动条")
+        try expect(bar.frame.minY + 1 >= scroll.convert(scroll.bounds, to: view).minY + scroll.contentSize.height &&
+                   bar.frame.maxY <= view.bounds.height + 1, "横向滚动条盖住了公式")
+        let columns = ["原始信号频率", "每秒采样次数", "每次采样的相位差", "观测频率", "还原结果"]
+        let tableRows = [columns, Array(repeating: "---", count: columns.count), ["1 kHz", "8 kHz", "45°", "1 kHz", "可还原"]]
+        let table = await preparedMessage(tableRows.map { "| " + $0.joined(separator: " | ") + " |" }.joined(separator: "\n"), in: typoStore)
+        let tableBlock = try unwrap(table.blocks.first, "表格缺失")
+        for width: CGFloat in [280, 840, 300] {
+            let grid = typoStore.view(for: tableBlock, width: width)
+            grid.layoutIfNeeded()
+            let control = try unwrap(grid.subviews.compactMap { $0 as? HorizontalScrollBar }.first, "表格缺少滚动控件")
+            let scroller = try unwrap(control.scroll, "表格丢失滚动视图")
+            try expect(control.isHidden == (scroller.contentSize.width <= scroller.bounds.width + 1), "表格缩放后滚动控件未同步")
+            if width < 400 {
+                try expect(!control.isHidden && control.frame.minY + 1 >= scroller.convert(scroller.bounds, to: grid).maxY &&
+                           control.frame.maxY <= grid.bounds.height + 1, "滚动条遮住末行，或超出表格")
+                control.accessibilityIncrement()
+                try expect(scroller.contentOffset.x > 0, "表格无法查看下一列")
+            }
+        }
         bar.accessibilityIncrement()
         try expect(scroll.contentOffset.x > 0, "横向滚动条不可操作")
         bar.accessibilityDecrement()
