@@ -392,9 +392,9 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
                 _ = await store.prepare(message, width: bodyWidth)
                 guard !Task.isCancelled, generation == scenarioGeneration else { return }
             }
-            withAnchoredLayout { [self] _ in
-                messages.insert(contentsOf: incoming, at: 0)
-                UIView.performWithoutAnimation { collection.performBatchUpdates { collection.insertSections(IndexSet(integersIn: 0..<incoming.count)) } }
+            withAnchoredLayout { _ in
+                self.messages.insert(contentsOf: incoming, at: 0)
+                UIView.performWithoutAnimation { self.collection.performBatchUpdates { self.collection.insertSections(IndexSet(integersIn: 0..<incoming.count)) } }
             }
             (earlier, preparation) = (start, nil)
             done?()
@@ -664,17 +664,17 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             let changes = pendingChanges
             pendingChanges.removeAll()
             changeScheduled = false
-            withAnchoredLayout { [self] _ in
-                for block in changes.values where messages.contains(where: { $0.blocks.contains(where: { $0 === block }) }) {
+            withAnchoredLayout { _ in
+                for block in changes.values where self.messages.contains(where: { $0.blocks.contains(where: { $0 === block }) }) {
                     block.width = 0
-                    let body = store.view(for: block, width: bodyWidth)
+                    let body = self.store.view(for: block, width: self.bodyWidth)
                     if case .markdown = block.kind {
                         body.markdown.invalidateInlineDecoration()
                         body.markdown.applySourceCitations()
                     }
-                    block.height = body.measure(width: bodyWidth)
+                    block.height = body.measure(width: self.bodyWidth)
                 }
-                flow.invalidateLayout()
+                self.flow.invalidateLayout()
             }
         }
     }
@@ -872,7 +872,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             (answer.state, layoutTransaction) = (.streaming, true)
             let first = messages.count
             messages.append(contentsOf: [q, answer])
-            UIView.performWithoutAnimation { collection.performBatchUpdates { collection.insertSections(IndexSet(integersIn: first..<messages.count)) } }
+            UIView.performWithoutAnimation { self.collection.performBatchUpdates { self.collection.insertSections(IndexSet(integersIn: first..<self.messages.count)) } }
             collection.layoutIfNeeded()
             scrollToLatest()
             layoutTransaction = false
@@ -1201,8 +1201,8 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
 
         try await check("replay_stop_complete_and_history_reading") {
             func startAndAwaitReplay(_ msg: String) async throws {
-                startReplay()
-                try await waitUntil(msg) { messages.last?.state == .streaming && (messages.last?.displayedRevision ?? -1) >= 2 }
+                self.startReplay()
+                try await waitUntil(msg) { self.messages.last?.state == .streaming && (self.messages.last?.displayedRevision ?? -1) >= 2 }
             }
             try await startAndAwaitReplay("固定重放没有进入真实输出路径")
             scrollToMidHistory()

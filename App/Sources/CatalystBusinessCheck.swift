@@ -1548,7 +1548,7 @@ enum CatalystBusinessCheck {
         try capture("selection-discussion-mist.png")
         store.appearanceStyle = origStyle
 
-        mainConversation.quoteText?("主会话引用片段", nil)
+        try require(mainConversation.quoteText?("主会话引用片段", nil) == true, "main conversation rejected the selected text")
         try await until("main quote appears above its composer without changing either draft") {
             store.conversationQuotes(in: mainID).map(\.text) == ["主会话引用片段"] && mainComposer.isFirstResponder && draftsIntact() && workspaceVisible()
         }
