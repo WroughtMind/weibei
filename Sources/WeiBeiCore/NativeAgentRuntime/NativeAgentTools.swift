@@ -427,6 +427,12 @@ public enum NativeToolActivityPresentation {
             return activity
         }
         if let host = result.decodedHostResult {
+            if name == "weibei_course_read", host.coverage?.first?.availability == "indexing" {
+                activity.resultSummary = host.items.isEmpty
+                    ? ui("图片文字仍在识别，暂未读到正文。可稍后重试。", "Image text recognition is still in progress. No text yet. Try again shortly.")
+                    : ui("已读取部分正文，图片文字仍在后台识别。", "Read the available text. Image text recognition continues in the background.")
+                return activity
+            }
             let more = host.nextCursor == nil ? "" : ui(" · 还有内容可继续读取", " · more remains"), titles = host.items.map(\.item.title).filter { !$0.isEmpty }.prefix(3).joined(separator: "、")
             if name == "weibei_read_discussion" { activity.detail = short((host.discussions ?? []).map(\.title).joined(separator: "、")) }
             if name == "weibei_web_open" { activity.sourceURLs = host.webPages.map(\.url) }

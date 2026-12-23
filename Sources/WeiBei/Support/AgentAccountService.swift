@@ -28,6 +28,7 @@ final class AgentAccountService: ObservableObject {
     }
     enum ModelListFailure: Error, Equatable {
         case missingCredential, missingBaseURL, rejected, signInExpired, http(Int), offline, unreadable, superseded
+        case secureConnection(AgentFailureKind)
     }
 
     @Published private(set) var catalog: CatalogInfo?
@@ -311,7 +312,11 @@ final class AgentAccountService: ObservableObject {
             isRefreshingModels = false
             if failure != .superseded {
                 (modelListFailure, modelListCanRetry) = (failure, true)
-                modelListMessage = Self.msg("模型名单获取失败，当前选择没有改变。请重试，或手动输入模型 ID。", "Could not load the model list. Your selection is unchanged. Try again, or enter a model ID manually.")
+                if case let .secureConnection(kind) = failure {
+                    modelListMessage = Self.msg(kind.title(language: .chinese) + "。" + kind.guidance(language: .chinese), kind.title(language: .english) + ". " + kind.guidance(language: .english))
+                } else {
+                    modelListMessage = Self.msg("模型名单获取失败，当前选择没有改变。请重试，或手动输入模型 ID。", "Could not load the model list. Your selection is unchanged. Try again, or enter a model ID manually.")
+                }
             }
             return .failure(failure)
         }
@@ -323,7 +328,13 @@ final class AgentAccountService: ObservableObject {
         case let f as NativeLLMFailure where f.code == "oauth_timeout": .signInExpired
         case let f as NativeLLMFailure where f.code == "unauthorized" || f.status == 401 || f.status == 403: .rejected
         case let f as NativeLLMFailure: f.status.map(ModelListFailure.http) ?? .signInExpired
-        case is URLError: .offline
+        case let error as URLError:
+            switch AgentFailureKind.classify(error) {
+            case .certificateRejected: .secureConnection(.certificateRejected)
+            case .secureConnectionFailed: .secureConnection(.secureConnectionFailed)
+            case .cancelled: .superseded
+            default: .offline
+            }
         case ModelListError.missingCredential: .missingCredential
         case ModelListError.missingBaseURL: .missingBaseURL
         case ModelListError.http(let s, _) where s == 401 || s == 403: .rejected

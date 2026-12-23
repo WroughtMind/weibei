@@ -441,8 +441,10 @@ func checkDirectSourceReading() throws {
     }
     let mixedIndex = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("mixed.sqlite3"),
                                                nativePDFTextLoader: nativeLoader)
-    let body = mixedIndex.read(item: mixed, page: 1, location: nil)
-    try requireSearchCheck(body.text?.contains("SCANNED BODY") == true && body.text?.split(separator: "\n").contains("1") == true,
+    let body = waitForSearchResult(until: Date().addingTimeInterval(150)) {
+        mixedIndex.read(item: mixed, page: 1, location: nil)
+    } where: { $0.availability != .indexing }
+    try requireSearchCheck(body?.availability == .ready && body?.text?.contains("SCANNED BODY") == true && body?.text?.split(separator: "\n").contains("1") == true,
                            "带原生页码的扫描页漏掉图片正文或原生文字：\(String(reflecting: body))")
     let background = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("mixed-background.sqlite3"),
                                                nativePDFTextLoader: nativeLoader)
@@ -458,6 +460,50 @@ func checkDirectSourceReading() throws {
     try requireSearchCheck(failed.text?.contains("1") == true && failed.isTruncated && failed.failedPageIndexes == [0],
                            "图片识别失败时丢弃原生文字或谎报整页已完整读取")
 
+    try checkSlowPageRecognition(item: mixed, nativeLoader: nativeLoader, root: root)
+}
+
+private func checkSlowPageRecognition(item: StudyItem, nativeLoader: @escaping CourseNativePDFTextLoader, root: URL) throws {
+    let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+    let probe = DirectPDFReadProbe()
+    let index = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("slow.sqlite3"),
+        nativePDFTextLoader: nativeLoader, pdfOCRPageLoader: { _, page in
+            entered.signal()
+            guard resume.wait(timeout: .now() + 8) == .success else { return .failed(pageIndex: page, reason: .recognition) }
+            return probe.ocr(page)
+        })
+    defer { resume.signal() }
+    index.schedule([item])
+    try requireSearchCheck(entered.wait(timeout: .now() + 3) == .success, "后台没有开始识别混排页")
+    let partial = index.read(item: item, page: 1, location: nil)
+    try requireSearchCheck(partial.availability == .indexing && partial.isTruncated && partial.text == "1"
+        && partial.failedPageIndexes.isEmpty && partial.indexedPageCount == 0,
+        "聊天等待后台识别时丢失原生文字，或把未完成的页面计为已完成")
+    resume.signal()
+    let completed = index.read(item: item, page: 1, location: nil)
+    try requireSearchCheck(completed.availability == .ready && completed.text?.contains(DirectPDFReadProbe.ocrText) == true
+        && completed.text?.hasSuffix("1") == true && probe.ocrPages == [0], "慢识别结果没有补全，或重复识别了同一页")
+
+    let scan = CourseDocumentSearchIndex(databaseURL: root.appendingPathComponent("slow-scan.sqlite3"),
+        nativePDFTextLoader: { _, _, _, _ in [:] }, pdfOCRPageLoader: { _, page in
+            entered.signal()
+            guard resume.wait(timeout: .now() + 8) == .success else { return .failed(pageIndex: page, reason: .recognition) }
+            return probe.ocr(page)
+        })
+    let cancelled = DispatchSemaphore(value: 0)
+    let task = Task.detached {
+        _ = scan.read(item: item, page: 1, location: nil)
+        cancelled.signal()
+    }
+    try requireSearchCheck(entered.wait(timeout: .now() + 3) == .success, "聊天没有启动扫描页识别")
+    task.cancel()
+    try requireSearchCheck(cancelled.wait(timeout: .now() + 1) == .success, "取消读取仍在等待文字识别")
+    let empty = scan.read(item: item, page: 1, location: nil)
+    try requireSearchCheck(empty.availability == .indexing && empty.isTruncated && empty.passages.isEmpty
+        && empty.failedPageIndexes.isEmpty, "纯扫描页未完成时被误报成空白或识别失败")
+    resume.signal()
+    try requireSearchCheck(scan.read(item: item, page: 1, location: nil).text == DirectPDFReadProbe.ocrText && probe.ocrPages == [0, 0],
+        "首次聊天结束后，纯扫描页没有补全")
 }
 
 private func makeNumberedScanPDF(at url: URL) throws {

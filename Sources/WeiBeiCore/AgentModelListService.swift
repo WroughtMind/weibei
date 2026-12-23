@@ -130,6 +130,8 @@ public actor AgentModelListService {
             return data
         } catch let error as ModelListError { throw error }
         catch is CancellationError { throw ModelListError.transport("cancelled") }
+        catch let error as URLError where error.code == .cancelled { throw ModelListError.transport("cancelled") }
+        catch let error as URLError { throw error }
         catch { throw ModelListError.transport(error.localizedDescription) }
     }
     private static func stripSlash(_ s: String) -> String { s.hasSuffix("/") ? String(s.dropLast()) : s }
