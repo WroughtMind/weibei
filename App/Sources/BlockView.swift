@@ -16,7 +16,7 @@ final class BlockView: UIView, UITextViewDelegate {
     private lazy var save = UIButton(type: .system)
     private var diagram: DiagramView?, workspaceContent: UIView?, displayedSelection: SelectionDisplay?
     private var cachedGeometry: (label: TextLabelView, text: NSAttributedString, layout: TextLabel.Layout)?
-    private var overflowHints: [HorizontalScrollHint] = []
+    private var overflowBars: [HorizontalScrollBar] = []
     private var lastWidth: CGFloat = 0, lastHeight: CGFloat = 0, displayedText = "", displayedWidth: CGFloat = 0
     private var revealingText: [(range: NSRange, layer: CAShapeLayer, until: CFTimeInterval)] = [], revealCleanup: DispatchWorkItem?
     private(set) var record: PreparedBlock?, isRestoringInteractionState = false
@@ -57,7 +57,8 @@ final class BlockView: UIView, UITextViewDelegate {
     func configure(_ block: PreparedBlock, theme: MarkdownTheme) {
         saveInteractionState()
         (onChange, record, markdown.widthSensitive) = (nil, block, !block.imageSources.isEmpty || block.containsMath)
-        overflowHints.removeAll()
+        overflowBars.forEach { $0.removeFromSuperview() }
+        overflowBars.removeAll()
         workspaceContent?.removeFromSuperview()
         selectionOverlay.removeFromSuperlayer()
         (workspaceContent, cachedGeometry, lastWidth, displayedSelection, selectionOverlay.path, selectionOverlay.fillColor) =
@@ -209,10 +210,12 @@ final class BlockView: UIView, UITextViewDelegate {
             if preparedLabel.isHidden {
                 markdown.layoutIfNeeded()
                 let scrollers = scrollViews(in: markdown)
-                if overflowHints.count != scrollers.count || zip(overflowHints, scrollers).contains(where: { $0.scroll !== $1 }) {
-                    overflowHints = scrollers.map(HorizontalScrollHint.init)
+                if overflowBars.count != scrollers.count || zip(overflowBars, scrollers).contains(where: { $0.scroll !== $1 }) {
+                    overflowBars.forEach { $0.removeFromSuperview() }
+                    overflowBars = scrollers.map(HorizontalScrollBar.init)
+                    overflowBars.forEach(addSubview)
                 }
-                overflowHints.forEach { $0.update() }
+                overflowBars.forEach { $0.update() }
             }
         case .card:
             (cardTitle.frame, fold.frame, draft.frame, save.frame) = (
@@ -364,42 +367,89 @@ final class BlockView: UIView, UITextViewDelegate {
     }
 }
 
-/// A thin, persistent position indicator for overflowing code, tables and formulas.
-/// It sits on the lower edge and never participates in hit testing.
+/// A mouse and keyboard alternative to horizontal scrolling. The hit area stays
+/// at the bottom edge of the attachment, outside its text selection gestures.
 @MainActor
-private final class HorizontalScrollHint {
+final class HorizontalScrollBar: UIControl {
     weak var scroll: UIScrollView?
     private let track = CALayer(), thumb = CALayer()
     private var offset: NSKeyValueObservation?, size: NSKeyValueObservation?
+    private var grabOffset: CGFloat = 0
+    static let thickness: CGFloat = 8
 
     init(_ view: UIScrollView) {
         scroll = view
+        super.init(frame: .zero)
+        isAccessibilityElement = true
+        accessibilityTraits = .adjustable
+        accessibilityIdentifier = "chat-horizontal-scroll"
+        accessibilityLabel = CatalystInterfaceCopy.text("横向滚动", "Scroll horizontally")
+        accessibilityHint = CatalystInterfaceCopy.text("点按或拖动滚动条，也可以使用左右方向键", "Click, drag, or use the left and right arrows")
         view.showsHorizontalScrollIndicator = false
         view.panGestureRecognizer.allowedScrollTypesMask = .all
-        track.zPosition = 2
-        track.cornerRadius = 1.5
-        thumb.cornerRadius = 1.5
         track.addSublayer(thumb)
-        view.layer.addSublayer(track)
+        layer.addSublayer(track)
         offset = view.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.update() } }
         size = view.observe(\.contentSize) { [weak self] _, _ in MainActor.assumeIsolated { self?.update() } }
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
     }
 
-    deinit { track.removeFromSuperlayer() }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func update() {
-        guard let scroll else { return }
-        let bounds = scroll.bounds, width = bounds.width, content = scroll.contentSize.width
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        track.isHidden = width <= 0 || content <= width + 1
-        guard !track.isHidden else { return }
+        guard let scroll, let host = superview else { return }
+        let viewport = scroll.convert(scroll.bounds, to: host)
+        let width = viewport.width, content = scroll.contentSize.width
+        isHidden = width <= 0 || content <= width + 1 || viewport.height < Self.thickness
+        guard !isHidden else { return }
+        let progress = min(1, max(0, scroll.contentOffset.x / (content - width)))
+        let length = min(width, max(Self.thickness * 2, width * width / content))
         let ink = UIColor.label.resolvedColor(with: scroll.traitCollection)
-        track.backgroundColor = ink.withAlphaComponent(0.08).cgColor
-        thumb.backgroundColor = ink.withAlphaComponent(0.34).cgColor
-        track.frame = CGRect(x: bounds.minX, y: bounds.maxY - 3, width: width, height: 3)
-        let length = width * width / content
-        thumb.frame = CGRect(x: min(width - length, max(0, bounds.minX * width / content)), y: 0, width: length, height: 3)
+        let h: CGFloat = isHighlighted || isFocused ? 5 : 3
+        withoutLayerActions {
+            frame = CGRect(x: viewport.minX, y: viewport.maxY - Self.thickness, width: width, height: Self.thickness)
+            track.frame = CGRect(x: 0, y: bounds.height - h, width: width, height: h)
+            thumb.frame = CGRect(x: progress * (width - length), y: 0, width: length, height: h)
+            (track.cornerRadius, thumb.cornerRadius) = (h / 2, h / 2)
+            track.backgroundColor = ink.withAlphaComponent(0.08).cgColor
+            thumb.backgroundColor = ink.withAlphaComponent(isHighlighted || isFocused ? 0.62 : 0.34).cgColor
+        }
+        accessibilityValue = "\(Int((100 * progress).rounded()))%"
+    }
+
+    @objc private func hover(_ recognizer: UIHoverGestureRecognizer) {
+        isHighlighted = recognizer.state == .began || recognizer.state == .changed
+        update()
+    }
+    override var canBecomeFirstResponder: Bool { !isHidden }
+    override var canBecomeFocused: Bool { !isHidden }
+    override var keyCommands: [UIKeyCommand]? {
+        [.priority(UIKeyCommand.inputLeftArrow, action: #selector(stepLeft)), .priority(UIKeyCommand.inputRightArrow, action: #selector(stepRight))]
+    }
+    override func accessibilityIncrement() { stepRight() }
+    override func accessibilityDecrement() { stepLeft() }
+    @objc private func stepRight() { step(1) }
+    @objc private func stepLeft() { step(-1) }
+    private func step(_ direction: CGFloat) {
+        guard let scroll else { return }
+        move(to: scroll.contentOffset.x + direction * scroll.bounds.width / 2)
+    }
+    private func move(to x: CGFloat) {
+        guard let scroll else { return }
+        scroll.contentOffset.x = max(0, min(x, scroll.contentSize.width - scroll.bounds.width))
+    }
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        _ = becomeFirstResponder()
+        let x = touch.location(in: self).x
+        let onThumb = thumb.frame.minX...thumb.frame.maxX ~= x
+        grabOffset = onThumb ? x - thumb.frame.minX : thumb.frame.width / 2
+        return continueTracking(touch, with: event)
+    }
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        let travel = bounds.width - thumb.frame.width
+        guard let scroll, travel > 0 else { return false }
+        let progress = (touch.location(in: self).x - grabOffset) / travel
+        move(to: progress * (scroll.contentSize.width - scroll.bounds.width))
+        return true
     }
 }

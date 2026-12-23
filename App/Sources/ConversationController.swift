@@ -1310,6 +1310,11 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         let scroll = try unwrap(view.scrollViews(in: view.markdown).first, "长公式必须能横向阅读")
         try expect(scroll.contentSize.width > scroll.bounds.width && scroll.bounds.width <= 280 &&
                    formula.node.copyAction?.value == latex && wide.copyableText.contains("A\tB\n3\t4"), "公式或表格复制丢失结构")
+        let bar = try unwrap(view.subviews.compactMap { $0 as? HorizontalScrollBar }.first { !$0.isHidden }, "公式缺少滚动条")
+        bar.accessibilityIncrement()
+        try expect(scroll.contentOffset.x > 0, "横向滚动条不可操作")
+        bar.accessibilityDecrement()
+        try expect(abs(scroll.contentOffset.x) < 1, "横向滚动条不能返回公式开头")
         let expectedFormula = "$$\n" + latex + "\n$$"
         let fullSelection = NSRange(location: 0, length: view.label.attributedText.length)
         try expect(view.copyText(range: fullSelection) == expectedFormula && view.copyText() == expectedFormula,

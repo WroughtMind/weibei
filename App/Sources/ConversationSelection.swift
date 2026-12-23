@@ -80,6 +80,7 @@ final class ConversationSelection: NSObject, TextLabelViewDelegate, UIContextMen
         geometryChanged?()
     }
     func beginInteraction(at point: CGPoint, hitView: UIView?) {
+        if hitView is HorizontalScrollBar { return }
         clear()
         (isInteracting, pressLocation) = (true, controller?.collection.convert(point, to: controller?.view))
         if let hitView, let b = sequence(first: hitView, next: \.superview).lazy.compactMap(activeBinding).first(where: { $0.body?.record != nil }),

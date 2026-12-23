@@ -74,7 +74,7 @@ final class ImageMarkdownView: SourceCitationMarkdownView {
             scroll.contentSize = image.size
             scroll.accessibilityLabel = holder.attributedStringRepresentation().string
             scroll.accessibilityHint = CatalystInterfaceCopy.text("左右滚动查看完整公式", "Scroll horizontally to read the full formula")
-            holder.size = CGSize(width: contentWidth, height: ceil(image.size.height) + 7)
+            holder.size = CGSize(width: contentWidth, height: ceil(image.size.height) + HorizontalScrollBar.thickness)
             scroll.frame.size = holder.size
             holder.view = scroll
             let run = NSMutableAttributedString(attributedString: holder.attributedString())
