@@ -138,7 +138,7 @@ def verify(path, source_key, status=None):
     return result
 
 conversation = None
-if scenario in ('all', 'conversation'):
+if scenario == 'all':
     launch('--self-check')
     conversation = verify(support / 'Results/latest.json', 'source_revision')
 required_conversation_checks = {
@@ -155,11 +155,8 @@ if conversation:
     assert conversation['idiom'] == 'mac' and required_conversation_checks <= conversation['checks'].keys(), conversation
     for filename in ['latest.json', 'window.png', 'diagram.png']:
         shutil.copy2(support / 'Results' / filename, evidence / ('ci-conversation-' + filename))
-if scenario == 'conversation':
-    print('会话定向诊断通过；不替代完整合并检查。')
-    sys.exit(0)
 conversation_failure = None
-if scenario == 'picker':
+if scenario in ('picker','conversation'):
     # Keep both independent results if the additional typography check fails.
     try:
         launch('--self-check')
@@ -193,6 +190,15 @@ with ui_log.open('w') as log:
 if ui_result.returncode:
     print(ui_log.read_text()[-16000:])
 ui_result.check_returncode()
+if scenario == 'conversation':
+    focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['scenario'] == scenario
+    required = {'library_recovery', 'chat_opens_without_setup', 'setup_keeps_question', 'settings_hide_workspace', 'clipboard_omits_version', 'feedback_draft_kept', 'about_remembered', 'sources_and_conflict', 'review_retained', 'sources_preserved'}
+    assert required <= focused['checks'].keys()
+    if conversation_failure is not None:
+        raise conversation_failure
+    print('首次建立与恢复、连接重试、设置、反馈与同名导入实测通过。')
+    sys.exit(0)
 if scenario == 'business':
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario

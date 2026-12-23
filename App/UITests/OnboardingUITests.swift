@@ -106,6 +106,14 @@ final class OnboardingUITests: XCTestCase {
             currentRequest = action + " " + id + " " + token
             var response: [String: Any] = ["token": token]
             switch action {
+            case "check-disambiguation":
+                func containsTitle(_ snapshot: any XCUIElementSnapshot, title: String) -> Bool {
+                    if snapshot.elementType == .staticText && (snapshot.label.contains(title) || (snapshot.value as? String)?.contains(title) == true) { return true }
+                    return snapshot.children.contains { containsTitle($0, title: title) }
+                }
+                let root = try app.snapshot()
+                response["first"] = containsTitle(root, title: "光学/实验记录.txt")
+                response["second"] = containsTitle(root, title: "声学/实验记录.txt")
             case "screenshot":
                 let attachment = XCTAttachment(screenshot: app.screenshot())
                 attachment.name = id

@@ -645,6 +645,108 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "conversation" {
+                let path = LabMetrics.directory
+                func mark(_ name: String) throws { try Data().write(to: path.appendingPathComponent(name)) }
+                store.interfaceLanguage = .chinese
+                store.appearanceStyle = .paperInk
+                store.appearancePreference = .light
+                store.setInterfaceTextScale(.standard)
+                try await until("launch window available") { WorkspaceFileDialog.presenter?.view.window != nil }
+                let window = try unwrap(WorkspaceFileDialog.presenter?.view.window, "missing launch window")
+                func picture(_ name: String, in target: UIWindow? = nil) throws {
+                    let target = target ?? window
+                    target.layoutIfNeeded()
+                    try snap(target, "onboarding-" + name + ".png")
+                    if let time = try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8), let start = Double(time) {
+                        result["time_" + name] = Date().timeIntervalSince1970 - start
+                    }
+                }
+                try mark("demo-start")
+                try await until("capturing launch") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                try await checkStep("library_recovery") { try await verifyLibraryOnboarding(store) }
+                try await waitForControl("empty-workspace-entry-chat")
+                try await waitForControl("open-sample-course")
+                try await waitForControl("empty-workspace-entry-doc")
+                try await waitForControl("empty-workspace-entry-notes")
+                try picture("launcher")
+                try await run([.press("empty-workspace-entry-chat")])
+                try await until("opening new chat") {
+                    conversation()?.view.window != nil && first(Composer.self, in: window) != nil
+                }
+                try picture("emptychat")
+                try check("chat_opens_without_setup", !store.settingsPresented && !AgentProviderReadiness.isConfigured(for: store))
+                try await checkStep("setup_keeps_question") { try await verifyConnectionOnboarding(store, endpoint: endpoint) }
+                try await clickToolbar("gearshape")
+                try await waitForControl("settings-section-agent")
+                try await run([.press("settings-section-agent")])
+                try await waitForControl("agent-composer-predictions")
+                try picture("agent")
+                try await until("workspace hidden from settings") {
+                    first(StableDocumentSplitView.self, in: window)?.accessibilityElementsHidden == true
+                }
+                try check("settings_hide_workspace", store.settingsPresented && settingsMounted(in: [window]))
+                try await run([.press("settings-section-about"), .press("settings-feedback")])
+                try await run([.fill("feedback-title", "Saved draft"), .fill("feedback-body", "Keep my notes about reading a table.")])
+                try await run([.press("feedback-version"), .press("feedback-copy")])
+                let expected = "Saved draft\n\nKeep my notes about reading a table."
+                try check("clipboard_omits_version", UIPasteboard.general.string == expected)
+                try picture("draft")
+                _ = try await ui("escape-key", "SceneWindow")
+                try await until("escape dismissed feedback only") {
+                    guard store.settingsPresented else { return false }
+                    return try await el("feedback-title") == nil
+                }
+                try await run([.press("settings-feedback"), .press("feedback-copy")])
+                try check("feedback_draft_kept", UIPasteboard.general.string == expected)
+                try picture("draftreopened")
+                try await run([.press("feedback-close"), .press("settings-panel-close")])
+                try await until("workspace available after settings") {
+                    !settingsMounted(in: [window]) && first(StableDocumentSplitView.self, in: window)?.accessibilityElementsHidden == false
+                }
+                try await clickToolbar("gearshape")
+                try await waitForControl("settings-feedback")
+                try check("about_remembered", store.settingsPresented && store.feedbackDraft.title == "Saved draft")
+                try picture("about")
+                try await run([.press("settings-panel-close")])
+                try await until("settings dismissed") { !store.settingsPresented }
+                let inputs = root.appendingPathComponent("对照实验", isDirectory: true)
+                let sources = try ["光学", "声学"].map { subject -> URL in
+                    let folder = inputs.appendingPathComponent(subject, isDirectory: true)
+                    try mkdir(folder)
+                    let url = folder.appendingPathComponent("实验记录.txt")
+                    try Data("本次\(subject)实验的记录和数据".utf8).write(to: url)
+                    return url
+                }
+                store.prepareConfirmedFileImport(sources)
+                try await until("review is ready") {
+                    store.confirmedFileImport?.stage == .reviewing && activeImportSheet()?.window != nil
+                }
+                try await waitForControl("import-destination")
+                let sheet = try unwrap(activeImportSheet()?.window, "missing import review")
+                try picture("sources", in: sheet)
+                let labels = try await ui("check-disambiguation", "import-destination")
+                result["source_labels_found"] = [labels["first"] as? Bool ?? false, labels["second"] as? Bool ?? false]
+                try check("sources_and_conflict",
+                          store.confirmedFileImport?.additions == 2 && store.confirmedFileImport?.duplicateCount == 0
+                          && store.confirmedFileImport?.candidates.contains(where: {
+                              if case .conflict = $0.disposition { return true }
+                              return false
+                          }) == true && labels["first"] as? Bool == true && labels["second"] as? Bool == true)
+                try await run([.press("import-destination"), .press("import-destination-back")])
+                try await waitForControl("import-destination")
+                try check("review_retained", store.confirmedFileImport?.additions == 2)
+                store.confirmFileImport()
+                try await until("two source items available") {
+                    store.confirmedFileImport == nil && activeImportSheet() == nil && store.importedItems.count >= 2
+                }
+                try check("sources_preserved", try sources.allSatisfy { try Data(contentsOf: $0) == Data("本次\($0.deletingLastPathComponent().lastPathComponent)实验的记录和数据".utf8) })
+                try picture("imported")
+                try mark("demo-stop")
+                try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "business" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 store.interfaceLanguage = .chinese
