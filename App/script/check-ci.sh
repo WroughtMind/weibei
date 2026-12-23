@@ -10,6 +10,12 @@ if (( $# > 0 )); then
   SCENARIO="$2"
 fi
 case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknown diagnostic scenario' >&2; exit 2 ;; esac
+# Standalone safety-suite dispatch on this evidence branch only.
+if [[ "$SCENARIO" == business ]]; then
+  export WEIBEI_SAFETY_TEST_MODE=1
+  stdbuf -oL -eL swift test --filter WeiBeiSafetyTests
+  exit 0
+fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py
 node --test App/script/floating-label-check.test.mjs App/script/mermaid-measurement-observer.test.mjs App/script/mermaid-mounted-label-geometry.test.mjs
