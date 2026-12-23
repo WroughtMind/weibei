@@ -645,6 +645,176 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "business" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.interfaceLanguage = .chinese
+                store.appearanceStyle = .paperInk
+                store.appearancePreference = .light
+                store.setInterfaceTextScale(.standard)
+                if store.courseLibraryRootURL == nil { store.bootstrapDefaultLibraryIfNeeded() }
+                let lecture = root.appendingPathComponent("从声音到距离.html")
+                let notebook = root.appendingPathComponent("声音与距离.md")
+                let lectureHTML = """
+                <!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
+                body{margin:44px auto;padding:0 6%;max-width:600px;color:#282923;line-height:1.85;font:16px/1.85 -apple-system}
+                h1{font-family:serif;font-weight:600} h2{font-size:20px;margin-top:1.6em}
+                .kicker{font-size:12px;letter-spacing:3px;color:#777568;margin:18px 0 20px}
+                strong{color:#486351} .eq{padding:16px 0;border-block:1px solid #d5d5ca;text-align:center;font:italic 22px Georgia}
+                </style><body>
+                <p class="kicker">物理实验 / 第 4 讲</p>
+                <h1>从声音到距离</h1>
+                <p>站在山谷里拍一下手。听到回声时，声音已经往返了一次。记下这段时间，就能估算山壁离你有多远。</p>
+                <h2>一、回声<strong>定位</strong>的原理</h2>
+                <p>设声速为 <em>v</em>，从拍手到听见回声的时间为 <em>t</em>。声波先走向山壁，反射后再原路返回。</p>
+                <p class="eq">2d = v × t</p>
+                <p>测量时，选择一面平整的墙壁。记录环境温度，尽量避开其他反射面。</p>
+                <h2>二、准备一组测量</h2>
+                <p>固定麦克风，把声源放在旁边。录下两次响声，分别圈出波形的第一个峰值。读出两个峰值的时间差。</p>
+                <p>试着往后退五米，再重复一次操作。两次记录增加的时间差，应该接近声音传播十米所用的时间。</p>
+                <h2>三、如何读图</h2>
+                <p>波峰之间的间隔比波峰的高度更重要。最高的波峰未必对应第一束回声，需要保留记录的前沿。</p>
+                <h2>四、为什么要除以二</h2>
+                <p>在回声<em>定位</em>实验里，路程是距离的两倍。如果记录的时间是 0.20 秒，声速是 340 米每秒，那么山壁距我们约 34 米。</p>
+                <p class="eq">d = 340 × 0.20 / 2 = 34 m</p>
+                <h2>五、再想一步</h2>
+                <p>如果反射面正在移动，结论会发生什么变化？记录运动方向，比较相邻两次测量的结果。</p></body></html>
+                """
+                try lectureHTML.write(to: lecture, atomically: true, encoding: .utf8)
+                try "# 声音与距离\n\n记下从发声到听到回声的时间。".write(to: notebook, atomically: true, encoding: .utf8)
+                let source = try await importHoverMaterial(lecture, into: store)
+                let notes: [StudyItem] = await withCheckedContinuation { cont in
+                    store.importFiles([notebook], selectsFirstImportedItem: false, markdownAsNotes: true) { cont.resume(returning: $0) }
+                }
+                let note = try unwrap(notes.first, "missing note")
+                store.paneState.setDocumentPanes(reader: true, agent: false, notes: true)
+                store.select(itemID: source.id)
+                store.openCourseNote(note.id)
+                let ed = try await waitEditorReady(store, noteID: note.id)
+                try await until("two-pane notebook") { ed.window != nil && ed.bounds.width > 100 }
+                let window = try unwrap(ed.window, "no document window")
+                let path = LabMetrics.directory
+                func mark(_ name: String) throws { try Data().write(to: path.appendingPathComponent(name)) }
+                func picture(_ name: String, target: UIWindow? = nil) throws {
+                    let w = target ?? window
+                    w.layoutIfNeeded()
+                    try snap(w, "demo-" + name + ".png")
+                }
+                func lectureView() async -> WKWebView? {
+                    for web in descendants(WKWebView.self, in: window) where web !== ed && isVisible(web, in: window) {
+                        if (try? await web.evaluateJavaScript("document.body?.innerText.includes('山壁')") as? Bool) == true { return web }
+                    }
+                    return nil
+                }
+                try await until("HTML material opens in the left pane") { await lectureView() != nil }
+                let web = try unwrap(await lectureView(), "missing lecture")
+                try mark("demo-start")
+                try await until("capturing lecture") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                try picture("lesson")
+                store.focus(.reader)
+                store.revealDocumentSearch()
+                store.readerSearch = "回声定位"
+                try await checkUntil("cross_run_search", "two hits span bold and italic text") {
+                    store.paneState.readerSearchResults.count == 2 && store.paneState.readerSearchResultMaterialID == source.id
+                }
+                store.paneState.selectReaderSearchResult(1)
+                try await checkUntil("hit_is_on_screen", "selected text visible after navigating to next hit") {
+                    (try? await web.evaluateJavaScript("(() => { const r = window.weiBeiSearchHits?.[1]?.getBoundingClientRect(); return !!r && r.top >= 0 && r.bottom <= innerHeight && scrollY > 0; })()") as? Bool) == true
+                }
+                try picture("search")
+                store.hideDocumentSearch()
+                store.focus(.notes)
+                try await until("editor keyboard focus") {
+                    (try? await ed.evaluateJavaScript("document.hasFocus() && document.activeElement?.isContentEditable === true") as? Bool) == true
+                }
+                let pasted = """
+                # 声音与距离
+
+                两声之间的**时间差**对应往返路程。单程距离要除以二。
+
+                $$
+                d = \\frac{v\\,t}{2}
+                $$
+
+                次数\t声速\t时间差\t距离
+                第一次\t340 m/s\t0.10 s\t17 m
+                第二次\t340 m/s\t0.20 s\t34 m
+                第三次\t340 m/s\t0.30 s\t51 m
+
+                ## 结论
+
+                往返时间增加一倍，测得的距离也增加一倍。
+                """
+                UIPasteboard.general.string = pasted
+                _ = try await ui("select-all-and-paste", "SceneWindow")
+                try await checkUntil("paste_keeps_formula_table_and_emphasis", "native paste produced formatted note") {
+                    (try? await ed.evaluateJavaScript("""
+                    (()=>{const root=document.querySelector('.ProseMirror');
+                    return !!root && root.querySelectorAll('tr').length===4 && root.querySelectorAll('tr:last-child td').length===4
+                      && root.querySelector('strong')?.textContent==='时间差' && root.textContent.includes('增加一倍')
+                      && !!root.querySelector('.weibei-math-block, .katex, [data-latex], [data-math]') && root.scrollWidth <= root.clientWidth + 1 })()
+                    """) as? Bool) == true
+                }
+                try picture("pasted")
+                let saved = try unwrap(store.resolvedLibraryURL(for: note), "missing note file")
+                try check("saved_content_matches_document",try await flushNote(saved, marker: "增加一倍", requireSnapshot: true))
+                let onDisk = try String(contentsOf: saved, encoding: .utf8)
+                try check("saved_math_and_table",onDisk.contains("\\frac") && onDisk.contains("340 m/s") && onDisk.contains("**时间差**"))
+                // Use the real paste command again, this time with enough data for several printed pages.
+                var rows = ["测量\t声速\t时间差\t距离"]
+                for index in 1...42 {
+                    let delay = String(format: "%.2f s", Double(index) / 10)
+                    rows.append("第 \(index) 组\t340 m/s\t\(delay)\t\(index * 17) m")
+                }
+                let appendix = """
+                # 距离测量记录
+
+                记录每一组声音的往返时间，根据声速求出距离。
+
+                \(rows.joined(separator: "\n"))
+
+                最后一组距离为 714 m，所有测量结果都已记录。
+                """
+                UIPasteboard.general.string = appendix
+                _ = try await ui("select-all-and-paste", "SceneWindow")
+                try await until("second paste contains all rows") {
+                    (try? await ed.evaluateJavaScript("document.querySelectorAll('.ProseMirror tr').length === 43") as? Bool) == true
+                }
+                try check("full_table_saved",try await flushNote(saved, marker: "最后一组", requireSnapshot: true))
+                func pdfView() -> PDFView? {
+                    allWindows().compactMap { w in first(PDFView.self, in: w) { $0.document != nil && isVisible($0, in: w) } }.first
+                }
+                func waitPreview(a5: Bool) async throws {
+                    try await until("preview is ready, A5 = \(a5)", seconds: 120) {
+                        guard let viewer = pdfView(), let pdf = viewer.document, let first = pdf.page(at: 0) else { return false }
+                        let width = first.bounds(for: .mediaBox).width
+                        guard a5 ? abs(width - 420) < 3 : abs(width - 595) < 3 else { return false }
+                        return isReady(try await el("note-pdf-save", ready: true))
+                    }
+                }
+                try await run([.press("com.apple.menu.file"), .press("导出笔记为_pdf…")])
+                try await waitPreview(a5: false)
+                try await run([.press("note-pdf-adjust-layout"), .wait("note-pdf-size"),
+                    .press("note-pdf-settings", "页面"), .wait("note-pdf-logo"), .press("paper", "纸张"), .press("paper-size", "A5")])
+                try await waitPreview(a5: true)
+                let viewer = try unwrap(pdfView(), "PDF preview missing")
+                let doc = try unwrap(viewer.document, "PDF document missing")
+                try picture("export", target: viewer.window)
+                let pages = (0..<doc.pageCount).compactMap { doc.page(at: $0)?.string }
+                result["pdf_pages"] = pages.count
+                result["pdf_chars"] = pages.map(\.count)
+                try check("a5_table_reaches_last_row", pages.count >= 2 && pages.joined().contains("714") && pages.joined().contains("最后一组"))
+                try check("page_headers_repeated", pages.filter { $0.contains("340") }.allSatisfy { $0.contains("声速") && $0.contains("距离") })
+                viewer.goToLastPage(nil)
+                try await until("end of printed note") { viewer.currentPage == doc.page(at: doc.pageCount - 1) }
+                try picture("lastpage",target: viewer.window)
+                try await run([.press("note-pdf-cancel")])
+                try await until("back to editor") { store.notePDFExportRequest == nil && ed.window != nil }
+                try check("export_keeps_note", store.activeNoteItemID == note.id)
+                try mark("demo-stop")
+                try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "picker" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 store.interfaceLanguage = .chinese
