@@ -102,6 +102,57 @@ class Handler(BaseHTTPRequestHandler):
             if "suggestion" in system and not payload.get("tools"):
                 chunk({"content": json.dumps({"suggestion": "能按刚才那份资料再举个例子吗？我想看一下如果读到一半换去另一份资料，再回来时页面会停在哪儿，还有之前选中的那段文字会不会保留。"}, ensure_ascii=False)})
                 chunk({}, "stop")
+            elif "采样" in user or "混叠" in user:
+                if "放慢" in user:
+                    answer = "## 从时间轴开始\n\n" + ("观察相邻两次采样的位置，看看它们是否还保留了变化方向。\n\n" * 30)
+                elif "三种频率" in user:
+                    answer = r"""## 先比较信号的最高频率
+
+信号的最高频率是 **1 kHz**。用采样频率的一半作边界，就能判断它是否落在可还原的范围内。
+
+| 采样频率 | 可保留的频率 | 结果 |
+| --- | --- | --- |
+| 1.5 kHz | 低于 750 Hz | 混叠 |
+| 2 kHz | 低于 1 kHz | 临界 |
+| 8 kHz | 低于 4 kHz | 充足 |
+
+**临界点要当心。** 如果每次都正好采到过零点，一整段正弦波就只剩下一串零。"""
+                elif "选中这句" in user:
+                    answer = r"""**少了采样点，波形就有了多种解释。**
+
+相机拍到的每一帧都是真的，连起来看，车轮却可能在倒转。这就是混叠。"""
+                elif "长公式" in user:
+                    answer = r"""## 从一圈的相位看混叠
+
+两个信号的相位每次恰好多走整圈，采到的数值就会相同。
+
+$$x[n] = \cos\left(2\pi\frac{f}{f_s}n+\phi\right) = \cos\left(2\pi\frac{f+kf_s}{f_s}n+\phi\right) = \cos\left(2\pi\frac{f}{f_s}n+2\pi kn+\phi\right)$$
+
+| 原始信号频率 | 每秒采样次数 | 每次采样的相位差 | 观测频率 | 还原结果 |
+| --- | --- | --- | --- | --- |
+| 1 kHz | 8 kHz | 45° | 1 kHz | 可还原 |
+| 7 kHz | 8 kHz | 315° | 1 kHz | 混叠 |
+
+现在可以分别读到长公式的最后一项和表格最后一列。"""
+                else:
+                    answer = r"""## 为什么车轮会倒转？
+
+电影每秒只记录有限张画面。假如车轮在两帧间转了 **350°**，下一帧看起来就像它向后退了 **10°**。
+
+### 从画面回到信号
+
+记录下来的只是离散的点。要从这些点找回原来的变化，采样频率要高于最高频率的两倍。
+
+$$ f_s > 2 f_{\max} $$
+
+- **采样太慢**，不同的频率会留下相同的点。
+- **采样够快**，才能分清它们各自的节奏。
+
+这就是混叠。"""
+                for offset in range(0, len(answer), 4):
+                    chunk({"content": answer[offset:offset + 4]})
+                    time.sleep(0.055 if "放慢" not in user else 0.15)
+                chunk({}, "stop")
             elif item and "read452" not in tools:
                 chunk({"tool_calls": [{"index": 0, "id": "read452", "type": "function",
                     "function": {"name": "weibei_course_read", "arguments": json.dumps({"itemID": item[1]})}}]})

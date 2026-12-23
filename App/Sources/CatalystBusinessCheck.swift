@@ -645,6 +645,229 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "picker" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.interfaceLanguage = .chinese
+                store.appearanceStyle = .paperInk
+                store.appearancePreference = .light
+                store.setInterfaceTextScale(.standard)
+                if store.courseLibraryRootURL == nil { store.bootstrapDefaultLibraryIfNeeded() }
+                let src = root.appendingPathComponent("观察车轮的运动.txt")
+                let passage = "当相邻画面之间缺少足够的信息，我们很难从采样点判断车轮真正的转动方向。"
+                try ("信号与系统   /   第二讲\n\n采样和混叠\n\n" + passage + "\n\n用手机慢动作拍摄一辆自行车。逐帧观察同一根辐条的位置，再试着描述转速和方向。").write(to: src, atomically: true, encoding: .utf8)
+                let material = try await importHoverMaterial(src, into: store)
+                let noteSrc = root.appendingPathComponent("采样笔记.md")
+                try "# 采样笔记\n\n## 观察\n\n视频里，车轮为什么会倒转？\n\n- 记录每一帧的角度\n- 估计转动的方向\n\n## 关键条件\n\n采样频率要足够高。".write(to: noteSrc, atomically: true, encoding: .utf8)
+                let notes: [StudyItem] = await withCheckedContinuation { cont in
+                    store.importFiles([noteSrc], selectsFirstImportedItem: false, markdownAsNotes: true) { cont.resume(returning: $0) }
+                }
+                let note = try unwrap(notes.first, "missing note")
+                store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+                store.focus(.agent)
+                let mainID = try unwrap(store.createStudySession(courseID: nil)?.id, "missing study session")
+                store.setAgentProviderID(.custom)
+                store.updateAgentBaseURL(endpoint)
+                store.setAgentAuthMethod(.apiKey)
+                store.updateModelName("catalyst-local-check")
+                try require(AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .custom, baseURL: endpoint), "fixture credentials")
+                try await until("client connected to local service") { conversation()?.view.window != nil && AgentProviderReadiness.isReadyToChat(for: store) }
+                let window = try unwrap(conversation()?.view.window, "missing chat window")
+                let main = try unwrap(conversation(), "missing chat")
+                try await until("main composer mounted") { first(Composer.self, in: window) { $0.bounds.height > 0 } != nil }
+                let composer = try unwrap(first(Composer.self, in: window) { $0.bounds.height > 0 }, "missing composer")
+                let path = LabMetrics.directory
+                func mark(_ name: String) throws { try Data().write(to: path.appendingPathComponent(name)) }
+                func picture(_ name: String) throws {
+                    window.layoutIfNeeded()
+                    try snap(window, "demo-" + name + ".png")
+                }
+                func send(_ question: String, via input: Composer, sessionID: UUID, animate: Bool = false) async throws {
+                    if animate {
+                        // Cadence of the recorded keystrokes. Readiness uses conditions, not this delay.
+                        for i in stride(from: 2, to: question.count, by: 2) {
+                            setComposer(input, text: String(question.prefix(i)))
+                            try await Task.sleep(for: .milliseconds(62))
+                        }
+                    }
+                    setComposer(input, text: question)
+                    try await until("question persisted in intended composer") { store.composerDraft(for: sessionID) == question }
+                    try submitComposer(input)
+                }
+                func completed(_ suffix: String, in session: UUID) async throws {
+                    try await until("HTTP response ends with \(suffix)") {
+                        guard !store.isAgentRunning(in: session), let reply = store.conversationMessages(in: session).last,
+                              reply.role == .assistant, reply.text.contains(suffix),
+                              let cc = conversation(containing: reply.id), let last = cc.messages.last else { return false }
+                        return last.state == .complete && last.markdown.contains(suffix) && last.copyableText.contains(suffix)
+                    }
+                }
+                try mark("demo-start")
+                try await until("window capture started") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                let question = "电影里的车轮为什么有时像在倒转？\n请用这个例子解释采样和混叠，再写出能还原信号的条件。"
+                try await send(question, via: composer, sessionID: mainID, animate: true)
+                try await until("real partial answer and complete question") {
+                    store.isAgentRunning(in: mainID) && store.agentStreaming.text.count > 45 && questionFits(question, in: window)
+                }
+                try picture("stream")
+                try await completed("这就是混叠", in: mainID)
+                main.scrollToLatest()
+                try await until("answer actions ready") { isReady(try await el("chat-copy-answer", ready: true)) }
+                try picture("chat")
+                try check("streamed_and_complete", store.messages.last?.completionState == .completed && composer.text.isEmpty)
+                let reply = try unwrap(main.messages.last, "first answer")
+                try await run([.press("chat-copy-answer")])
+                try check("plain_copy_preserved", UIPasteboard.general.string == reply.copyableText && reply.copyableText.contains("f_s") && !reply.copyableText.contains("## "))
+                try picture("copy")
+                try await run([.press("chat-copy-markdown")])
+                try check("markdown_copy_preserved", UIPasteboard.general.string == reply.copyableMarkdown && reply.copyableMarkdown.contains("$$") && reply.copyableMarkdown.contains("## "))
+                let askID = try unwrap(store.messages.first(where: { $0.role == .user })?.id, "first question")
+                await main.revealMessage(askID)
+                try await until("question wrap") { questionFits(question, in: window) }
+                try picture("question")
+                try await run([.press("chat-copy-question")])
+                try check("question_copy_preserved", UIPasteboard.general.string == question)
+                main.scrollToLatest()
+                let next = "如果信号最高频率是 1 kHz，分别用 1.5 kHz、2 kHz 和 8 kHz 采样会发生什么？\n请列表比较这三种频率。"
+                try await send(next, via: composer, sessionID: mainID, animate: true)
+                try await completed("一串零", in: mainID)
+                main.scrollToLatest()
+                try await until("latest action visible") { main.collection.visibleCells.contains { $0 is MessageCell } && main.messages.count >= 4 }
+                try picture("followup")
+                try check("second_turn_same_session", store.activeStudySessionID == mainID && store.messages.filter { $0.role == .user }.count == 2)
+                store.appearancePreference = .dark
+                try await until("dark appearance reflected") { store.appearanceMode.isDark }
+                try picture("chat-dark")
+                store.appearancePreference = .light
+                try await until("paper appearance reflected") { !store.appearanceMode.isDark }
+                store.select(itemID: material.id)
+                store.openCourseNote(note.id)
+                store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
+                _ = try await waitEditorReady(store, noteID: note.id)
+                let marks = ["READ", "CHAT", "NOTE"]
+                func probe(_ mark: String) -> HoverPassThroughRegion.Probe? {
+                    first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "\(mark)-title-hover" && !$0.bounds.isEmpty }
+                }
+                try await until("three mounted title rows") { marks.compactMap(probe).count == 3 && visiblePanes(in: window).count == 3 }
+                let probes = marks.compactMap(probe)
+                let rows = probes.map { rect($0, in: window) }
+                let initial = visiblePanes(in: window).map { rect($0, in: window) }
+                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
+                try await until("title rows release") { probes.allSatisfy { $0.toolbarVisible == false } }
+                for i in [0, 1, 2, 1] {
+                    let row = rows[i]
+                    try await sendWorkspacePointer(to: CGPoint(x: row.midX, y: row.midY))
+                    try await until("only \(marks[i]) reveals") {
+                        probes.enumerated().allSatisfy { $0.element.toolbarVisible == ($0.offset == i) }
+                    }
+                    _ = try await verifyTitleCenter(marks[i], row: row, tolerance: 1)
+                    if i == 1 { try picture("panes") }
+                }
+                try await sendWorkspacePointer(to: CGPoint(x: window.bounds.midX, y: window.bounds.midY))
+                try await until("toolbar left document unobstructed") { probes.allSatisfy { $0.toolbarVisible == false } }
+                try check("native_tab_hover", visiblePanes(in: window).map { rect($0, in: window) } == initial)
+                try picture("reading")
+                let long = "请把刚才的采样问题写成长公式，再给一个表格。\n每个符号都保留，尤其是最后的相位项。长变量 frequency_response_at_the_critical_sampling_rate 也要保留。\n最后，给出直观结论。"
+                try await send(long, via: composer, sessionID: mainID)
+                try await until("multiline question reflows inside narrow native pane") { questionFits(long, in: window) }
+                try picture("bubble")
+                try await completed("最后一列", in: mainID)
+                main.scrollToLatest()
+                let mathID = try unwrap(store.messages.last?.id, "wide reply")
+                await main.revealMessage(mathID)
+                func horizontal() -> [UIScrollView] {
+                    descendants(UIScrollView.self, in: main.collection).filter {
+                        $0 !== main.collection && $0.bounds.width > 1 && $0.contentSize.width > $0.bounds.width + 1 && isVisible($0, in: window)
+                    }
+                }
+                try await until("wide formula or table can scroll") { !horizontal().isEmpty }
+                try picture("formula")
+                let wide = horizontal()
+                for item in wide {
+                    item.setContentOffset(CGPoint(x: item.contentSize.width - item.bounds.width, y: item.contentOffset.y), animated: true)
+                }
+                try await until("last column readable") { wide.allSatisfy { $0.contentOffset.x + $0.bounds.width >= $0.contentSize.width - 1 } }
+                try picture("overflow")
+                result["wide_surfaces"] = wide.map { [Double($0.bounds.width), Double($0.contentSize.width), Double($0.contentOffset.x)] }
+                try check("wide_answer_scroll", wide.count >= 1)
+                main.scrollToLatest()
+                try await until("last line on screen") {
+                    main.collection.indexPathsForVisibleItems.contains { $0.section == main.messages.count - 1 && $0.item == (main.messages.last?.blocks.count ?? -1) + 1 }
+                }
+                try picture("table")
+                try check("wide_answer_tail", main.messages.last?.copyableMarkdown.contains("最后一列") == true)
+                let reader = try unwrap(first(UITextView.self, in: window) { $0.delegate is SelectablePlainTextReader.Coordinator }, "missing native reader")
+                let range = (reader.text as NSString).range(of: passage)
+                try require(range.location != NSNotFound, "selected source missing")
+                reader.selectedRange = range
+                reader.delegate?.textViewDidChangeSelection?(reader)
+                try await until("selection attached") { store.selectionAttachments.first?.text == passage && store.selectionAnchor != nil }
+                store.askSelection()
+                func floatingComposer() -> Composer? { first(Composer.self, in: window) { $0 !== composer && $0.isFirstResponder } }
+                try await until("floating composer focus") { floatingComposer() != nil }
+                let floatingID = try unwrap(store.activeSelectionAskThreadID, "floating session")
+                let input = try unwrap(floatingComposer(), "floating input")
+                let small = "帮我把选中这句解释得更直白一点。\n我知道什么是采样，想知道它怎么影响我们看到的车轮。\n保留最后的结论。"
+                try await send(small, via: input, sessionID: floatingID)
+                try await completed("这就是混叠", in: floatingID)
+                let firstID = try unwrap(store.conversationMessages(in: floatingID).first { $0.role == .user }?.id, "floating question")
+                let floating = try unwrap(conversation(containing: firstID), "floating controller")
+                await floating.revealMessage(firstID)
+                try await until("initial floating question complete") { questionFits(small, in: window) }
+                func panel() throws -> CGRect {
+                    main.view.convert(try unwrap(ConversationSelectionPanelProbe.PanelView.rectangles(in: main.view).first, "floating panel frame"), to: window)
+                }
+                var sizes: [CGFloat] = [try panel().width]
+                for delta: CGFloat in [38, -58, 20] {
+                    let before = try panel()
+                    let values = [before.maxX - 3, before.midY, delta, 0].map { String(Double($0)) }
+                    _ = try await ui("drag-window-point", "SceneWindow", value: values.joined(separator: ","))
+                    try await until("real drag remeasures the floating user bubble") {
+                        let resized = try panel().width
+                        return abs(resized - before.width) > 5 && questionFits(small, in: window)
+                    }
+                    sizes.append(try panel().width)
+                    try picture("floating")
+                }
+                result["floating_widths"] = sizes
+                try check("floating_question_reflow", store.activeStudySessionID == mainID && store.messages.last?.id == mathID && questionFits(small, in: window))
+                floating.scrollToLatest()
+                try await until("floating tail appears") {
+                    floating.collection.indexPathsForVisibleItems.contains { $0.section == floating.messages.count - 1 && $0.item == (floating.messages.last?.blocks.count ?? -1) + 1 }
+                }
+                try picture("restored")
+                store.dismissFloatingSelectionAgent()
+                try await until("floating selection closed") { bridge.floatingResizeStateForCheck()["registered"] == false }
+                try await clickToolbar("gearshape")
+                try await waitForControl("settings-section-about")
+                try await until("workspace hidden from the settings accessibility tree") {
+                    first(StableDocumentSplitView.self, in: window)?.accessibilityElementsHidden == true
+                }
+                try await run([.press("settings-section-about"), .press("settings-feedback")])
+                try await run([.fill("feedback-title", "Chat layout"), .fill("feedback-body", "Check the final line and the last column.")])
+                try await run([.press("feedback-version"), .press("feedback-copy")])
+                let copied = try unwrap(UIPasteboard.general.string, "no draft on clipboard")
+                try check("feedback_private_copy", copied == "Chat layout\n\nCheck the final line and the last column.")
+                try picture("settings")
+                _ = try await ui("escape-key", "SceneWindow")
+                try await until("only the feedback sheet closes") {
+                    guard store.settingsPresented else { return false }
+                    return try await el("feedback-title") == nil
+                }
+                try await run([.press("settings-feedback"), .press("feedback-copy")])
+                try check("feedback_draft_resumed", UIPasteboard.general.string == copied)
+                try await run([.press("feedback-close"), .press("settings-panel-close")])
+                try await until("workspace reopened") { !settingsMounted(in: [window]) && first(StableDocumentSplitView.self, in: window)?.accessibilityElementsHidden == false }
+                try await clickToolbar("gearshape")
+                try await waitForControl("settings-feedback")
+                try picture("remember")
+                try check("settings_remembers_page", store.settingsPresented && store.feedbackDraft.title == "Chat layout")
+                try await run([.press("settings-panel-close")])
+                try await until("settings closed") { !store.settingsPresented }
+                try mark("demo-stop")
+                try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "toolbar" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 try await until("the workspace owns its document window") {
