@@ -126,7 +126,7 @@ window.WeiBeiGenUIHost = {
     };
     if (content.querySelector('[data-weibei-diagram-pending]')) {
       pendingDiagram = new MutationObserver(finish);
-      pendingDiagram.observe(content, { childList: true, subtree: true });
+      pendingDiagram.observe(content, { childList: true, subtree: true, attributeFilter: ['data-weibei-diagram-pending'] });
     } else finish();
   },
   setAccent(accent, foreground) {

@@ -35,14 +35,39 @@ const options = {
     builder.onLoad({ filter: /dsh-genui\/src\/client\/blocks\/advanced\.tsx$/ }, async ({ path }) => {
       const source = await readFile(path, 'utf8');
       const pending = /if \(state\.status === 'loading'\) return <div className=\{css\.mermaidFallback\}>.*?<\/div><\/div>/;
+      assert(source.includes('className={css.scene3dHint}>3D 渲染失败') && source.includes("if (alive) setStatus('ready')"), '上游三维状态已变化，请核对就绪和错误反馈');
       assert(pending.test(source), '上游关系图的加载状态已变化，请核对绘制完成通知');
       return {
         // The host waits for the SVG (or the library's visible error). Do not
         // expose a transient source-code block while loading the local renderer.
         contents: source
           .replace(pending, "if (state.status === 'loading') return <div data-weibei-diagram-pending='' aria-busy='true' />")
-          .replace('<div className={css.mermaidErr}>', '<div className={css.mermaidErr} data-genui-error="">'),
+          .replace('<div className={css.mermaidErr}>', '<div className={css.mermaidErr} data-genui-error="">')
+          .replace("useState<'loading' | 'ready' | 'error'>('loading')", "useState<'loading' | 'ready' | 'vector' | 'error'>('loading')")
+          .replace("if (alive) setStatus('ready')", "if (alive) setStatus(ref.current?.querySelector('svg') ? 'vector' : 'ready'); else dispose()")
+          .replace('<div className={css.scene3dHint}>加载 3D 场景…</div>', '<div className={css.scene3dHint} data-weibei-diagram-pending="" aria-busy="true">加载 3D 场景…</div>')
+          .replace("{status === 'error' && <div className={css.scene3dHint}>3D 渲染失败</div>}",
+            `{status === 'vector' && <div className={css.scene3dHint}>当前设备未提供 WebGL 2，已用矢量图绘制。拖动可旋转。</div>}
+             {status === 'error' && <div className={css.scene3dHint} data-genui-error="">3D 渲染失败</div>}`),
         loader: 'tsx', resolveDir: dirname(path),
+      };
+    });
+    // macOS may expose WebKit without a GPU. Project the very same geometry,
+    // lighting and camera using Three's SVG renderer when WebGL 2 is unavailable.
+    builder.onLoad({ filter: /dsh-genui\/src\/client\/scene3d-core\.ts$/ }, async ({ path }) => {
+      const source = await readFile(path, 'utf8');
+      const renderer = 'const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })';
+      assert(source.includes(renderer) && source.includes('renderer.dispose()'), '上游三维渲染入口已变化，请核对离线绘制');
+      return {
+        contents: "import { SVGRenderer } from 'three/addons/renderers/SVGRenderer.js'\n" + source
+          .replace(renderer, `const surface = document.createElement('canvas')
+  const context = surface.getContext('webgl2', { antialias: true, alpha: true })
+  const renderer = context
+    ? new THREE.WebGLRenderer({ canvas: surface, context, antialias: true, alpha: true })
+    : new SVGRenderer()
+  if (!context && !scene.background) renderer.domElement.setAttribute('data-weibei-transparent', '')`)
+          .replace('renderer.dispose()', 'renderer.dispose?.()'),
+        loader: 'ts', resolveDir: dirname(path),
       };
     });
     builder.onLoad({ filter: /katex.*\.css$/ }, async ({ path }) => ({
