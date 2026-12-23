@@ -4536,6 +4536,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func makePersistedWorkspaceSnapshot() -> (snapshot: PersistedWorkspace, resumePoints: [CourseResumePoint]) {
+        commitCurrentReaderLocation()
         captureLastWork()
         let resumePoints = sanitizedCourseResumePoints(), unlinkedMemberships = courseItemMemberships.filter { $0.courseRelativePath == nil }
         let sessions = studySessions.filter { $0.id != freshlyCreatedEmptyStudySessionID || !$0.messages.isEmpty || !composerDraft(for: $0.id).isEmpty || !$0.composerQuotes.isEmpty }.map { session -> StudySession in

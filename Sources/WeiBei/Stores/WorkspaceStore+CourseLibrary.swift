@@ -1227,7 +1227,7 @@ extension WorkspaceStore {
     private typealias PreparedCourseRemoval = (course: Course, root: URL?, rootIdentity: ImportedFileIdentity?, token: UUID, allowsUnsavedRemoval: Bool)
 
     private func withCourseRemoval<T>(_ courseID: UUID, requiresAvailableRoot: Bool, riskContext: UserOperationRiskCenter.Context, body: (PreparedCourseRemoval) async throws -> T) async throws -> T {
-        guard activeCourseRemovalTransactionID == nil else { throw CourseRemovalError.courseBusy }
+        guard activeCourseRemovalTransactionID == nil, libraryMigrationProgress == nil else { throw CourseRemovalError.courseBusy }
         let txID = UUID()
         activeCourseRemovalTransactionID = txID
         defer { if activeCourseRemovalTransactionID == txID { activeCourseRemovalTransactionID = nil } }
@@ -1522,6 +1522,7 @@ extension WorkspaceStore {
     }
 
     private func beginCourseFileMutation(courseIDs: Set<UUID>, itemIDs: Set<String> = []) throws {
+        guard !libraryMigrationInFlight else { throw CourseProjectRootError.libraryOperationInProgress }
         guard courseIDs.allSatisfy({ id in courses.contains { $0.id == id } }) else { throw CourseOwnedFileError.courseNotFound }
         guard courseIDs.allSatisfy({ activeCourseRemovalTokens[$0] == nil }) else { throw CoursePortableExportError.unstableCourseState }
         guard itemIDs.allSatisfy({ id in importedItems.contains { $0.id == id } }) else { throw CourseOwnedFileError.unsupportedFile }

@@ -185,6 +185,10 @@ extension WorkspaceStore {
         try validateLibraryRoot(canonicalDestination)
         libraryMigrationProgress = .preparing
         defer { libraryMigrationProgress = nil }
+        while courseReconciliationInFlight {
+            await withCheckedContinuation { courseReconciliationWaiters.append($0) }
+            try Task.checkCancellation()
+        }
         guard await freshActiveNoteEditorSnapshot() else { throw CourseProjectRootError.workspaceSaveFailed }
         await flushPendingNotePersistenceAsync(flushWorkspace: false)
         guard await persistWorkspaceNow(), !noteEditingSession.dirty, noteEditingSession.saveStatus != .failed,
@@ -193,8 +197,11 @@ extension WorkspaceStore {
               let actualID = FileWorker.identity(at: libraryRoot), oldID.matchesAcrossVolumeDrift(actualID)
         else { throw CourseProjectRootError.libraryIdentityMismatch }
 
+        guard activeCourseFileMutationCounts.isEmpty, activeItemFileMutationIDs.isEmpty,
+              activeCourseRemovalTransactionID == nil, courseFileOperationProgress == nil else {
+            throw CourseProjectRootError.libraryOperationInProgress
+        }
         libraryMigrationInFlight = true
-        defer { libraryMigrationInFlight = false }
         let previous = (courseLibraryRootPath, courseLibraryRootIdentity, courseLibraryRootBookmarkData, courseLibraryRootURL, courseLibraryUnavailableReason)
         let unavailable = courseRootUnavailableReasons
         let originalScope = activeCourseSecurityScopes["library"]
@@ -207,8 +214,9 @@ extension WorkspaceStore {
                 guard let identity = importedFileIdentityResolver(canonicalDestination), identity == transfer.publishedID else {
                     throw CourseProjectRootError.rootIdentityUnavailable
                 }
-                for course in courses {
+                for course in courses where course.sourceRootRelativePath != nil {
                     guard let rel = course.sourceRootRelativePath, let folder = PathPolicy.resolvedRelativePath(rel, inside: canonicalDestination),
+                          !FileWorker.isSymbolicLink(at: folder), importedFileIdentityResolver(folder) != nil,
                           courseManifestCourseID(at: folder) == course.id else {
                         throw CourseProjectRootError.migrationFailed(ui("课程 \(course.title) 的文件核对未通过", "Course file check failed for \(course.title)"))
                     }
@@ -226,7 +234,9 @@ extension WorkspaceStore {
                     if let newScope = activeCourseSecurityScopes["library"] { courseSecurityScopeStopper(newScope) }
                     activeCourseSecurityScopes["library"] = originalScope
                     courseRootUnavailableReasons = unavailable
-                    rebindCoursesInsideLibrary(libraryRoot, clearingUnavailableReasons: false)
+                    if FileWorker.identity(at: libraryRoot) == actualID {
+                        rebindCoursesInsideLibrary(libraryRoot, clearingUnavailableReasons: false)
+                    }
                 }
                 guard restored else {
                     if FileWorker.identity(at: libraryRoot) != actualID { markLibraryUnavailable(ui("请核对迁移前后的资料库位置。", "Check both library locations.")) }
@@ -259,13 +269,25 @@ extension WorkspaceStore {
     }
 
     private func rebindCoursesInsideLibrary(_ root: URL, clearingUnavailableReasons: Bool) {
-        for course in courses {
+        for index in courses.indices {
+            let course = courses[index]
             guard let rel = course.sourceRootRelativePath, let folder = PathPolicy.resolvedRelativePath(rel, inside: root) else { continue }
+            // A verified copy has new directory identities. Update before resolving notes and saving portable state.
+            if let identity = importedFileIdentityResolver(folder), identity != course.sourceRootIdentity {
+                courses[index].sourceRootIdentity = identity
+            }
             resolvedCourseRootURLs[course.id] = folder
             if clearingUnavailableReasons { courseRootUnavailableReasons.removeValue(forKey: course.id) }
             _ = resolveCourseOwnedItems(for: course.id)
         }
         refreshRuntimeItemURLs()
+        for index in importedItems.indices {
+            let item = importedItems[index]
+            guard case .common = item.storage, let tracked = item.importedFileIdentity,
+                  let url = item.url, !FileWorker.isSymbolicLink(at: url),
+                  let live = importedFileIdentityResolver(url), live != tracked else { continue }
+            importedItems[index].importedFileIdentity = live
+        }
         courseDocumentSearchIndex.synchronize(allItems)
         invalidateAgentContext()
     }
@@ -368,16 +390,18 @@ extension CourseProjectFileWorker {
         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         guard let stagedID = Self.identity(at: staging) else { throw CourseProjectRootError.rootIdentityUnavailable }
         do {
+            await progress(.copying(0, entries.count))
             for (index, name) in entries.enumerated() {
-                await progress(.copying(index, entries.count))
                 guard Self.identity(at: staging) == stagedID, Self.identity(at: source) == identity else { throw CourseProjectRootError.libraryIdentityMismatch }
                 try fm.copyItem(at: source.appendingPathComponent(name), to: staging.appendingPathComponent(name))
+                await progress(.copying(index + 1, entries.count))
             }
+            await progress(.checking(0, entries.count))
             for (index, name) in entries.enumerated() {
-                await progress(.checking(index, entries.count))
                 guard fm.contentsEqual(atPath: source.appendingPathComponent(name).path, andPath: staging.appendingPathComponent(name).path) else {
                     throw CourseProjectFileWorkerError.verificationFailed
                 }
+                await progress(.checking(index + 1, entries.count))
             }
             await progress(.moving)
             guard Self.identity(at: source) == identity, Set(try fm.contentsOfDirectory(atPath: source.path)) == Set(entries),
