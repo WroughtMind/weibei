@@ -41,6 +41,13 @@ struct CourseHomeSearchResult: Identifiable, Sendable {
     let id: String, kind: CourseHomeSearchResultKind, itemID: String?, sessionID: UUID?, title: String, detail: String, matchedText: String?
     var matchedMessageIDs: [UUID] = []
 }
+struct CourseMemoryLocation: Equatable {
+    let courseID: UUID
+    let entryID: UUID?
+    var showsProfile = false
+    var search = ""
+}
+
 enum CourseWorkspaceDestination: String, CaseIterable, Sendable { case hub, relations, materials, notes, sessions, memory }
 enum CourseOwnedFileRole: String, Codable, Sendable {
     case material, note
@@ -207,10 +214,13 @@ final class WorkspaceStore: ObservableObject {
     let sessionMessagePersistence: StudySessionMessagePersistence
     @Published var chatSearch: ChatSearch?
     @Published var conversationRevealMessageID: UUID?
+    @Published var memoryReturnLocation: CourseMemoryLocation?
+    @Published var courseMemoryLocation: CourseMemoryLocation?
     @Published var activeStudySessionID: UUID? {
         didSet {
             if oldValue != activeStudySessionID {
                 (chatSearch, conversationRevealMessageID) = (nil, nil)
+                memoryReturnLocation = nil
                 discardComposerPrediction(in: oldValue)
                 clearAutomaticSelectionAttachment()
             }
@@ -1672,7 +1682,18 @@ final class WorkspaceStore: ObservableObject {
         applyNoteSourceRelationUpdate(touching: noteItemIDs.union([sourceItemID])) { $0.replaceNotes(for: sourceItemID, noteItemIDs: noteItemIDs.intersection(validNoteIDs).subtracting([sourceItemID])) }
     }
 
+    func showCourseMemory(_ location: CourseMemoryLocation) {
+        guard course(withID: location.courseID) != nil else {
+            showTransientNoteStatus(ui("原来的课程已不可用。", "The original course is unavailable."))
+            return
+        }
+        memoryReturnLocation = nil
+        presentCourseWorkspace(.memory, courseID: location.courseID)
+        courseMemoryLocation = location
+    }
+
     func presentCourseWorkspace(_ destination: CourseWorkspaceDestination = .hub, selecting itemID: String? = nil, courseID: UUID? = nil) {
+        courseMemoryLocation = nil
         if destination == .hub {
             if let span = courseHomePerformanceNavigationSpan { WeiBeiPerf.end(span, extra: "outcome=superseded") }
             courseHomePerformanceNavigationSpan = WeiBeiPerf.begin("navigation.course_home_to_next_main_queue_proxy")
@@ -2168,15 +2189,25 @@ final class WorkspaceStore: ObservableObject {
 
     func recordReaderPageNavigationPoint() { if selectedMaterialItem?.kind == .pdf { recordNavigationPoint() } }
     var canOpenSelectedSourceReference: Bool { selectionContext?.isNoteSelection == true && !sourceReferenceMatches(selectionContext?.text).isEmpty }
-    func openExcerptSource(_ record: SelectionRemarkRecord) {
-        guard let id = record.itemID, let item = item(withID: id) else { return }
+    @discardableResult func openExcerptSource(_ record: SelectionRemarkRecord) -> Bool {
+        guard let id = record.itemID, let item = item(withID: id), fileMissingSinceByItemID[id] == nil else {
+            return reportMissingCourseDocument(.selection)
+        }
         excerptBookPresented = false
         openContextualItem(id, kind: item.isNotebookNote ? .note : .material)
         excerptRevealRequest = ExcerptRevealRequest(recordID: record.id)
+        return true
     }
     func openSelectedSourceReference() { if let text = selectionContext?.text { openSourceReference(text) } }
 
     @discardableResult func openSourceReference(_ rawReference: String, itemID: String? = nil) -> Bool {
+        if let url = URL(string: rawReference), url.scheme == "weibei-source", url.host == "excerpt" {
+            guard let id = UUID(uuidString: url.lastPathComponent),
+                  let record = selectionRemarkRecords.first(where: { $0.id == id }) else {
+                return reportMissingCourseDocument(.selection)
+            }
+            return openExcerptSource(record)
+        }
         let ref = SourceReferenceTitle.parse(rawReference)
         let matches = itemID.map { id in [item(withID: id)].compactMap { $0 } } ?? sourceReferenceMatches(rawReference)
         guard let item = matches.first, fileMissingSinceByItemID[item.id] == nil || matches.count > 1 else {
@@ -2200,25 +2231,29 @@ final class WorkspaceStore: ObservableObject {
 
     func presentAllConversationsSearch() { (commandPaletteChatsOnly, commandPaletteQuery, commandPalettePresented) = (true, "", true) }
 
+    @discardableResult func openDiscussionSource(_ discussionID: UUID, messageID: UUID?) -> Bool {
+        if selectionAskThreadIDs.contains(discussionID) {
+            openSelectionAskThread(discussionID, revealMessageID: messageID)
+            guard selectionChatError == nil else { return reportMissingCourseDocument(.discussion) }
+            if let messageID, !conversationMessages(in: discussionID).contains(where: { $0.id == messageID }) {
+                selectionChatRevealMessageID = nil
+                return reportMissingCourseDocument(.discussion)
+            }
+            return true
+        }
+        guard activateStudySession(discussionID, expectedCourseID: nil, expectedScopeNeedsReview: false) else { return reportMissingCourseDocument(.discussion) }
+        if let messageID {
+            guard messages.contains(where: { $0.id == messageID }) else { return reportMissingCourseDocument(.discussion) }
+            chatSearch = nil
+            conversationRevealMessageID = messageID
+        }
+        revealDocumentPane(.agent, clearSelection: false)
+        return true
+    }
+
     @discardableResult func openAgentReplySource(_ source: AgentReplySource) -> Bool {
         if let discussionID = source.discussionID {
-            if selectionAskThreadIDs.contains(discussionID) {
-                openSelectionAskThread(discussionID, revealMessageID: source.messageID)
-                guard selectionChatError == nil else { return reportMissingCourseDocument(.discussion) }
-                if let messageID = source.messageID, !conversationMessages(in: discussionID).contains(where: { $0.id == messageID }) {
-                    selectionChatRevealMessageID = nil
-                    return reportMissingCourseDocument(.discussion)
-                }
-                return true
-            }
-            guard activateStudySession(discussionID, expectedCourseID: nil, expectedScopeNeedsReview: false) else { return reportMissingCourseDocument(.discussion) }
-            if let messageID = source.messageID {
-                guard messages.contains(where: { $0.id == messageID }) else { return reportMissingCourseDocument(.discussion) }
-                chatSearch = nil
-                conversationRevealMessageID = messageID
-            }
-            revealDocumentPane(.agent, clearSelection: false)
-            return true
+            return openDiscussionSource(discussionID, messageID: source.messageID)
         }
         guard let itemID = source.itemID, let item = item(withID: itemID),
               fileMissingSinceByItemID[itemID] == nil,

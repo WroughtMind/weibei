@@ -27,9 +27,17 @@ private enum NoteMarkdownWriteOutcome {
 extension WorkspaceStore {
     private static var lastPersistedAttachmentRefsByPath: [String: Set<String>] = [:]
 
-    func quotedReferenceBlock(text: String, sourceTitle: String) -> String {
+    func quotedReferenceBlock(text: String, sourceTitle: String, excerptID: UUID? = nil) -> String {
         let quoted = MarkdownSelectionSanitizer.clean(text).split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
-        return ui("> [!quote] 选区摘录\n>\n\(quoted)\n>\n> 来源：\(sourceTitle)", "> [!quote] Selection excerpt\n>\n\(quoted)\n>\n> Source: \(sourceTitle)")
+        let source = ui("来源：\(sourceTitle)", "Source: \(sourceTitle)")
+        let footer = excerptID.map { id in
+            let label = source.components(separatedBy: .newlines).joined(separator: " ")
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "\\", with: "&#92;")
+                .replacingOccurrences(of: "[", with: "&#91;").replacingOccurrences(of: "]", with: "&#93;")
+            return "[\(label)](weibei-source://excerpt/\(id.uuidString))"
+        } ?? source
+        return ui("> [!quote] 选区摘录", "> [!quote] Selection excerpt") + "\n>\n\(quoted)\n>\n> \(footer)"
     }
 
     func setNoteCustomDisplayTitle(_ rawTitle: String, for itemID: String) {

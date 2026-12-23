@@ -3037,7 +3037,6 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
       return activateSelectionRemarkMark(event.target, event)
         || activateSelectionAskMark(event.target, event)
         || activateWikiLink(event.target)
-        || activateSourceReference(event.target)
         || toggleFoldedCallout(event.target);
     },
     handleKeyDown(view, event) {
@@ -3128,7 +3127,17 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
           if (streamingMarkdownBuffer !== null) return true;
           decorateHtmlBreaks(decorations, text, textPos);
           decorateComments(decorations, text, textPos, commentState);
-          decorateSourceReferences(decorations, text, textPos);
+          // The rendered link's href is intentionally sanitized by Milkdown.
+          // Only resolve our local excerpt identifier from the parsed mark.
+          const href = node.marks.find(mark => mark.type.name === 'link')?.attrs.href;
+          if (typeof href === 'string' && /^weibei-source:\/\/excerpt\/[0-9a-f-]{36}$/i.test(href)) {
+            addRangeDecoration(decorations, textPos, textPos + text.length, 'weibei-source-reference', {
+              role: 'link', tabindex: '0', 'data-source-reference': href,
+              title: editorLabel('openSource', { value: text.replace(/^(?:来源：|Source:)\s*/, '') }),
+            });
+          } else {
+            decorateSourceReferences(decorations, text, textPos);
+          }
           decorateTagsAndBlocks(decorations, text, textPos);
 
         }

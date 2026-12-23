@@ -11,8 +11,8 @@
     },
     {
       "name": "editor-entry.js",
-      "bytes": 625939,
-      "sha256": "bb64a8ea1ed8edb03810d5c36940daa6a16a1d992eb7ee48610ceafbd5c221b7"
+      "bytes": 626225,
+      "sha256": "0d32b6ce98827bba9d583b277e834954e1d828f0f391bcda90d8d11300ef874d"
     },
     {
       "name": "editor.css",
@@ -181,8 +181,8 @@
     },
     {
       "name": "viewer-entry.js",
-      "bytes": 545391,
-      "sha256": "9b241314877088a1eb68f888342f01ce88aee7b1c434fce9062e4debf6f714ab"
+      "bytes": 545678,
+      "sha256": "d0e94c838aeb9e2e553cfa9c48fc7519979ff2e09e52e26f0f673c24943509c5"
     }
   ]
 }

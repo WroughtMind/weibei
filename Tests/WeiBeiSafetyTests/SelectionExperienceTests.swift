@@ -708,6 +708,11 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertEqual(store.selectedMaterialItem?.id, item.id)
         let request = try XCTUnwrap(store.excerptRevealRequest)
         XCTAssertEqual(request.recordID, record.id)
+        store.excerptRevealRequest = nil
+        let reference = "weibei-source://excerpt/\(record.id.uuidString)"
+        XCTAssertTrue(store.openSourceReference(reference))
+        XCTAssertEqual(store.excerptRevealRequest?.recordID, record.id)
+        XCTAssertFalse(store.openSourceReference("weibei-source://excerpt/\(UUID().uuidString)"))
         let json = selectionRemarkMarksJSON([record], activeID: record.id, revealRequest: request)
         let marks = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
         XCTAssertEqual(marks.first?["reveal"] as? String, request.id.uuidString)
@@ -834,6 +839,7 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertEqual(command.kind, .insertMarkdown)
         XCTAssertTrue(command.markdown.contains("摘抄原文"))
         XCTAssertTrue(command.markdown.contains("批注一句"))
+        XCTAssertTrue(command.markdown.contains("weibei-source://excerpt/\(record.id.uuidString)"))
 
         store.deleteExcerpt(record.id)
         XCTAssertTrue(store.selectionRemarkRecords.isEmpty)

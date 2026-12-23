@@ -63,7 +63,10 @@ struct CourseWorkspaceView: View {
             .background { EscapeKeyBridge(isEnabled: !showsNewNotePrompt && !showsCourses) { if !search.isEmpty { search = "" } else { store.dismissCourseWorkspace() } } }
         }
         .onAppear(perform: prepareInitialRoute)
-        .onChange(of: page) { _, _ in search = "" }
+        .onChange(of: page) { _, page in
+            search = page == .memory ? store.courseMemoryLocation?.search ?? "" : ""
+            if page != .memory { store.courseMemoryLocation = nil }
+        }
         .onChange(of: store.courseWorkspaceCourseID) { _, newID in
             (selectedMaterialID, selectedNoteID, selectedSessionID) = (newID.flatMap { store.courseMaterials(in: $0).first?.id }, nil, nil)
         }
@@ -199,7 +202,7 @@ struct CourseWorkspaceView: View {
             CourseRelationsView(lens: $relationLens, search: search, selectedNoteID: $selectedNoteID, selectedMaterialID: $selectedMaterialID,
                                 showsGraph: true, isCompact: size.width < 900, createNote: promptForNewNote)
         case .records: CourseRecordsView(search: search, selectedSessionID: $selectedSessionID, isCompact: size.width < 900)
-        case .memory: CourseMemoryWorkspaceView(search: search)
+        case .memory: CourseMemoryWorkspaceView(search: search, location: store.courseMemoryLocation)
         }
     }
 
@@ -303,7 +306,9 @@ struct CourseWorkspaceView: View {
         case .sessions:
             selectedSessionID = target.flatMap(UUID.init) ?? selectedSessionID ?? courseID.flatMap { store.sessionsTouchingCourse($0).first?.id }
             page = .records
-        case .memory: page = .memory
+        case .memory:
+            search = store.courseMemoryLocation?.search ?? ""
+            page = .memory
         }
     }
 }

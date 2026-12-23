@@ -91,7 +91,7 @@ private struct ExcerptBookRow: View {
     @FocusState private var menuFocused: Bool
 
     var body: some View {
-        let missingSource = record.itemID.flatMap(store.item(withID:)) == nil
+        let missingSource = record.itemID.flatMap(store.item(withID:)).map { store.fileMissingSinceByItemID[$0.id] != nil } ?? true
         let actions = Group {
             Button(store.ui("回到原文", "View source")) { store.openExcerptSource(record) }.disabled(missingSource)
             Button(store.ui("插入到当前笔记", "Insert into current note")) { store.insertExcerptIntoCurrentNote(record) }

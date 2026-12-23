@@ -94,7 +94,14 @@ struct CourseRecordsView: View {
 struct CourseMemoryWorkspaceView: View {
     @EnvironmentObject private var store: WorkspaceStore
     let search: String
-    @State private var showProfile = false
+    private let location: CourseMemoryLocation?
+    @State private var showProfile: Bool
+
+    init(search: String, location: CourseMemoryLocation?) {
+        self.search = search
+        self.location = location
+        _showProfile = State(initialValue: location?.showsProfile ?? false)
+    }
 
     var body: some View {
         Group {
@@ -104,10 +111,22 @@ struct CourseMemoryWorkspaceView: View {
                         Text(store.ui("学习记忆", "Study memory")).tag(false)
                         Text(store.ui("知识点与目标", "Concepts & goals")).tag(true)
                     }.pickerStyle(.segmented).frame(maxWidth: 360).padding(14)
-                    if showProfile {
-                        CourseProgressView(courseID: courseID, search: search).id(courseID)
-                    } else {
-                        LearningMemoryListSection(scope: .course(courseID), title: store.ui("学习记忆", "Study memory"), search: search, centerEmptyState: true)
+                    ScrollViewReader { proxy in
+                        Group {
+                            if showProfile {
+                                CourseProgressView(courseID: courseID, search: search).id(courseID)
+                            } else {
+                                ScrollView {
+                                    LearningMemoryListSection(scope: .course(courseID), title: store.ui("学习记忆", "Study memory"), search: search, centerEmptyState: true)
+                                        .frame(maxWidth: 660).frame(maxWidth: .infinity)
+                                }
+                            }
+                        }
+                        .onAppear {
+                            if let location, location.courseID == courseID, let id = location.entryID {
+                                proxy.scrollTo(id, anchor: .center)
+                            }
+                        }
                     }
                 }
             } else {
@@ -162,7 +181,7 @@ struct LearningMemoryListSection: View {
             } else {
                 ForEach(memories) { memory in
                     CourseHairline()
-                    memoryRow(memory, source: memorySource(memory, sessionTitles: sessionTitles))
+                    memoryRow(memory, source: memorySource(memory, sessionTitles: sessionTitles), sessions: sessionTitles).id(memory.id)
                 }
             }
         }
@@ -182,21 +201,39 @@ struct LearningMemoryListSection: View {
         }
     }
 
-    private func memoryRow(_ memory: LearningMemoryEntry, source: String) -> some View {
+    private func memoryRow(_ memory: LearningMemoryEntry, source: String, sessions: [UUID: String]) -> some View {
         let resolved = memory.status == .resolved
         return HStack(alignment: .top, spacing: 12) {
-            Button { editingMemory = memory } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 7) {
-                        Text(store.learningMemoryKindLabel(memory.kind)).weiBeiText(10.5, weight: .semibold).foregroundStyle(WeiBeiTheme.accent)
-                        if resolved { Text(store.ui("已解决", "Resolved")).weiBeiText(10.5, weight: .medium).foregroundStyle(WeiBeiTheme.tertiaryInk) }
+            VStack(alignment: .leading, spacing: 6) {
+                Button { editingMemory = memory } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 7) {
+                            Text(store.learningMemoryKindLabel(memory.kind)).weiBeiText(10.5, weight: .semibold).foregroundStyle(WeiBeiTheme.accent)
+                            if resolved { Text(store.ui("已解决", "Resolved")).weiBeiText(10.5, weight: .medium).foregroundStyle(WeiBeiTheme.tertiaryInk) }
+                        }
+                        Text(memory.text).weiBeiText(13).foregroundStyle(WeiBeiTheme.ink).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(memory.text).weiBeiText(13).foregroundStyle(WeiBeiTheme.ink).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    Text(source).weiBeiText(10.5).foregroundStyle(WeiBeiTheme.tertiaryInk)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                .buttonStyle(.plain)
+                if let origin = memory.sourceDiscussion, sessions[origin.sessionID] != nil {
+                    Button {
+                        guard store.openDiscussionSource(origin.sessionID, messageID: origin.messageID) else { return }
+                        if let courseID = scope.courseID {
+                            store.memoryReturnLocation = .init(courseID: courseID, entryID: memory.id,
+                                                               showsProfile: kindFilter == .goal, search: search)
+                        }
+                        store.dismissCourseWorkspace(restoringFocus: false)
+                    } label: {
+                        Label(source, systemImage: "arrow.up.backward").weiBeiText(11.5)
+                            .foregroundStyle(WeiBeiTheme.accent).multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.plain).accessibilityIdentifier("learning-memory-open-source")
+                } else {
+                    Text(source).weiBeiText(11).foregroundStyle(WeiBeiTheme.secondaryInk)
+                }
             }
-            .buttonStyle(.plain)
             Button {
                 if resolved { store.restoreLearningMemory(memory.id, in: scope) } else { store.resolveLearningMemory(memory.id, in: scope) }
             } label: { Image(systemName: resolved ? "arrow.uturn.backward" : "checkmark.circle") }
@@ -211,10 +248,30 @@ struct LearningMemoryListSection: View {
 
     private func memorySource(_ memory: LearningMemoryEntry, sessionTitles: [UUID: String]) -> String {
         let revisions = memory.revisions?.count ?? 0
-        if let id = memory.sessionID, let title = sessionTitles[id] {
-            return store.ui("来自“\(title)” · 修订 \(revisions) 次", "From \"\(title)\" · \(revisions) revisions")
+        let label: String
+        if let origin = memory.sourceDiscussion {
+            if let title = sessionTitles[origin.sessionID] {
+                label = memory.sessionID == nil
+                    ? store.ui("手动修改 · 原始对话“\(title)”", "Edited manually · Originally from “\(title)”")
+                    : store.ui("来自“\(title)”", "From “\(title)”")
+            } else {
+                label = store.ui("原对话不可用", "Original conversation unavailable")
+            }
+        } else if memory.origin == .userStatement || memory.revisions?.last?.actor == .user {
+            label = store.ui("用户维护", "User maintained")
+        } else {
+            label = store.ui("自动记录 · 无来源对话", "Recorded automatically · No source conversation")
         }
-        return store.ui("用户维护 · 修订 \(revisions) 次", "User maintained · \(revisions) revisions")
+        return label + store.ui(" · 修订 \(revisions) 次", " · \(revisions) revisions")
+    }
+}
+
+extension LearningMemoryEntry {
+    var sourceDiscussion: (sessionID: UUID, messageID: UUID?)? {
+        if let sessionID { return (sessionID, messageID) }
+        guard let previous = revisions?.last(where: { $0.sessionID != nil }),
+              let id = previous.sessionID else { return nil }
+        return (id, previous.messageID)
     }
 }
 
@@ -270,7 +327,7 @@ private struct CourseProgressView: View {
                 let entries = store.courseKnowledgeProfiles.first { $0.courseID == courseID }?.entries ?? []
                 ForEach(entries.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }, id: \.id) { entry in
                     CourseHairline()
-                    ConceptEditor(courseID: courseID, entry: entry)
+                    ConceptEditor(courseID: courseID, entry: entry).id(entry.id)
                 }
                 Divider().padding(.vertical, 4)
                 HStack {

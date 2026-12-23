@@ -25,6 +25,7 @@ struct AgentReplyCollapsibleTag<Details: View>: View {
 
             if expanded {
                 VStack(alignment: .leading, spacing: 7) { details() }
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 9)
                     .overlay(alignment: .leading) { Rectangle().fill(WeiBeiTheme.accent.opacity(0.28)).frame(width: 1) }
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
@@ -63,11 +64,14 @@ struct AgentReplyMemoryUpdateTag: View {
                     if let kind = item.kind {
                         Text(store.learningMemoryKindLabel(kind)).weiBeiText(10.5, weight: .semibold).foregroundStyle(WeiBeiTheme.accent).fixedSize()
                     }
-                    Text(item.text).weiBeiText(10.5).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(2)
+                    Text(item.text).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
+                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
             }
             if let courseID {
-                Button(store.ui("查看学习记忆", "View study memory")) { store.presentCourseWorkspace(.memory, courseID: courseID) }
+                Button(store.ui("查看学习记忆", "View study memory")) {
+                    store.showCourseMemory(.init(courseID: courseID, entryID: update.memoryIDs.first))
+                }
                     .buttonStyle(WeiBeiTextActionButtonStyle()).accessibilityIdentifier("agent-memory-update-view-all")
             }
         }

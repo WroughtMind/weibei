@@ -9,6 +9,32 @@ final class DailyWorkflowTests: XCTestCase {
         setenv("WEIBEI_SAFETY_TEST_MODE", "1", 1)
     }
 
+    func testGraphSharesUnusedSpaceAndKeepsSelectedNeighbors() {
+        func item(_ i: Int, _ kind: CourseRelationGraphItem.Kind) -> CourseRelationGraphItem {
+            let id = "\(kind.rawValue)-\(i)"
+            return .init(itemID: id, kind: kind, title: id, subtitle: "", kindLabel: "", symbolName: "")
+        }
+        for limit in [36, 72] {
+            let sources = (0...limit).map { item($0, .material) }
+            let notes = (0...limit).map { item($0, .note) }
+            let subject = sources[limit].itemID
+            func graph(_ materials: [CourseRelationGraphItem], _ notes: [CourseRelationGraphItem],
+                       _ links: [NoteSourceLink] = [], query: String = "") -> CourseRelationGraphModel {
+                .init(materials: materials, notes: notes, links: links, query: query,
+                      selectedNoteID: nil, selectedMaterialID: subject, showsOnlyUnlinked: false, maxVisibleNodes: limit)
+            }
+            XCTAssertEqual(graph(Array(sources.dropLast()), []).materials.count, limit)
+            XCTAssertEqual(graph(sources, []).materials.count, limit)
+            XCTAssertEqual(graph([], notes).notes.count, limit)
+            XCTAssertEqual(graph(sources, [notes[0]]).materials.count, limit - 1)
+            XCTAssertEqual(graph(sources, [], query: subject).materials.map(\.itemID), [subject])
+            let links = notes.suffix(limit / 2 + 1).map { NoteSourceLink(noteItemID: $0.itemID, sourceItemID: subject) }
+            let model = graph(sources, notes, links)
+            XCTAssertEqual(model.edges.count, links.count)
+            XCTAssertEqual(model.visibleNodes.count, limit)
+        }
+    }
+
     func testGlobalSearchRanksCurrentCourseBeforeLimitingAndReadsHistoryOffMain() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

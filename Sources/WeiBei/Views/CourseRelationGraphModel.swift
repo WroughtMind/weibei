@@ -114,9 +114,16 @@ struct CourseRelationGraphModel: Equatable {
 
         let allCandidateCount = candidateMaterials.count + candidateNotes.count
         if allCandidateCount > maxVisibleNodes {
-            let materialBudget = max(8, Int(Double(maxVisibleNodes) * 0.48)), noteBudget = max(8, maxVisibleNodes - materialBudget)
             let oneHopMaterials: Set<String> = selectedNoteID.map { id in Set(allEdges.compactMap { $0.noteID == id ? $0.materialID : nil }) } ?? []
             let oneHopNotes: Set<String> = selectedMaterialID.map { id in Set(allEdges.compactMap { $0.materialID == id ? $0.noteID : nil }) } ?? []
+            // Preserve the anchor and its direct neighbors. Share the remaining
+            // space, handing unused slots back to the side with more items.
+            let requiredMaterials = candidateMaterials.filter { $0.itemID == selectedMaterialID || oneHopMaterials.contains($0.itemID) }.count
+            let requiredNotes = candidateNotes.filter { $0.itemID == selectedNoteID || oneHopNotes.contains($0.itemID) }.count
+            let capacity = max(maxVisibleNodes, requiredMaterials + requiredNotes)
+            let materialBudget = min(candidateMaterials.count, capacity - requiredNotes,
+                                     max(requiredMaterials, capacity / 2, capacity - candidateNotes.count))
+            let noteBudget = capacity - materialBudget
             candidateMaterials = Self.prioritizedItems(candidateMaterials, degree: materialDegree, matchedIDs: matchedMaterialIDs, focusID: selectedMaterialID, oneHopIDs: oneHopMaterials, limit: min(materialBudget, candidateMaterials.count))
             candidateNotes = Self.prioritizedItems(candidateNotes, degree: noteDegree, matchedIDs: matchedNoteIDs, focusID: selectedNoteID, oneHopIDs: oneHopNotes, limit: min(noteBudget, candidateNotes.count))
         }
@@ -208,12 +215,17 @@ struct CourseRelationGraphModel: Equatable {
         _ items: [CourseRelationGraphItem], degree: [String: Int], matchedIDs: Set<String>,
         focusID: String?, oneHopIDs: Set<String>, limit: Int
     ) -> [CourseRelationGraphItem] {
-        let scored: [(item: CourseRelationGraphItem, score: Int)] = items.map { item in
-            let s = degree[item.itemID, default: 0] * 12 + (item.itemID == focusID ? 10_000 : 0)
-                + (oneHopIDs.contains(item.itemID) ? 5_000 : 0) + (matchedIDs.contains(item.itemID) ? 2_500 : 0)
-            return (item, s)
+        func priority(_ item: CourseRelationGraphItem) -> Int {
+            if item.itemID == focusID { return 0 }
+            if oneHopIDs.contains(item.itemID) { return 1 }
+            if matchedIDs.contains(item.itemID) { return 2 }
+            return 3
         }
-        return scored.sorted { $0.score != $1.score ? $0.score > $1.score : $0.item.title.localizedStandardCompare($1.item.title) == .orderedAscending }
-            .prefix(limit).map(\.item)
+        return Array(items.sorted { lhs, rhs in
+            let left = (priority(lhs), -degree[lhs.itemID, default: 0])
+            let right = (priority(rhs), -degree[rhs.itemID, default: 0])
+            if left != right { return left < right }
+            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        }.prefix(limit))
     }
 }

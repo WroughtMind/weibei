@@ -548,6 +548,18 @@ struct AgentPaneView: View {
                                              subtitle: store.agentConversationSubtitle, appearanceMode: store.appearanceMode,
                                              reorderRole: reorderRole, availableWidth: liveWidth < 300 ? 299 : (liveWidth < 420 ? 419 : 960)) { sessionMenu }
                         }
+                        if let location = store.memoryReturnLocation {
+                            HStack {
+                                Button { store.showCourseMemory(location) } label: {
+                                    Label(store.ui("返回学习记忆", "Back to study memory"), systemImage: "chevron.backward")
+                                }
+                                .buttonStyle(WeiBeiTextActionButtonStyle())
+                                Spacer()
+                                Button { store.memoryReturnLocation = nil } label: { Image(systemName: "xmark") }
+                                    .buttonStyle(WeiBeiIconButtonStyle(active: false, size: 24))
+                                    .accessibilityLabel(store.ui("关闭返回提示", "Dismiss return link"))
+                            }.padding(.horizontal, 12)
+                        }
                         if let match = store.chatSearch, match.sessionID == store.activeStudySessionID {
                             chatMatchBar(match)
                         }
@@ -1853,8 +1865,8 @@ struct AgentBubble: View {
             if message.origin?.courseID != nil, let update = message.memoryUpdate, !update.memoryIDs.isEmpty {
                 AgentReplyMemoryUpdateTag(message: message, update: update).transition(WeiBeiTransition.floating)
             }
-            if message.origin?.courseID != nil, let update = message.profileUpdate, !update.entryIDs.isEmpty {
-                AgentReplyProfileUpdateTag(update: update).transition(WeiBeiTransition.floating)
+            if let courseID = message.origin?.courseID, let update = message.profileUpdate, !update.entryIDs.isEmpty {
+                AgentReplyProfileUpdateTag(courseID: courseID, update: update).transition(WeiBeiTransition.floating)
             }
             footerStatusRow
             if message.needsConnectionRecovery(isError: isFailureMessage, in: store) { AgentConnectionRecoveryView(failureKind: message.failureKind) }
