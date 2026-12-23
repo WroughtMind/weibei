@@ -1146,9 +1146,8 @@ struct ReaderView: View {
                         let doc = position.bilingualDocument(url: url, revision: item.contentRevision) {
                             Self.plainTextBilingualHTML(text, revision: item.contentRevision, openingOffset: position.openingOffset)
                         }
-                        makeWebReader(item: item, html: doc.html, htmlLoadID: doc.id, asked: asked, clearHighlight: clearHighlight) {
-                            if position.materialID == item.id { position.offset = $0 }
-                        }
+                        makeWebReader(item: item, html: doc.html, htmlLoadID: doc.id, asked: asked, clearHighlight: clearHighlight,
+                                      onPlainTextPositionChange: { if position.materialID == item.id { position.offset = $0 } })
                     } else {
                         SelectablePlainTextReader(
                             text: text, search: ReaderSearchBridge(store: store, material: item),
@@ -1187,8 +1186,8 @@ struct ReaderView: View {
         )
     }
 
-    static let gb18030TextEncoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-    static func decodeTextMaterial(_ data: Data) -> String? {
+    nonisolated static let gb18030TextEncoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+    nonisolated static func decodeTextMaterial(_ data: Data) -> String? {
         String(data: data, encoding: .utf8) ?? String(data: data, encoding: ReaderView.gb18030TextEncoding)
     }
 
@@ -1684,7 +1683,8 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
         }
 
         private func runForCurrentLoad<T>(generation: Int, in view: PDFView, work: @escaping () -> T, apply: @escaping (Coordinator, PDFView, T) -> Void) {
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak view] in
+                guard self != nil, view != nil else { return }
                 let value = work()
                 DispatchQueue.main.async { [weak self, weak view] in
                     guard let self, let view, self.loadGeneration == generation else { return }
@@ -2074,7 +2074,7 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             }
         }
 
-        func handleAskUnderlineHover(at viewPoint: CGPoint, in view: PDFView) {
+        @MainActor func handleAskUnderlineHover(at viewPoint: CGPoint, in view: PDFView) {
             let threadID = askUnderlineHit(at: viewPoint, in: view)?.threadID
             guard threadID != hoveredAskThreadID else { return }
             hoveredAskThreadID = threadID

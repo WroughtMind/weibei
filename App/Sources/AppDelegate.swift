@@ -196,7 +196,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         saveTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            func stillCurrent() -> Bool { !Task.isCancelled && saveAttemptID == attemptID }
+            @MainActor func stillCurrent() -> Bool { !Task.isCancelled && saveAttemptID == attemptID }
             let s = Self.workspace, captured = await s.freshActiveNoteEditorSnapshot()
             guard stillCurrent() else { return }
             await s.flushPendingNotePersistenceAsync(flushWorkspace: false)
