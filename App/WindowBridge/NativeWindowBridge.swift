@@ -399,20 +399,27 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
         toolbarAutoHide.removeObject(forKey: tb)
         toolbarVisibility.removeObject(forKey: tb)
     }
-    @MainActor func observeToolbarPointer(anchor: NSObject, changed: @MainActor @escaping (CGPoint, Bool) -> Void) -> NSObject? {
+    @MainActor func observeToolbarPointer(anchor: NSObject, changed: @MainActor @escaping (CGPoint, Bool, WorkspacePointerPhase) -> Void) -> NSObject? {
         let item = anchor as? NSToolbarItem
         guard let tb = item?.toolbar ?? (anchor as? NSToolbar), let win = window(for: tb) else { return nil }
         let sample: @MainActor (NSEvent?) -> Void = { [weak self, weak win, weak item] event in
             guard let win else { return }
+            let phase: WorkspacePointerPhase = switch event?.type {
+            case .leftMouseDown: .press
+            case .leftMouseUp: .release
+            case .leftMouseDragged: .drag
+            case .scrollWheel: .scroll
+            default: NSEvent.pressedMouseButtons & 1 != 0 ? .drag : .move
+            }
             // AppKit excludes transparent toolbar controls from hit testing. A pointer
             // that stops there won't enter SwiftUI again when the controls fade in.
             if let item {
                 guard item.toolbar?.isVisible == true, let view = item.view, let host = view.window else {
-                    changed(.zero, false)
+                    changed(.zero, false, phase)
                     return
                 }
                 let loc = event?.window === host ? event!.locationInWindow : host.mouseLocationOutsideOfEventStream
-                changed(view.toUIKit(view.convert(loc, from: nil)), NSApp.isActive && win.isMainWindow && win.isVisible && win.isOnActiveSpace)
+                changed(view.toUIKit(view.convert(loc, from: nil)), NSApp.isActive && win.isMainWindow && win.isVisible && win.isOnActiveSpace, phase)
                 return
             }
             let loc = event?.window === win ? event!.locationInWindow : win.mouseLocationOutsideOfEventStream
@@ -426,9 +433,9 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
             }
 #endif
             let receivesPointer = event?.window === win || win.isMainWindow
-            changed(point, NSApp.isActive && win.isVisible && win.isOnActiveSpace && receivesPointer)
+            changed(point, NSApp.isActive && win.isVisible && win.isOnActiveSpace && receivesPointer, phase)
         }
-        let observer = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .leftMouseDown, .leftMouseUp]) { event in
+        let observer = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited, .leftMouseDragged, .leftMouseDown, .leftMouseUp, .scrollWheel]) { event in
             MainActor.assumeIsolated { sample(event) }
             return event
         }

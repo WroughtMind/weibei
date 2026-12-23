@@ -55,15 +55,30 @@ class SourceCitationMarkdownView: MarkdownTextView {
 
 final class ImageMarkdownView: SourceCitationMarkdownView {
     private static let inlineRegex = try! NSRegularExpression(pattern: "\u{E000}IMAGE:([^\u{E001}]+)\u{E001}|\\[\\[([^\\]]+)\\]\\]")
-    var containsImages = false
+    var widthSensitive = false
     var images = LabImages.shared { didSet { if oldValue !== images { refreshDecoration() } } }
-    var contentWidth: CGFloat = 680 { didSet { if containsImages && contentWidth != oldValue { refreshDecoration() } } }
+    var contentWidth: CGFloat = 680 { didSet { if widthSensitive && contentWidth != oldValue { refreshDecoration() } } }
     private func refreshDecoration() {
         invalidateInlineDecoration()
         applySourceCitations()
     }
 
     override func decorate(inlineText text: NSAttributedString, theme: MarkdownTheme) -> NSAttributedString {
+        if text.length == 1, let image = text.attribute(.init("weibeiMathImage"), at: 0, effectiveRange: nil) as? UIImage,
+           image.size.width > contentWidth, contentWidth > 0,
+           let holder = text.attribute(.litextAttachment, at: 0, effectiveRange: nil) as? TextLabel.Attachment {
+            let scroll = UIScrollView(), formula = UIImageView(image: image)
+            formula.tintColor = theme.colors.body
+            formula.frame = CGRect(origin: .zero, size: image.size)
+            scroll.addSubview(formula)
+            scroll.contentSize = image.size
+            scroll.accessibilityLabel = holder.attributedStringRepresentation().string
+            scroll.accessibilityHint = CatalystInterfaceCopy.text("左右滚动查看完整公式", "Scroll horizontally to read the full formula")
+            holder.size = CGSize(width: contentWidth, height: ceil(image.size.height) + 7)
+            scroll.frame.size = holder.size
+            holder.view = scroll
+            return holder.attributedString()
+        }
         let raw = text.string, matches = Self.inlineRegex.matches(in: raw, range: NSRange(location: 0, length: text.length))
         guard !matches.isEmpty else { return text }
         let ns = raw as NSString, result = NSMutableAttributedString()

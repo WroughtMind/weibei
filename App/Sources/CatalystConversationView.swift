@@ -93,7 +93,7 @@ struct CatalystConversationView: View {
              controller.view.backgroundColor, wideTypography) =
                 (reduceMotion, workspace.interfaceTextScale.multiplier, floatingID != nil, floatingID == nil,
                  parent.bodyWidth, parent.onReadingMessage, parent.onContentHeight, workspace.interfaceLanguage, .clear, parent.wideTypography)
-            let fontSize = (floatingID != nil ? AgentChatLayoutMetrics.floatingBodyFontSize : (parent.wideTypography ? 16.0 : 14.0))
+            let fontSize = (floatingID != nil ? AgentChatLayoutMetrics.floatingBodyFontSize : (parent.wideTypography ? 16.0 : 15.0))
                 * workspace.interfaceTextScale.multiplier
             let nextTheme = ThemeKey(fontSize: fontSize, appearance: workspace.appearanceMode, customAccent: customAccent)
             var appearanceChanged = false
@@ -164,14 +164,23 @@ struct CatalystConversationView: View {
                     streaming: original.completionState == .generating ? workspace.streaming(in: sid) : inertAgentStreamingState,
                     sessionID: sid, wideTypography: wideTypography, compact: compact,
                     resolveMessage: { [weak self] in self?.latestMessage(id: original.id, compact: compact, sessionID: sid, fallback: original) ?? original },
+                    plainText: { [weak message] in message?.copyableText ?? "" },
+                    markdown: { [weak message] in message?.copyableMarkdown ?? "" },
                     onQuote: { [weak controller] text in controller?.quote(text, messageID: original.id) },
-                    onHeight: { [weak controller, weak message] h in DispatchQueue.main.async { if let message { controller?.updateAuxiliaryHeight(h, for: message) } } }
+                    onHeight: { [weak controller, weak message] size in
+                        DispatchQueue.main.async {
+                            guard let controller, let message, message.original?.role != .user,
+                                  abs(controller.bodyWidth - size.width) < 1 else { return }
+                            controller.updateAuxiliaryHeight(size.height, for: message)
+                        }
+                    }
                 ).environmentObject(workspace).environment(\.weiBeiTextScale, workspace.interfaceTextScale.multiplier)
                 if let host = auxiliaryHosts[message.id] {
                     host.controller.rootView = AnyView(root)
                     return host
                 }
                 let host = CatalystHostingView(root)
+                host.controller.safeAreaRegions = []
                 auxiliaryHosts[message.id] = host
                 if self.auxiliaryHosts.count > 36 {
                     self.auxiliaryHosts.keys.filter { $0 != message.id && self.auxiliaryHosts[$0]?.superview == nil }
@@ -272,7 +281,7 @@ private struct CatalystMessageFooter: View {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @ObservedObject var streaming: AgentStreamingState
     let sessionID: UUID?, wideTypography: Bool, compact: Bool
-    let resolveMessage: () -> AgentMessage, onQuote: (String) -> Void, onHeight: (CGFloat) -> Void
+    let resolveMessage: () -> AgentMessage, plainText: () -> String, markdown: () -> String, onQuote: (String) -> Void, onHeight: (CGSize) -> Void
 
     var body: some View {
         let current = streaming.applyingDisplayText(to: resolveMessage())
@@ -280,26 +289,19 @@ private struct CatalystMessageFooter: View {
         let showThinking = current.completionState == .generating && !current.toolActivities.contains { $0.state == .running }
             && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 8) {
-            if compact {
-                let isError = WorkspaceStore.isAgentFailureMessage(current.text)
-                if current.role == .user || isError {
-                    FloatingSelectionMessageBubble(message: current, text: text, isError: isError)
-                        .contextMenu { Button { onQuote(text) } label: { Label(store.ui("引用到输入框", "Quote into the input"), systemImage: "text.quote") } }
-                } else if showThinking {
-                    AgentThinkingIndicator(activityText: streaming.activityText, compact: true)
-                } else {
-                    Color.clear.frame(height: 1)
-                    if AgentConnectionRecoveryView.isRelevant(current.failureKind) { AgentConnectionRecoveryView(failureKind: current.failureKind) }
-                }
-            } else if current.role == .user {
-                AgentBubble(message: current, isChatWideTypography: wideTypography)
+            if current.role == .user {
+                AgentBubble(message: current, isChatWideTypography: wideTypography, compact: compact)
+                    .contextMenu { Button { onQuote(text) } label: { Label(store.ui("引用到输入框", "Quote into the input"), systemImage: "text.quote") } }
+            } else if compact && WorkspaceStore.isAgentFailureMessage(text) {
+                FloatingSelectionMessageBubble(message: current, text: text, isError: true)
             } else {
-                if showThinking { AgentThinkingIndicator(activityText: streaming.activityText, chatWideTypography: wideTypography) }
-                AgentBubble(message: current, isChatWideTypography: wideTypography, showsBody: false)
+                if showThinking { AgentThinkingIndicator(activityText: streaming.activityText, chatWideTypography: wideTypography, compact: compact) }
+                AgentBubble(message: current, isChatWideTypography: wideTypography, showsBody: false, compact: compact,
+                            plainText: plainText, markdown: markdown, onQuote: onQuote)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight(max(8, $0)) }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { onHeight($0) }
         .onChange(of: reduceMotion, initial: true) { _, enabled in if compact { store.setAgentStreamingReduceMotion(enabled, in: sessionID) } }
     }
 }

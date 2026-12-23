@@ -136,8 +136,13 @@ enum CatalystBusinessCheck {
         composer.text = text
         composer.delegate?.textViewDidChange?(composer)
     }
-    private static func submitComposer(_ composer: UITextView) {
-        _ = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
+    private static func submitComposer(_ composer: UITextView) throws {
+        try require(composer.isFirstResponder || composer.becomeFirstResponder(), "composer did not receive keyboard focus")
+        let acceptsReturn = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
+        try require(acceptsReturn != false, "Return intercepted instead of inserting a newline")
+        let action = NSSelectorFromString("performWorkspaceCommand:")
+        let send = UIKeyCommand(title: "发送问题", action: action, input: "\r", modifierFlags: .command, propertyList: AppShortcutID.submitAgentDraft.rawValue)
+        try require(UIApplication.shared.sendAction(action, to: nil, from: send, for: nil), "send command did not reach the workspace")
     }
     private static func waitEditorReady(_ store: WorkspaceStore, noteID: String, seconds: Double = 20) async throws -> MarkdownWebView {
         try await until("note editor ready", seconds: seconds) {
@@ -816,7 +821,7 @@ enum CatalystBusinessCheck {
             }
             try await answerControl("/hold-answer")
             try check("composer_prediction_enabled_by_default", store.composerPredictionsEnabled)
-            submitComposer(composer)
+            try submitComposer(composer)
             try await checkStep("waiting_status_not_clipped") {
                 let origMotion = store.motionPreference
                 defer { store.motionPreference = origMotion }
@@ -899,7 +904,7 @@ enum CatalystBusinessCheck {
 
             result["floating_rich_answer"] = try await verifySelectionChat(store, material: material, mainComposer: composer, mainConversation: controller)
             try check("selection_chat_composers_and_citation", true)
-            try check("floating_11pt_math_diagram_and_layout", true)
+            try check("floating_math_diagram_and_layout", true)
 
             (store.agentDraft, store.pendingComposerDraft) = ("WB452_STOP：持续输出，检查停止时保留已收到正文。", "WB452_STOP：持续输出，检查停止时保留已收到正文。")
             store.submitAgentDraft()
@@ -1482,7 +1487,7 @@ enum CatalystBusinessCheck {
         defer { store.setInterfaceTextScale(origScale) }
         setComposer(composer, text: "解释刚才选中的原文。WB452_ITEM=\(material.id) WB514_FLOATING_RICH")
         try await until("floating draft saved") { store.composerDraft(for: threadID) == composer.text }
-        submitComposer(composer)
+        try submitComposer(composer)
         try await until("floating answer displayed", seconds: 60) {
             !store.isAgentRunning(in: threadID) && store.conversationMessages(in: threadID).last?.text.contains(finalMarker) == true && composer.text.isEmpty
         }
@@ -1490,7 +1495,7 @@ enum CatalystBusinessCheck {
             && mainComposer.text == mainDraft && store.selectionAttachments == attachments, "floating send changed the main conversation")
         let richReply = try unwrap(store.conversationMessages(in: threadID).last.flatMap { $0.role == .assistant ? $0 : nil }, "floating rich answer unavailable")
         let richEvidence = try await verifyFloatingRichAnswer(messageID: richReply.id, in: window)
-        try capture("selection-rich-answer-11pt.png", label: "Floating selection answer · 11 pt · native inline/display math + rendered diagram")
+        try capture("selection-rich-answer.png", label: "Floating selection answer · native inline/display math + rendered diagram")
 
         setComposer(composer, text: draft)
         try await until("floating follow-up saved") { store.composerDraft(for: threadID) == draft }
@@ -1728,7 +1733,7 @@ enum CatalystBusinessCheck {
     private static func verifyFloatingRichAnswer(messageID: UUID, in window: UIWindow) async throws -> [String: Any] {
         var evidence: [String: Any] = [:], diagnostic: [String: Any] = [:]
         do {
-            try await until("floating 11pt text, formula attachments and diagram fit their real views", seconds: 30) {
+            try await until("floating answer text, formula attachments and diagram fit their real views", seconds: 30) {
                 window.layoutIfNeeded()
                 func stage(_ name: String) -> Bool {
                     diagnostic["stage"] = name
@@ -1744,7 +1749,7 @@ enum CatalystBusinessCheck {
                 let text = body.label.attributedText, mathImages = msg.blocks.first?.content.rendered.values.compactMap(\.image) ?? []
                 let mRange = (text.string as NSString).range(of: floatingBodyMarker)
                 let font = mRange.location == NSNotFound ? nil : text.attribute(.font, at: mRange.location, effectiveRange: nil) as? UIFont
-                guard mRange.location != NSNotFound, let font, abs(font.pointSize - 11) < 0.01 else { return stage("floating_body_font") }
+                guard mRange.location != NSNotFound, let font, abs(font.pointSize - AgentChatLayoutMetrics.floatingBodyFontSize) < 0.01 else { return stage("floating_body_font") }
                 guard mathImages.count == 2, mathImages.allSatisfy({ $0.cgImage != nil && $0.size.width > 0 && $0.size.height > 0 }) else { return stage("floating_math_images") }
                 guard !text.string.contains("\\frac"), !text.string.contains("$") else { return stage("floating_raw_math") }
                 guard fullyVisible(body, in: window) else { return stage("floating_body_visibility") }
@@ -1772,7 +1777,7 @@ enum CatalystBusinessCheck {
                     (diagnostic["diagram"], diagnostic["stage"]) = (diagram, diagram["stage"] as? String ?? "floating_diagram_result")
                     guard diagram["ok"] as? Bool == true else { continue }
                     evidence = ["body_font_size_pt": font.pointSize, "math_images": mathImages.count,
-                                "native_math_attachments": mathAttachments, "diagram": diagram, "screenshot": "selection-rich-answer-11pt.png"]
+                                "native_math_attachments": mathAttachments, "diagram": diagram, "screenshot": "selection-rich-answer.png"]
                     return true
                 }
                 return false
@@ -1888,7 +1893,7 @@ enum CatalystBusinessCheck {
             workspace.setInterfaceTextScale(sc)
             (workspace.appearancePreference, workspace.appearanceStyle) = (pr, sy)
             try await until("conversation applies changed typography and appearance") {
-                controller.store.theme == .weiBei(fontSize: 14 * sc.multiplier, appearance: workspace.appearanceMode)
+                controller.store.theme == .weiBei(fontSize: 15 * sc.multiplier, appearance: workspace.appearanceMode)
                     && controller.messages.allSatisfy { $0.preparedTheme == controller.store.themeRevision }
             }
         }

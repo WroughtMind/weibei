@@ -204,7 +204,17 @@ final class ConversationSelection: NSObject, TextLabelViewDelegate, UIContextMen
         guard let label = interaction.view as? TextLabelView, let record = bindings[ObjectIdentifier(label)]?.body?.record,
               let c = controller, let msg = c.messages.first(where: { $0.id == record.messageID }) else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak c] _ in
-            var actions = [UIAction(title: CatalystInterfaceCopy.text("复制整条回答", "Copy the whole answer")) { _ in UIPasteboard.general.string = msg.copyableMarkdown }]
+            var actions = [UIAction]()
+            if let selection = c?.selection, selection.hasSelection {
+                actions.append(UIAction(title: CatalystInterfaceCopy.text("复制选区", "Copy selection")) { _ in c?.copySelection() })
+            }
+            if let action = record.node.copyAction {
+                actions.append(UIAction(title: action.title) { _ in UIPasteboard.general.string = action.value })
+            }
+            let copy = msg.state == .streaming ? CatalystInterfaceCopy.text("复制已显示的文字", "Copy visible text")
+                : CatalystInterfaceCopy.text("复制整条回答", "Copy the whole answer")
+            actions.append(UIAction(title: copy) { _ in UIPasteboard.general.string = msg.copyableText })
+            actions.append(UIAction(title: CatalystInterfaceCopy.text("复制 Markdown", "Copy Markdown")) { _ in UIPasteboard.general.string = msg.copyableMarkdown })
             if c?.isFloatingConversation == true {
                 actions.append(UIAction(title: CatalystInterfaceCopy.text("引用到输入框", "Quote into the input"), image: UIImage(systemName: "text.quote")) { _ in c?.quote(msg.original?.text ?? msg.markdown, messageID: UUID(uuidString: msg.id)) })
             }

@@ -11,7 +11,15 @@ final class LabMessage {
     var blocks: [PreparedBlock] = [], original: AgentMessage?, parsed: MarkdownParser.ParseResult?, auxiliaryHeight: CGFloat = 32
     var copyableMarkdown: String {
         let raw = original?.text ?? markdown
-        return original?.role == .user ? raw : AgentCitationMarkup.displayText(from: raw)
+        return original?.role == .user ? raw : AgentCitationMarkup.visibleText(raw, streaming: state == .streaming)
+    }
+    var copyableText: String {
+        guard original?.role != .user else { return copyableMarkdown }
+        let text = blocks.compactMap { block -> String? in
+            if case .workspaceAttachment = block.kind { return nil }
+            return block.node.chatText
+        }.joined(separator: "\n\n")
+        return text.isEmpty ? copyableMarkdown : text
     }
     init(id: String = UUID().uuidString, author: String, markdown: String) {
         (self.id, self.author, self.markdown) = (id, author, markdown)
@@ -19,6 +27,53 @@ final class LabMessage {
     func append(_ text: String) {
         markdown += text
         revision += 1
+    }
+}
+
+private extension Array where Element == MarkdownInlineNode {
+    var chatText: String {
+        map { node in
+            switch node {
+            case let .text(text), let .code(text), let .html(text), let .math(text, _): text
+            case .softBreak, .lineBreak: "\n"
+            case .strong, .emphasis, .strikethrough, .image, .link: node.children.chatText
+            }
+        }.joined()
+    }
+}
+
+extension MarkdownBlockNode {
+    /// Copy the parsed document, including offscreen paragraphs. No view creation
+    /// or reparsing, and pasting a table into a spreadsheet keeps its columns.
+    var chatText: String {
+        func lines(_ parts: [MarkdownBlockNode]) -> String { parts.map(\.chatText).joined(separator: "\n") }
+        switch self {
+        case let .paragraph(content), let .heading(_, content): return content.chatText
+        case let .table(_, rows):
+            return rows.map { $0.cells.map { $0.content.chatText }.joined(separator: "\t") }.joined(separator: "\n")
+        case let .codeBlock(_, text): return text
+        case let .blockquote(items): return lines(items)
+        case let .bulletedList(_, items): return items.map { "• " + lines($0.children) }.joined(separator: "\n")
+        case let .numberedList(_, start, items):
+            return items.enumerated().map { "\($0.offset + start). " + lines($0.element.children) }.joined(separator: "\n")
+        case let .taskList(_, items):
+            return items.map { ($0.isCompleted ? "☑ " : "☐ ") + lines($0.children) }.joined(separator: "\n")
+        case .thematicBreak: return ""
+        }
+    }
+
+    var copyAction: (title: String, value: String)? {
+        switch self {
+        case .table: return (CatalystInterfaceCopy.text("复制表格（分列）", "Copy table as TSV"), chatText)
+        case .codeBlock: return (CatalystInterfaceCopy.text("复制代码", "Copy code"), chatText)
+        case let .paragraph(nodes):
+            let formulas = nodes.compactMap { node -> String? in
+                if case let .math(text, _) = node { return text }
+                return nil
+            }
+            return formulas.isEmpty ? nil : (CatalystInterfaceCopy.text("复制 LaTeX", "Copy LaTeX"), formulas.joined(separator: "\n"))
+        default: return nil
+        }
     }
 }
 

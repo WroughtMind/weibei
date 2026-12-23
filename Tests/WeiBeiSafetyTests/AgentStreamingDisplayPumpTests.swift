@@ -5,158 +5,65 @@ import WeiBeiCore
 
 @MainActor
 final class AgentStreamingDisplayPumpTests: XCTestCase {
-    @MainActor
-    private final class Rig {
-        private(set) var displayed = ""
-        private(set) var chunks: [String] = []
-        private(set) var replacements: [String] = []
-        private(set) var drainCount = 0
-
-        lazy var pump = AgentStreamingDisplayPump(hooks: .init(
-            append: { [weak self] chunk in
-                self?.displayed.append(chunk)
-                self?.chunks.append(chunk)
-            },
-            replace: { [weak self] text in
-                self?.displayed = text
-                self?.replacements.append(text)
-            },
-            didDrain: { [weak self] in self?.drainCount += 1 }
-        ))
+    func testFirstFragmentIsImmediateAndBurstsPublishLatestCompleteSnapshot() async {
+        var frames: [String] = []
+        let pump = AgentStreamingDisplayPump(publish: { frames.append($0) }, didDrain: {})
+        pump.enqueue(cumulativeText: "先")
+        XCTAssertEqual(frames, ["先"])
+        pump.enqueue(cumulativeText: "先前的内容")
+        let text = String(repeating: "👨‍👩‍👧‍👦中文字", count: 1_200)
+        pump.enqueue(cumulativeText: text)
+        await waitUntil { frames.last == text }
+        XCTAssertEqual(frames, ["先", text])
     }
 
-    func testFixedQueueConsumesAtMostFourCharactersPerTick() {
-        let rig = Rig()
-        let target = String(repeating: "字", count: 18)
-        rig.pump.enqueue(cumulativeText: target)
-        while rig.pump.pendingCharacterCount > 0 { rig.pump.stepOnce() }
-
-        XCTAssertEqual(rig.displayed, target)
-        XCTAssertEqual(rig.chunks.map(\.count), [4, 4, 4, 4, 2])
-        XCTAssertEqual(AgentStreamingDisplayPump.tickNanoseconds, 33_000_000)
-    }
-
-    func testTenThousandCharacterBacklogUsesOnlyTwoGentleSpeeds() {
-        let rig = Rig()
-        let target = String(repeating: "长", count: 10_000)
-        rig.pump.enqueue(cumulativeText: target)
-        while rig.pump.pendingCharacterCount > 0 { rig.pump.stepOnce() }
-
-        XCTAssertEqual(rig.displayed, target)
-        XCTAssertEqual(rig.chunks.first?.count, AgentStreamingDisplayPump.catchUpCharactersPerTick)
-        guard let firstNormalIndex = rig.chunks.firstIndex(where: {
-            $0.count == AgentStreamingDisplayPump.charactersPerTick
-        }) else {
-            XCTFail("catch-up mode never returned to the normal speed")
-            return
-        }
-        XCTAssertFalse(rig.chunks.dropFirst(firstNormalIndex).contains {
-            $0.count == AgentStreamingDisplayPump.catchUpCharactersPerTick
-        })
-        XCTAssertTrue(rig.chunks.dropLast().allSatisfy {
-            $0.count == AgentStreamingDisplayPump.charactersPerTick
-                || $0.count == AgentStreamingDisplayPump.catchUpCharactersPerTick
-        })
-        XCTAssertEqual(AgentStreamingDisplayPump.catchUpBacklogThreshold, 120)
-        XCTAssertEqual(AgentStreamingDisplayPump.normalBacklogThreshold, 40)
-    }
-
-    func testCumulativeSnapshotsEnqueueOnlyTheirNewSuffix() {
-        let rig = Rig()
-        rig.pump.enqueue(cumulativeText: "你好")
-        rig.pump.stepOnce()
-        rig.pump.enqueue(cumulativeText: "你好世界")
-        rig.pump.stepOnce()
-
-        XCTAssertEqual(rig.displayed, "你好世界")
-        XCTAssertEqual(rig.chunks, ["你好", "世界"])
-    }
-
-    func testInitialAndRefillBothBufferBeforePublishing() async {
-        let rig = Rig()
-        rig.pump.enqueue(cumulativeText: "甲乙丙丁")
-        XCTAssertTrue(rig.chunks.isEmpty)
-        await waitUntil { rig.chunks.count == 1 }
-
-        rig.pump.enqueue(cumulativeText: "甲乙丙丁戊己庚辛")
-        XCTAssertEqual(rig.chunks.count, 1)
-        await waitUntil { rig.chunks.count == 2 }
-        XCTAssertEqual(AgentStreamingDisplayPump.bufferNanoseconds, 80_000_000)
-    }
-
-    func testSwiftCharactersAreNeverSplit() {
-        let rig = Rig()
-        let text = "👨‍👩‍👧‍👦e\u{301}中文"
-        rig.pump.enqueue(cumulativeText: text)
-        rig.pump.stepOnce()
-
-        XCTAssertEqual(text.count, 4)
-        XCTAssertEqual(rig.chunks, [text])
-    }
-
-    func testDataCompletionReturnsBeforeVisualQueueDrains() {
-        let rig = Rig()
-        let text = String(repeating: "尾", count: 12)
-        rig.pump.finish(cumulativeText: text)
-
-        XCTAssertEqual(rig.drainCount, 0)
-        XCTAssertEqual(rig.pump.pendingCharacterCount, 12)
-        while rig.pump.pendingCharacterCount > 0 { rig.pump.stepOnce() }
-        XCTAssertEqual(rig.displayed, text)
-        XCTAssertEqual(rig.drainCount, 1)
-    }
-
-    func testProviderRewriteLandsOneAuthoritativeSnapshot() {
-        let rig = Rig()
-        rig.pump.enqueue(cumulativeText: "旧内容")
-        rig.pump.stepOnce()
-        rig.pump.enqueue(cumulativeText: "新内容")
-
-        XCTAssertEqual(rig.displayed, "新内容")
-        XCTAssertEqual(rig.replacements, ["新内容"])
-        XCTAssertEqual(rig.pump.pendingCharacterCount, 0)
-    }
-
-    func testCompletedReplyKeepsItsVisiblePrefixUntilTheDisplayQueueDrains() {
+    func testCompletionLandsAuthoritativeReplyWithoutWaitingForPlayback() {
         let run = AgentConversationRun(chatID: UUID())
-        let message = AgentMessage(role: .assistant, text: "一二三四五六七八九十", source: nil)
+        let message = AgentMessage(role: .assistant, text: String(repeating: "终稿", count: 5_000), source: nil)
         run.streaming.begin(messageID: message.id, chatID: run.chatID!)
-        run.pump.enqueue(cumulativeText: message.text)
-        run.pump.stepOnce()
+        run.pump.enqueue(cumulativeText: "草稿")
+        run.pump.enqueue(cumulativeText: "旧稿")
         run.pump.finish(cumulativeText: message.text)
-        XCTAssertEqual(run.streaming.applyingDisplayText(to: message).text, "一二三四")
-        XCTAssertEqual(message.text, "一二三四五六七八九十")
-        XCTAssertEqual(message.completionState, .completed)
-        XCTAssertEqual(run.streaming.applyingDisplayText(to: message).completionState, .generating)
-        while run.pump.pendingCharacterCount > 0 { run.pump.stepOnce() }
-        XCTAssertEqual(run.streaming.applyingDisplayText(to: message).text, message.text)
+        XCTAssertEqual(run.streaming.text, message.text)
         XCTAssertFalse(run.streaming.isDisplaying(message.id))
+        XCTAssertEqual(run.streaming.applyingDisplayText(to: message).completionState, .completed)
     }
 
-    func testToolGroupsFollowTextBoundariesWithoutRevealingFutureActivity() throws {
+    func testResetCannotPublishQueuedTextIntoNextAnswer() async {
+        var frames: [String] = []
+        let pump = AgentStreamingDisplayPump(publish: { frames.append($0) }, didDrain: {})
+        pump.enqueue(cumulativeText: "之前")
+        pump.enqueue(cumulativeText: "过期")
+        pump.stopAndReset()
+        pump.enqueue(cumulativeText: "新")
+        pump.enqueue(cumulativeText: "新的回答")
+        await waitUntil { frames.last == "新的回答" }
+        XCTAssertEqual(frames, ["之前", "新", "新的回答"])
+    }
+
+    func testToolOffsetsRemainMetadataAndNeverSplitTheAnswer() throws {
         let text = "先👨‍👩‍👧‍👦查后答"
         let activities = [
             AgentToolActivity(id: "1", name: "search", state: .completed, textOffset: 2),
             AgentToolActivity(id: "2", name: "read", state: .completed, textOffset: 2),
             AgentToolActivity(id: "3", name: "read", state: .running, textOffset: 4)
         ]
-        let early = AgentNativeMessageContent.markdown(text: String(text.prefix(1)), blocks: [], activities: activities)
+        let early = AgentNativeMessageContent.markdown(text: String(text.prefix(1)), blocks: [])
         XCTAssertEqual(early, "先")
-        let output = AgentNativeMessageContent.markdown(text: text, blocks: [], activities: activities)
-        XCTAssertEqual(output, "先👨‍👩‍👧‍👦\n\n![图示](weibei-visualization:activity/2)\n\n查后\n\n![图示](weibei-visualization:activity/4)\n\n答")
+        let output = AgentNativeMessageContent.markdown(text: text, blocks: [])
+        XCTAssertEqual(output, text)
         let start = activities[0]
         let completed = start.merging(.init(id: "1", name: "search", state: .completed, textOffset: 5))
         XCTAssertEqual(completed.textOffset, 2)
         XCTAssertEqual(try JSONDecoder().decode(AgentToolActivity.self, from: JSONEncoder().encode(completed)), completed)
     }
 
-    func testActivityInterleavesWithRichContentAndRespectsVisiblePrefix() {
+    func testRichContentKeepsItsPositionAndRespectsVisiblePrefix() {
         let blocks: [AgentMessageContentBlock] = [.text("先查"), .unavailable(type: "example", rawJSON: "{}"), .text("后答")]
-        let activities = [AgentToolActivity(id: "1", name: "read", state: .completed, textOffset: 2)]
-        let early = AgentNativeMessageContent.markdown(text: "先", blocks: blocks, activities: activities)
+        let early = AgentNativeMessageContent.markdown(text: "先", blocks: blocks)
         XCTAssertEqual(early, "先")
-        let output = AgentNativeMessageContent.markdown(text: "先查后答", blocks: blocks, activities: activities)
-        XCTAssertEqual(output, "先查\n\n![图示](weibei-visualization:activity/2)\n\n\n\n![图示](weibei-visualization:unavailable-1)\n\n后答")
+        let output = AgentNativeMessageContent.markdown(text: "先查后答", blocks: blocks)
+        XCTAssertEqual(output, "先查\n\n![图示](weibei-visualization:unavailable-1)\n\n后答")
     }
 
     func testActivityIdentityAndRevealSurviveUpdatesWithoutReplayingHistory() {

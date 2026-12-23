@@ -230,7 +230,12 @@ final class WorkspaceStore: ObservableObject {
     var focusedPane: PaneFocus { get { paneState.focusedPane } set { if paneState.focusedPane != newValue { paneState.focusedPane = newValue } } }
     var focusRequest: Int { get { paneState.focusRequest } set { if paneState.focusRequest != newValue { paneState.focusRequest = newValue } } }
     @Published var showDailyInspiration = true
-    @Published var commandPalettePresented = false { didSet { if !commandPalettePresented { (commandPaletteChatsOnly, commandPaletteQuery) = (false, "") } } }
+    var focusedComposerID: UUID?
+    private(set) var paletteComposerID: UUID?
+    @Published var commandPalettePresented = false {
+        willSet { if newValue && !commandPalettePresented { paletteComposerID = focusedComposerID ?? activeStudySessionID } }
+        didSet { if !commandPalettePresented { (commandPaletteChatsOnly, commandPaletteQuery, paletteComposerID) = (false, "", nil) } }
+    }
     @Published var commandPaletteChatsOnly = false
     @Published var commandPaletteQuery = ""
     var librarySearch = ""
@@ -1145,7 +1150,20 @@ final class WorkspaceStore: ObservableObject {
         if saved { invalidateAgentContext() }
     }
     private func item(_ itemID: String, belongsTo courseID: UUID?) -> Bool { item(withID: itemID) != nil && (courseID.map { courseMembershipIndex.courseIDs(for: itemID).contains($0) } ?? true) }
+    private func agentEditorDraft(for id: String) async throws -> NoteEditorSnapshotReadyEvent? {
+        guard activeNoteItemID == id, noteEditingSession.documentID == id, noteEditingSession.dirty else { return nil }
+        let snapshot = try await noteEditingSession.snapshot(persists: false)
+        guard snapshot.documentID == id else { throw CancellationError() }
+        return snapshot
+    }
+
     private func agentActionNoteMarkdown(_ item: StudyItem) async throws -> String {
+        if activeNoteItemID == item.id, noteEditingSession.documentID == item.id {
+            guard await freshActiveNoteEditorSnapshot(), !noteEditingSession.dirty,
+                  activeNoteItemID == item.id, noteEditorRecoveryConflictsByItemID[item.id] == nil else {
+                throw AgentConversationTargetError(message: ui("笔记仍在编辑或有未解决的冲突，已保留建议。请保存后重试。", "The note has pending edits or a conflict. Save it, then retry the saved proposal."))
+            }
+        }
         if !item.editsBackingMarkdownFile, let pending = notesByItemID[item.id] { return pending }
         if let cached = activeNoteItemID == item.id ? noteText : (notesByItemID[item.id] ?? loadedCourseNoteTextByItemID[item.id]) { return cached }
         return item.editsBackingMarkdownFile ? try await readNoteBackingMarkdown(item) : defaultNote(for: item)
@@ -3116,10 +3134,10 @@ final class WorkspaceStore: ObservableObject {
     }
 #endif
 
-    private func makeAgentHostToolHandler(target: AgentConversationTarget, focusItemIDs: Set<String>, conflictMemoryOverrides: [String: String] = [:]) -> StudyAgentHostToolHandler {
+    private func makeAgentHostToolHandler(target: AgentConversationTarget, focusItemIDs: Set<String>) -> StudyAgentHostToolHandler {
         let (preferredCourseID, capturedItemIDs) = (target.courseID?.uuidString.lowercased(), Set(importedItems.map(\.id)))
-        var capturedConflictMemory = conflictMemoryOverrides
-        for itemID in noteEditorRecoveryConflictsByItemID.keys where capturedConflictMemory[itemID] == nil {
+        var capturedConflictMemory = [String: String]()
+        for itemID in noteEditorRecoveryConflictsByItemID.keys {
             if let note = item(withID: itemID), let text = agentToolNoteText(for: note) { capturedConflictMemory[itemID] = text }
         }
         let links = noteSourceLinks.filter { capturedItemIDs.contains($0.noteItemID) && capturedItemIDs.contains($0.sourceItemID) }
@@ -3131,6 +3149,15 @@ final class WorkspaceStore: ObservableObject {
                 return try await self.executeDiscussionTool(request, target: target, focusItemIDs: focusItemIDs)
             default: break
             }
+            // Read the live draft only when a tool actually targets it. Never serialize
+            // an unrelated editor before a conversation or during a library search.
+            let draft: NoteEditorSnapshotReadyEvent?
+            switch request {
+            case .courseRead(let id, _, _, _, _), .workspaceSearch(_, .material, .some(let id), _, _):
+                draft = capturedItemIDs.contains(id) ? try await self?.agentEditorDraft(for: id) : nil
+            default: draft = nil
+            }
+            try Task.checkCancellation()
             let currentSources: [AgentHostToolSource] = if case .webOpen = request { [] } else {
                 await MainActor.run { [weak self] () -> [AgentHostToolSource] in
                     guard let self else { return [] }
@@ -3146,7 +3173,13 @@ final class WorkspaceStore: ObservableObject {
                     }
                     return self.makeAgentProjectAccessSnapshot(target: target, onlyItemIDs: filterItemIDs, onlyCourseID: filterCourseID).sources.map { raw in
                         var source = raw
-                        if self.noteEditorRecoveryConflictsByItemID[source.item.id] != nil, let markdown = capturedConflictMemory[source.item.id] { source.memoryText = markdown }
+                        if let draft, draft.documentID == source.item.id {
+                            source.memoryText = draft.markdown
+                            source.projectItem.sourceRevision = CourseDocumentSearchIndex.sourceRevision(forMarkdown: draft.markdown)
+                            source.subtitle += self.ui(" · 编辑中的草稿", " · Current editor draft")
+                        } else if self.noteEditorRecoveryConflictsByItemID[source.item.id] != nil, let markdown = capturedConflictMemory[source.item.id] {
+                            source.memoryText = markdown
+                        }
                         return source
                     }.sorted { l, r in
                         let (lFocus, rFocus) = (focusItemIDs.contains(l.item.id), focusItemIDs.contains(r.item.id))
@@ -3589,15 +3622,14 @@ final class WorkspaceStore: ObservableObject {
     func applyLastAgentAnswerToNote() { if let c = lastAgentAnswerContentForCurrentNote() { dispatchNoteCommand(.insertMarkdown, markdown: "\n\n\(noteBlockForAgentAnswer(c))") } }
     func replaceSelectionWithLastAgentAnswer() { if selectionContext?.isReplaceableNoteSelection == true, let c = lastAgentAnswerContentForCurrentNote() { dispatchNoteCommand(.replaceSelection, markdown: c) } }
     func applyAgentPatchToEditor() { if let c = lastAgentAnswerContentForCurrentNote() { dispatchNoteCommand(.applyAgentPatch, markdown: "\n\(noteBlockForAgentAnswer(c))") } }
-    /// A1: 回车与 ⌘↩ 只负责发送；「当前对话正在回答或正在停止」时直接返回，停止只走 `cancelAgentRequest(in:)`。
+    /// 发送和停止分开。回车换行，发送快捷键由当前编辑器处理，停止只走 `cancelAgentRequest(in:)`。
     func submitAgentDraft(targetCourseID: UUID? = nil, sessionID: UUID? = nil) {
-        guard let id = sessionID ?? activeStudySessionID, !isAgentRunning(in: id), agentRuns[id]?.isStoppingAgent != true,
+        guard let id = sessionID ?? activeStudySessionID,
+              id == activeStudySessionID || (id == activeSelectionAskThreadID && selectionAskThread(withID: id) != nil),
+              !isAgentRunning(in: id), agentRuns[id]?.isStoppingAgent != true,
               !composerDraft(for: id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         askAgent(replayingSelections: selectionAskThread(withID: id).map { [selectionChatContext($0)] }, targetCourseID: targetCourseID, targetSessionID: id)
     }
-    /// 命令面板「停止回答」的显式入口：只停止当前会话的回答，不碰草稿。
-    func stopActiveAgentChat() { if let id = activeStudySessionID { cancelAgentRequest(in: id) } }
-
     @discardableResult func askAgent(reusingLastUserMessage: Bool = false, replayingSelections: [SelectionContext]? = nil, targetCourseID: UUID? = nil, visibleQuestionOverride: String? = nil, questionOverride: String? = nil, targetSessionID: UUID? = nil) -> String? {
         let id = targetSessionID ?? activeStudySessionID, existingRun = id.flatMap { agentRuns[$0] }
         let question = (questionOverride ?? composerDraft(for: id)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3703,7 +3735,6 @@ final class WorkspaceStore: ObservableObject {
             latestAgentStreamingText = reply.text
             _ = updateAgentMessage(messageID, in: target.sessionID) { ($0.text, $0.contentBlocks, $0.completionState, $0.sources, $0.failureKind, $0.retryQuestion, $0.toolTrace) = (reply.text, visibleContentBlocks, .completed, sources, nil, nil, reply.toolTrace) }
             if agentStreaming.isDisplaying(messageID) {
-                if agentStreamingUsesReducedMotion || !isAgentStreamingSurfaceVisible || agentStreaming.displayingChatID != activeStudySessionID { agentStreamingDisplayPump.replaceImmediately(cumulativeText: reply.text) }
                 agentStreamingDisplayPump.finish(cumulativeText: reply.text)
             }
             if reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, visibleContentBlocks.isEmpty, reply.toolTrace.isEmpty,
@@ -3751,7 +3782,6 @@ final class WorkspaceStore: ObservableObject {
             recordAgentTargetFailure(question: question, error: error, appendUserMessage: !reusingLastUserMessage, targetCourseID: target.courseID, visibleQuestion: visibleQuestionOverride, preserveComposerDraft: questionOverride != nil, targetSessionID: target.sessionID)
             return nil
         }
-        persistCurrentNote()
         // Focus materials/notes do not require project-file grants (legacyExternal etc.).
         let (replayMaterialItemID, replayNoteItemID, isSelectionChat) = (replayingSelections?.first(where: { $0.source == .document })?.itemID, replayingSelections?.first(where: { $0.source == .note })?.itemID, AgentConversationExecution.run?.selectionThreadID != nil)
         let sentMaterialItem: StudyItem? = reusingLastUserMessage
@@ -3761,7 +3791,7 @@ final class WorkspaceStore: ObservableObject {
             ? (replayContext?.noteItemID ?? replayNoteItemID ?? previousReply?.sources.first(where: { $0.kind == .note })?.itemID).flatMap(item(withID:))
             : replayNoteItemID.flatMap(item(withID:)) ?? (isSelectionChat ? nil : activeNoteItem) ?? confirmedAgentNotes(in: target).last.flatMap { item(withID: $0.itemID) }.flatMap { $0.isNotebookNote ? $0 : nil }
         let initialAccessItemIDs = Set([selectedMaterialItem?.id, activeNoteItem?.id, sentMaterialItem?.id, sentNoteItem?.id].compactMap { $0 } + selectionAttachments.compactMap(\.itemID) + (replayingSelections ?? []).compactMap(\.itemID))
-        var projectAccess = makeAgentProjectAccessSnapshot(target: target, onlyItemIDs: initialAccessItemIDs)
+        let projectAccess = makeAgentProjectAccessSnapshot(target: target, onlyItemIDs: initialAccessItemIDs)
         let focusAllowedItemIDs = Set(projectAccess.sources.map(\.item.id)).union([sentMaterialItem?.id, sentNoteItem?.id].compactMap { $0 }).union((replayingSelections ?? []).compactMap(\.itemID))
         let sentSelections = replayingSelections.map { $0.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.itemID.map(focusAllowedItemIDs.contains) == true } } ?? currentAgentSelections(allowedItemIDs: focusAllowedItemIDs)
         let sentQuotes = reusingLastUserMessage ? [] : conversationQuotes(in: target.sessionID)
@@ -3777,24 +3807,10 @@ final class WorkspaceStore: ObservableObject {
         let capturedNoteText = sentNoteItem.flatMap { note in projectAccess.sources.first(where: { $0.item.id == note.id })?.memoryText ?? loadedAgentNoteText(for: note) } ?? ""
         associateStudySession(target.sessionID, with: agentContextCourseIDs(for: sentSelections.compactMap(\.itemID) + [sentMaterialItemID, sentNoteItemID].compactMap { $0 }, targetCourseID: target.courseID))
         let (sentLearningContext, sentCourseProfile, sentLanguage) = (makeLearningContext(target: target), makeCourseProfileContext(courseID: target.courseID), interfaceLanguage)
-        let (snapshots, continuation) = AsyncStream<NoteEditorSnapshotReadyEvent?>.makeStream()
-        noteEditingSession.requestSnapshot { result in
-            continuation.yield(try? result.get())
-            continuation.finish()
-        }
 
         return Task { @MainActor in
-            var (sentNoteText, conflictMemoryOverrides, enteredRequest) = (capturedNoteText, [String: String](), false)
+            var enteredRequest = false
             defer { if !enteredRequest { agentRequestTask = nil } }
-            for await snapshot in snapshots {
-                guard let snapshot, snapshot.documentID == sentNoteItemID else { continue }
-                sentNoteText = snapshot.markdown
-                if let index = projectAccess.sources.firstIndex(where: { $0.item.id == snapshot.documentID }) {
-                    let resolvedText = agentToolNoteText(for: projectAccess.sources[index].item, editorText: snapshot.markdown)
-                    projectAccess.sources[index].memoryText = resolvedText
-                    if let resolvedText { conflictMemoryOverrides[snapshot.documentID] = resolvedText }
-                }
-            }
             guard !Task.isCancelled else { return }
             let sentVisualAssets = await currentVisualAssetsForAgent(access: projectAccess, selectedItem: sentMaterialItem)
             defer { sentVisualAssets.forEach { try? FileManager.default.removeItem(atPath: $0.filePath) } }
@@ -3863,10 +3879,10 @@ final class WorkspaceStore: ObservableObject {
                 let courseContext = makeCourseContext(query: [question, sentSelectionText ?? ""].joined(separator: "\n\n"), courseID: target.courseID, access: projectAccess, focusMaterialItem: sentMaterialItem, focusNoteItem: sentNoteItem)
                 guard activeAgentRequestID == requestID else { return }
                 try validateAgentConversationTarget(target, mustBeActive: false)
-                let hostToolHandler = makeAgentHostToolHandler(target: target, focusItemIDs: Set([sentMaterialItemID, sentNoteItemID].compactMap { $0 }), conflictMemoryOverrides: conflictMemoryOverrides)
+                let hostToolHandler = makeAgentHostToolHandler(target: target, focusItemIDs: Set([sentMaterialItemID, sentNoteItemID].compactMap { $0 }))
                 let sourceReference = SourceReferenceTitle.parse(sentMaterialTitle), sessionMessages = studySession(withID: target.sessionID)?.messages ?? []
                 let focus = replayContext != nil ? replayContext?.focus : StudyAgentFocus(chatID: target.sessionID.uuidString.lowercased(), courseID: target.courseID?.uuidString.lowercased(), materialItemID: sentMaterialItemID, materialTitle: sentMaterialItem.map(displayTitle), pageIndex: sourceReference.pageIndex, sectionTitle: sourceReference.sectionTitle, sectionLocationID: sourceReference.sectionLocationID, sectionOrdinal: sourceReference.sectionOrdinal, selectionText: sentSelectionText, actionSource: sentSelectionText == nil ? (sentMaterialItem == nil ? "chat" : "reader") : "selection")
-                let request = StudyAgentRequest(id: requestID, reusingLastUserMessage: reusingLastUserMessage && (previousReply?.requestContext != nil || previousReply?.completionState == .completed), question: question, materialTitle: sentMaterialTitle, materialText: "", materialIsTruncated: false, noteTitle: sentNoteTitle, noteText: "", noteItemID: sentNoteItemID, noteBaselineContentDigest: Self.textDigest(sentNoteText), selectionTitle: sentSelectionTitle, selectionText: sentSelectionText, selectionSources: sentSelectionSources, knownSources: sessionMessages.flatMap(\.sources), userEvidence: Dictionary(uniqueKeysWithValues: sessionMessages.filter { $0.role == .user }.map { ("[用户：\($0.id.uuidString.lowercased())]", $0.text) }), courseContext: courseContext, projectScope: projectAccess.scope, focus: focus, visualAssets: sentVisualAssets, learningContext: sentLearningContext, courseProfile: sentCourseProfile, language: sentLanguage, contextRevision: "\(requestWorkspaceRevision):\(requestID.uuidString.lowercased())", confirmedNotes: confirmedAgentNotes(in: target), reasoningEffort: reasoningEffort)
+                let request = StudyAgentRequest(id: requestID, reusingLastUserMessage: reusingLastUserMessage && (previousReply?.requestContext != nil || previousReply?.completionState == .completed), question: question, materialTitle: sentMaterialTitle, materialText: "", materialIsTruncated: false, noteTitle: sentNoteTitle, noteText: "", noteItemID: sentNoteItemID, noteBaselineContentDigest: Self.textDigest(capturedNoteText), selectionTitle: sentSelectionTitle, selectionText: sentSelectionText, selectionSources: sentSelectionSources, knownSources: sessionMessages.flatMap(\.sources), userEvidence: Dictionary(uniqueKeysWithValues: sessionMessages.filter { $0.role == .user }.map { ("[用户：\($0.id.uuidString.lowercased())]", $0.text) }), courseContext: courseContext, projectScope: projectAccess.scope, focus: focus, visualAssets: sentVisualAssets, learningContext: sentLearningContext, courseProfile: sentCourseProfile, language: sentLanguage, contextRevision: "\(requestWorkspaceRevision):\(requestID.uuidString.lowercased())", confirmedNotes: confirmedAgentNotes(in: target), reasoningEffort: reasoningEffort)
                 _ = updateAgentMessage(assistantMessage.id, in: target.sessionID) { $0.requestContext = AgentRequestContext(request) }
                 (agentStreaming.activityText, didStartModelRequest) = (ui("正在思考", "Thinking"), true)
                 let reply: StudyAgentReply

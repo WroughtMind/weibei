@@ -49,12 +49,18 @@ struct AgentToolActivityGroup: View {
         if running, let cur = message.toolActivities.last(where: { $0.state == .running }) {
             return cur.name == "$web_search" ? store.ui("正在搜索网页", "Searching the web") : store.ui("正在", "Working: ") + title(cur.name)
         }
-        let kinds = message.toolActivities.map { AgentActivityIcon.catalog[$0.name]?.kind ?? .other }
-        let (s, r, o) = (kinds.filter { $0 == .search }.count, kinds.filter { $0 == .read }.count, kinds.filter { $0 == .other }.count)
-        var parts = [s > 0 ? store.ui("搜索 \(s) 次", "\(s) searches") : nil, r > 0 ? store.ui("读取 \(r) 次", "\(r) reads") : nil, o > 0 ? store.ui("执行 \(o) 项操作", "\(o) operations") : nil].compactMap { $0 }
-        if parts.isEmpty { parts = [store.ui("查看搜索来源", "View search sources")] }
-        if message.toolActivities.contains(where: { $0.state == .failed }) { parts.append(store.ui("有失败项", "Includes failures")) }
-        return parts.joined(separator: " · ")
+        let failed = message.toolActivities.filter { $0.state == .failed }.count
+        if failed > 0 {
+            return store.ui("有 \(failed) 项操作未完成，查看详情", failed == 1 ? "One action failed · Details" : "\(failed) actions failed · Details")
+        }
+        let titles = message.sources.map(\.title).filter { !$0.isEmpty }
+        if let first = titles.first {
+            let count = Set(titles).count
+            return count == 1 ? store.ui("参考了「\(first)」", "Used \(first)") :
+                store.ui("参考了「\(first)」等 \(count) 份资料", "Used \(first) and \(count - 1) more")
+        }
+        let read = message.toolActivities.contains { AgentActivityIcon.catalog[$0.name]?.kind == .read }
+        return read ? store.ui("查看查阅记录", "View reading activity") : store.ui("查看操作记录", "View activity")
     }
 
     var body: some View {

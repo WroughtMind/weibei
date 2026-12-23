@@ -12,7 +12,7 @@ extension MarkdownTheme {
         (t.colors.body, t.colors.code, t.colors.emphasis) = (ink, ink, ink)
         (t.colors.codeBackground, t.colors.highlight, t.colors.selectionBackground) =
             (p.codePaper(for: appearance), p.accent(for: appearance), p.selectionFill(for: appearance))
-        (t.spacings.paragraph, t.spacings.headingBefore) = (fontSize * 0.75, fontSize)
+        (t.spacings.paragraph, t.spacings.headingBefore) = (fontSize * 0.72, fontSize * 0.66)
         (t.table.headerBackgroundColor, t.table.cellBackgroundColor, t.table.stripeCellBackgroundColor, t.table.borderColor, t.table.cornerRadius) =
             (p.paperInset(for: appearance), .clear, p.paperRaised(for: appearance).withAlphaComponent(0.35), p.hairline(for: appearance), 6)
         return t
@@ -76,7 +76,7 @@ final class SourceCitationTooltips: NSObject, UIToolTipInteractionDelegate {
 final class PreparedBlock {
     enum Kind { case markdown, card(String), diagram(String), workspaceAttachment(String) }
     let id: String, messageID: String, node: MarkdownBlockNode, content: MarkdownContent, kind: Kind
-    var width: CGFloat = 0, height: CGFloat = 32, draft = "", collapsed = false
+    var width: CGFloat = 0, height: CGFloat = 32, draft = "", collapsed = false, containsMath = false
     var horizontalOffsets: [CGFloat] = [], attachmentSelections: [NSRange?] = []
     weak var renderedView: BlockView?
     var preparedText: NSAttributedString?, preparedLayout: TextLabel.Layout?
@@ -120,6 +120,10 @@ final class ContentStore {
 
     func prepare(_ message: LabMessage, width: CGFloat) async -> Bool {
         let started = CACurrentMediaTime(), generation = self.generation, revision = message.revision, text = message.markdown
+        if text.isEmpty && message.blocks.isEmpty {
+            (message.preparedTheme, message.displayedRevision) = (themeRevision, revision)
+            return true
+        }
         let streaming = message.state == .streaming, previousMath = message.parsed?.mathContext ?? [:]
         let parsed: MarkdownParser.ParseResult
         if message.parsedRevision == revision, let cached = message.parsed { parsed = cached } else {
@@ -144,8 +148,9 @@ final class ContentStore {
             }
             let rendered = lazyRendered ?? renderedMath(for: parsed.mathContext)
             lazyRendered = rendered
-            var imageSources: Set<String> = [], highlights: [Int: CodeHighlighter.HighlightMap] = [:]
+            var containsMath = false, imageSources: Set<String> = [], highlights: [Int: CodeHighlighter.HighlightMap] = [:]
             let transformed = [node].rewrite { (inline: MarkdownInlineNode) -> [MarkdownInlineNode] in
+                if case .math = inline { containsMath = true }
                 if case let .image(source, _) = inline {
                     imageSources.insert(source)
                     return [.text("\u{E000}IMAGE:\(source)\u{E001}")]
@@ -165,7 +170,7 @@ final class ContentStore {
             prepareCode(node)
             let block = PreparedBlock(id: "\(message.id)/\(index)", messageID: message.id, node: node,
                                       content: MarkdownContent(blocks: transformed, rendered: rendered, highlightMaps: highlights), fixtureCard: message.original == nil)
-            (block.imageSources, block.citationTitles) = (imageSources, citationTitles)
+            (block.imageSources, block.citationTitles, block.containsMath) = (imageSources, citationTitles, containsMath)
             if index < oldBlocks.count {
                 let prior = oldBlocks[index]
                 views[prior.id]?.saveInteractionState()

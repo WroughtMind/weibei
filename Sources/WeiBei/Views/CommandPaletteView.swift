@@ -57,10 +57,12 @@ struct CommandPaletteView: View {
         appendIf(store.canApplyAgentAnswer, store.ui("插入回答到笔记", "Insert Answer into Note"), key: .applyAgentAnswerToNote) { store.applyLastAgentAnswerToNote() }
         appendIf(store.canApplyAgentAnswer, store.ui("追加回答到笔记末尾", "Append Answer to End of Note"), key: .applyAgentPatchToEditor) { store.applyAgentPatchToEditor() }
         appendIf(store.canReplaceNoteSelection, store.ui("替换笔记选区", "Replace Note Selection"), key: .replaceNoteSelection) { store.replaceSelectionWithLastAgentAnswer() }
-        if store.isAgentRunningInActiveChat {
-            items.append(cmd(store.ui("停止回答", "Stop response")) { store.stopActiveAgentChat() })
-        } else if !store.agentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items.append(cmd(store.ui("发送问题", "Send question"), key: .submitAgentDraft) { store.submitAgentDraft() })
+        if let id = store.paletteComposerID {
+            if store.isAgentRunning(in: id) {
+                items.append(cmd(store.ui("停止回答", "Stop response")) { store.cancelAgentRequest(in: id) })
+            } else if !store.composerDraft(for: id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                items.append(cmd(store.ui("发送问题", "Send question"), key: .submitAgentDraft) { store.submitAgentDraft(sessionID: id) })
+            }
         }
         return items
     }

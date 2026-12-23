@@ -16,6 +16,7 @@ final class BlockView: UIView, UITextViewDelegate {
     private lazy var save = UIButton(type: .system)
     private var diagram: DiagramView?, workspaceContent: UIView?, displayedSelection: SelectionDisplay?
     private var cachedGeometry: (label: TextLabelView, text: NSAttributedString, layout: TextLabel.Layout)?
+    private var overflowHints: [HorizontalScrollHint] = []
     private var lastWidth: CGFloat = 0, lastHeight: CGFloat = 0, displayedText = "", displayedWidth: CGFloat = 0
     private var revealingText: [(range: NSRange, layer: CAShapeLayer, until: CFTimeInterval)] = [], revealCleanup: DispatchWorkItem?
     private(set) var record: PreparedBlock?, isRestoringInteractionState = false
@@ -55,7 +56,8 @@ final class BlockView: UIView, UITextViewDelegate {
 
     func configure(_ block: PreparedBlock, theme: MarkdownTheme) {
         saveInteractionState()
-        (onChange, record, markdown.containsImages) = (nil, block, !block.imageSources.isEmpty)
+        (onChange, record, markdown.widthSensitive) = (nil, block, !block.imageSources.isEmpty || block.containsMath)
+        overflowHints.removeAll()
         workspaceContent?.removeFromSuperview()
         selectionOverlay.removeFromSuperlayer()
         (workspaceContent, cachedGeometry, lastWidth, displayedSelection, selectionOverlay.path, selectionOverlay.fillColor) =
@@ -66,7 +68,7 @@ final class BlockView: UIView, UITextViewDelegate {
             if block.preparedText == nil {
                 markdown.setContentImmediately(block.content, theme: theme)
                 let text = markdown.textLabelView.attributedText
-                var portable = !Self.ownsContext(block.node)
+                var portable = !block.containsMath && !Self.ownsContext(block.node)
                 text.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: text.length)) { v, _, _ in
                     if (v as? TextLabel.Attachment)?.view != nil { portable = false }
                 }
@@ -202,7 +204,16 @@ final class BlockView: UIView, UITextViewDelegate {
         if bounds.width != lastWidth { (cachedGeometry, lastWidth) = (nil, bounds.width) }
         if displayedWidth != 0, displayedWidth != bounds.width { finishTextReveal() }
         switch record.kind {
-        case .markdown: syncMarkdownFrame(width: bounds.width)
+        case .markdown:
+            syncMarkdownFrame(width: bounds.width)
+            if preparedLabel.isHidden {
+                markdown.layoutIfNeeded()
+                let scrollers = scrollViews(in: markdown)
+                if overflowHints.count != scrollers.count || zip(overflowHints, scrollers).contains(where: { $0.scroll !== $1 }) {
+                    overflowHints = scrollers.map(HorizontalScrollHint.init)
+                }
+                overflowHints.forEach { $0.update() }
+            }
         case .card:
             (cardTitle.frame, fold.frame, draft.frame, save.frame) = (
                 CGRect(x: 12, y: 8, width: bounds.width - 84, height: 34), CGRect(x: bounds.width - 64, y: 8, width: 52, height: 32),
@@ -233,7 +244,9 @@ final class BlockView: UIView, UITextViewDelegate {
         isRestoringInteractionState = true
         defer { isRestoringInteractionState = false }
         markdown.layoutIfNeeded()
-        zip(scrollViews(in: markdown), record.horizontalOffsets).forEach { $0.contentOffset.x = $1 }
+        zip(scrollViews(in: markdown), record.horizontalOffsets).forEach { scroll, x in
+            scroll.contentOffset.x = min(max(0, x), max(0, scroll.contentSize.width - scroll.bounds.width))
+        }
         zip(attachmentLabels, record.attachmentSelections).forEach { $0.selectionRange = $1 }
     }
 
@@ -313,8 +326,48 @@ final class BlockView: UIView, UITextViewDelegate {
         case .markdown: Self.plainText(in: label, range: range)
         case let .card(source): record!.draft.isEmpty ? source : record!.draft
         case let .diagram(source): source
-        case let .workspaceAttachment(id): id.hasPrefix("activity/") ? "" : CatalystInterfaceCopy.text("[互动内容]", "[interactive content]")
+        case .workspaceAttachment: CatalystInterfaceCopy.text("[互动内容]", "[interactive content]")
         case nil: ""
         }
+    }
+}
+
+/// A thin, persistent position indicator for overflowing code, tables and formulas.
+/// It sits on the lower edge and never participates in hit testing.
+@MainActor
+private final class HorizontalScrollHint {
+    weak var scroll: UIScrollView?
+    private let track = CALayer(), thumb = CALayer()
+    private var offset: NSKeyValueObservation?, size: NSKeyValueObservation?
+
+    init(_ view: UIScrollView) {
+        scroll = view
+        view.showsHorizontalScrollIndicator = false
+        view.panGestureRecognizer.allowedScrollTypesMask = .all
+        track.zPosition = 2
+        track.cornerRadius = 1.5
+        thumb.cornerRadius = 1.5
+        track.addSublayer(thumb)
+        view.layer.addSublayer(track)
+        offset = view.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.update() } }
+        size = view.observe(\.contentSize) { [weak self] _, _ in MainActor.assumeIsolated { self?.update() } }
+    }
+
+    deinit { track.removeFromSuperlayer() }
+
+    func update() {
+        guard let scroll else { return }
+        let bounds = scroll.bounds, width = bounds.width, content = scroll.contentSize.width
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        track.isHidden = width <= 0 || content <= width + 1
+        guard !track.isHidden else { return }
+        let ink = UIColor.label.resolvedColor(with: scroll.traitCollection)
+        track.backgroundColor = ink.withAlphaComponent(0.08).cgColor
+        thumb.backgroundColor = ink.withAlphaComponent(0.34).cgColor
+        track.frame = CGRect(x: bounds.minX, y: bounds.maxY - 3, width: width, height: 3)
+        let length = width * width / content
+        thumb.frame = CGRect(x: min(width - length, max(0, bounds.minX * width / content)), y: 0, width: length, height: 3)
     }
 }

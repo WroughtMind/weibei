@@ -19,6 +19,15 @@ final class ShortcutsMenuTests: XCTestCase {
         }
     }
 
+    func testFixedMenuSearchAndReaderBindingsAreUnavailableToCustomActions() {
+        for chord in [AppShortcutChord(key: "0", modifiers: .command), .init(key: "0", modifiers: [.command, .option]),
+                      .init(key: "[", modifiers: [.command, .option]), .init(key: "]", modifiers: [.command, .option]),
+                      .init(key: "g", modifiers: .command), .init(key: "g", modifiers: [.command, .shift])] {
+            XCTAssertFalse(AppShortcutCatalog.acceptsRecording(chord))
+            XCTAssertNil(AppShortcutCatalog.action(matching: chord, overrides: [.submitAgentDraft: chord]))
+        }
+    }
+
     func testRecordingWithoutCommandControlOrOptionIsRejected() {
         XCTAssertFalse(AppShortcutCatalog.acceptsRecording(AppShortcutChord(key: "a", modifiers: [])))
         XCTAssertFalse(AppShortcutCatalog.acceptsRecording(AppShortcutChord(key: "a", modifiers: .shift)))

@@ -91,6 +91,15 @@ final class ChatMarkdownAuditTests: XCTestCase {
         XCTAssertTrue(MarkdownLiteralRanges.ranges(in: "").isEmpty)
     }
 
+    func testIncompleteReferencesReturnOnCompletionAndUnknownReferencesStayLiteral() {
+        let memo = AgentMessageMarkdownMemo(), partial = "原话 [学习记录：未结束"
+        XCTAssertEqual(memo.outputs(text: partial, sources: [], language: .chinese, streaming: true).display, "原话 ")
+        XCTAssertEqual(memo.outputs(text: partial, sources: [], language: .chinese).display, partial)
+        for text in ["保留 [", "保留 [学习计划", "原话 [材料：未匹配]", "原话 [学习记录 这一段"] {
+            XCTAssertEqual(memo.outputs(text: text, sources: [], language: .chinese, streaming: true).display, text)
+        }
+    }
+
     func testCitationAndFormulaPipelinePreservesCodeAndClickableLinks() {
         let code = "```latex\n[材料：示例] \\hat y\n$$x$$\n```"
         let link = "[材料：示例](https://example.com)"

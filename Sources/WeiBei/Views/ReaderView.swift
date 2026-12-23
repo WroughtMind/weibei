@@ -96,7 +96,7 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
         }
         .frame(minWidth: 0, maxWidth: 320 * textScale)
         .readerLayerVisible(showsTitle)
-        .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", activationHeight: rowHeight, controlsInteractive: showsTitle, visible: $visible))
+        .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", activationHeight: rowHeight, slipHeight: hasSlips ? PaneTitleMetrics.slipHeight(textScale) : 0, controlsInteractive: showsTitle, visible: $visible))
         // Reserve the same space above each title, outside the pointer region.
         // Removing the last extra tab must not move any of the three titles.
         .padding(.top, hasSlips ? 0 : PaneTitleMetrics.slipHeight(textScale))
@@ -244,7 +244,7 @@ private struct ReaderMaterialTabs: View {
         .overlay(alignment: .trailing) {
             Button(action: close) { Image(systemName: "xmark").weiBeiText(9, weight: .medium) }
                 .buttonStyle(WeiBeiIconButtonStyle(size: closeSize)).accessibilityLabel(closeLabel).help(closeLabel)
-                .opacity(hovered ? 1 : 0).allowsHitTesting(hovered).padding(.trailing, 3)
+                .opacity(hovered ? 1 : 0.55).padding(.trailing, 3)
         }
         .frame(height: PaneTitleMetrics.slipHeight(textScale))
         .background {
@@ -2430,16 +2430,25 @@ enum ReaderWebSearch {
           const style = Object.assign(document.createElement('style'), { id: 'weibei-search-style', textContent: '::highlight(weibei-search){background:color-mix(in srgb,var(--weibei-note-accent,var(--accent)) 24%,transparent)}::highlight(weibei-search-current){background:color-mix(in srgb,var(--weibei-note-accent,var(--accent)) 55%,transparent)}' });
           document.head.append(style);
           const hits = [], rows = []; if (!query) { window.weiBeiSearchHits = hits; return rows; }
-          const sel = 'p,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,pre,div,section,article', nodes = Array.from(root.querySelectorAll(sel));
-          if (!nodes.length) nodes.push(root);
-          let blockIndex = 0, heading = '';
-          for (const block of nodes) {
-            if (block.closest('script,style,nav,button,[hidden],[aria-hidden="true"],[data-weibei-annotation-ui]') || block.querySelector(sel) || !block.getClientRects().length) continue;
-            const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT), parts = []; let text = '', node;
-            while (node = walker.nextNode()) {
-              if (!node.textContent || node.parentElement?.closest('script,style,button,[hidden],[aria-hidden="true"]')) continue;
-              parts.push({node, start: text.length, end: text.length + node.textContent.length}); text += node.textContent;
+          const sel = 'p,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,pre,div,section,article';
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          const groups = [];
+          let node, lastGroup;
+          while (node = walker.nextNode()) {
+            const parent = node.parentElement;
+            if (!parent || !node.length || parent.closest('script,style,nav,button,[hidden],[aria-hidden="true"],[data-weibei-annotation-ui]')) continue;
+            const owner = parent.closest(sel), block = owner && root.contains(owner) ? owner : root;
+            if (!block.getClientRects().length || !parent.getClientRects().length) continue;
+            if (block !== lastGroup?.block) {
+              lastGroup = {block, parts: [], text: ''};
+              groups.push(lastGroup);
             }
+            const start = lastGroup.text.length;
+            lastGroup.text += node.data;
+            lastGroup.parts.push({node, start, end: lastGroup.text.length});
+          }
+          let blockIndex = 0, heading = '';
+          for (const {block, parts, text} of groups) {
             if (!text.trim()) continue;
             blockIndex++;
             if (/^H[1-6]$/.test(block.tagName) || /heading|标题/i.test(block.className)) heading = text.trim().split(/[：:]/)[0].slice(0, 8);
@@ -2463,10 +2472,26 @@ enum ReaderWebSearch {
     static func activate(_ index: Int, captureOrigin: Bool = false) -> String {
         """
         (() => {
-          if (\(captureOrigin)) window.weiBeiSearchOrigin = { x: window.scrollX, y: window.scrollY, scrollers: Array.from(document.querySelectorAll('*')).filter(el => el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1).map(el => ({element: el, left: el.scrollLeft, top: el.scrollTop})) };
+          if (\(captureOrigin)) window.weiBeiSearchOrigin = { x: window.scrollX, y: window.scrollY, scrollers: [] };
           if (window.WeiBeiOffice?.isPresentation) { window.WeiBeiOffice.activateSearchResult(\(index)); return; }
           const range = window.weiBeiSearchHits?.[\(index)]; CSS.highlights.delete('weibei-search-current');
-          if (range) { CSS.highlights.set('weibei-search-current', new Highlight(range)); range.startContainer.parentElement?.scrollIntoView({block:'center',behavior:'instant'}); }
+          if (!range || !range.startContainer.isConnected) return;
+          CSS.highlights.set('weibei-search-current', new Highlight(range));
+          const origin = window.weiBeiSearchOrigin;
+          const target = () => range.getClientRects()[0] || range.getBoundingClientRect();
+          for (let el = range.startContainer.parentElement; el && el !== document.scrollingElement; el = el.parentElement) {
+            const style = getComputedStyle(el);
+            const y = /auto|scroll/.test(style.overflowY) && el.scrollHeight > el.clientHeight;
+            const x = /auto|scroll/.test(style.overflowX) && el.scrollWidth > el.clientWidth;
+            if (!x && !y) continue;
+            if (origin && !origin.scrollers.some(s => s.element === el)) origin.scrollers.push({element: el, left: el.scrollLeft, top: el.scrollTop});
+            const r = target(), b = el.getBoundingClientRect();
+            el.scrollBy({top: y ? r.top + r.height/2 - b.top - el.clientHeight/2 : 0,
+                         left: x ? r.left + r.width/2 - b.left - el.clientWidth/2 : 0, behavior:'instant'});
+          }
+          const r = target();
+          window.scrollBy({top: r.top + r.height/2 - innerHeight/2,
+                           left: r.right > innerWidth || r.left < 0 ? r.left + r.width/2 - innerWidth/2 : 0, behavior:'instant'});
         })();
         """
     }

@@ -161,10 +161,12 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         if topInsetChanged { flow.topInset = topInset }
         let nextWidth = min(width, usesWorkspaceChrome ? (workspaceBodyWidth ?? max(1, min(960, width - 24))) : max(240, min(maximumBodyWidth, width - 56)))
         let widthChanged = nextWidth != bodyWidth, resized = widthChanged || laidOutWidth != width
-        let anchor = laidOutWidth > 0 && widthChanged ? (dragAnchor ?? captureAnchor()) : nil
-        if anchor != nil { dragAnchor = anchor }
+        let viewportChanged = usesWorkspaceChrome && collection.bounds.height != view.bounds.height
+        let follow = followsLatest && !selection.hasSelection
+        let anchor = laidOutWidth > 0 && !follow && (resized || viewportChanged || topInsetChanged) ? (dragAnchor ?? captureAnchor()) : nil
+        if widthChanged, let anchor { dragAnchor = anchor }
         let started = CACurrentMediaTime(), wasUpdating = layoutTransaction
-        if resized || topInsetChanged {
+        if resized || topInsetChanged || viewportChanged {
             (layoutTransaction, bodyWidth) = (true, nextWidth)
             if widthChanged {
                 if laidOutWidth > 0 { reflowVisibleParagraphs() }
@@ -180,10 +182,11 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
                 CGRect(x: 24, y: view.bounds.height - 112, width: width - 88, height: 88), CGRect(x: width - 56, y: view.bounds.height - 90, width: 40, height: 40))
         }
         collection.frame = usesWorkspaceChrome ? view.bounds : CGRect(x: 0, y: 78, width: width, height: max(100, view.bounds.height - 202))
-        latest.frame = CGRect(x: (width - 34) / 2, y: collection.frame.maxY - 68, width: 34, height: 34)
-        if resized || topInsetChanged {
+        latest.frame = CGRect(x: max(0, width - 42), y: max(0, collection.frame.maxY - 44), width: 34, height: 34)
+        if resized || topInsetChanged || viewportChanged {
             collection.layoutIfNeeded()
-            if let anchor { restore(anchor) }
+            if follow && !messages.isEmpty { scrollToLatest() }
+            else if let anchor { restore(anchor) }
             layoutTransaction = wasUpdating
             if laidOutWidth > 0 { metrics.record("resize_ms", (CACurrentMediaTime() - started) * 1000) }
             scheduleWidthConvergence()
@@ -197,7 +200,13 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         region.size.height *= 1.2
         for attrs in flow.layoutAttributesForElements(in: region) ?? [] {
             let p = attrs.indexPath
-            guard p.section < messages.count, p.item >= 1, p.item <= messages[p.section].blocks.count else { continue }
+            guard p.section < messages.count, p.item >= 1 else { continue }
+            if p.item > messages[p.section].blocks.count {
+                if let cell = collection.cellForItem(at: p) as? MessageCell, let host = cell.auxiliary as? CatalystHostingView {
+                    measureQuestion(messages[p.section], in: host)
+                }
+                continue
+            }
             let block = messages[p.section].blocks[p.item - 1]
             if block.width != bodyWidth { autoreleasepool { _ = store.measure(block, width: bodyWidth) } }
         }
@@ -270,7 +279,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
     }
 
     private func withAnchoredLayout(preserveFollow: Bool = true, follow overrideFollow: Bool? = nil, anchor overrideAnchor: Anchor?? = nil, _ work: (Anchor?) -> Void) {
-        let follow = overrideFollow ?? (preserveFollow && followsLatest)
+        let follow = (overrideFollow ?? (preserveFollow && followsLatest)) && !selection.hasSelection
         let anchor = overrideAnchor ?? (follow ? nil : captureAnchor())
         let wasUpdating = layoutTransaction
         layoutTransaction = true
@@ -318,7 +327,9 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             selection.paint(cell.body!)
             if stale { requestLayoutRefresh() }
         } else if let auxiliaryView, message.original != nil {
-            cell.showAuxiliary(auxiliaryView(message))
+            let content = auxiliaryView(message)
+            cell.showAuxiliary(content)
+            if let host = content as? CatalystHostingView { measureQuestion(message, in: host) }
         } else {
             cell.showActions(message, copy: { UIPasteboard.general.string = message.copyableMarkdown },
                              quote: { [weak self] in self?.quote(message.copyableMarkdown, messageID: UUID(uuidString: message.id)) },
@@ -326,6 +337,12 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
                                  if let source = message.original?.sources.first { self?.openSource?(source) } else { self?.openWorkspace?(0) }
                              })
         }
+    }
+
+    private func measureQuestion(_ message: LabMessage, in host: CatalystHostingView) {
+        guard message.original?.role == .user, bodyWidth > 0 else { return }
+        let size = host.controller.sizeThatFits(in: CGSize(width: bodyWidth, height: .greatestFiniteMagnitude))
+        updateAuxiliaryHeight(size.height, for: message)
     }
 
     private func itemHeight(at path: IndexPath) -> CGFloat {
@@ -344,7 +361,8 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         guard scrollView === collection else { return }
         updateSelectionActions()
         guard !layoutTransaction else { return }
-        (followsLatest, latest.isHidden) = (distanceToBottom < 32, distanceToBottom < 32)
+        followsLatest = distanceToBottom < 2 && !selection.hasSelection
+        latest.isHidden = followsLatest || selection.hasSelection
         guard usesWorkspaceChrome else { return }
         if let path = collection.indexPathsForVisibleItems.min(),
            let id = UUID(uuidString: messages[path.section].id), lastReadingMessageID != id {
@@ -374,7 +392,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
                 _ = await store.prepare(message, width: bodyWidth)
                 guard !Task.isCancelled, generation == scenarioGeneration else { return }
             }
-            withAnchoredLayout(preserveFollow: false) { _ in
+            withAnchoredLayout { _ in
                 messages.insert(contentsOf: incoming, at: 0)
                 UIView.performWithoutAnimation { collection.performBatchUpdates { collection.insertSections(IndexSet(integersIn: 0..<incoming.count)) } }
             }
@@ -421,18 +439,29 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         loadingSession = true
         defer { loadingSession = false }
         savedHistory = session.messages
-        let generation = resetSession(earlier: max(0, session.messages.count - 240))
-        for value in savedHistory.dropFirst(earlier) {
+        let firstPage = max(0, session.messages.count - 240)
+        let generation = resetSession(earlier: session.messages.count)
+        // Let the newest viewport paint before preparing the rest of the history.
+        var initial: [LabMessage] = [], height: CGFloat = 0
+        for value in savedHistory.dropFirst(firstPage).reversed() {
             let message = renderMessage(value)
             _ = await store.prepare(message, width: bodyWidth)
-            guard generation == scenarioGeneration else { return }
-            messages.append(message)
+            guard generation == scenarioGeneration, !Task.isCancelled else { return }
+            initial.append(message)
+            height += message.blocks.reduce(message.auxiliaryHeight) { $0 + $1.height + store.theme.spacings.paragraph }
+            if height >= max(collection.bounds.height, view.bounds.height) && value.role == .user { break }
+            if height >= 2 * max(collection.bounds.height, view.bounds.height) { break }
         }
+        messages = initial.reversed()
+        earlier -= messages.count
         collection.reloadData()
         collection.layoutIfNeeded()
         scrollToLatest()
         if animateFirstTurn { messages.indices.forEach(animateInsertion(in:)) }
         status.text = session.title
+        if earlier > firstPage {
+            prependBatch(start: firstPage, incoming: savedHistory[firstPage..<earlier].map(renderMessage))
+        }
     }
 
     private func renderMessage(_ value: AgentMessage) -> LabMessage {
@@ -446,8 +475,8 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
     private func formattedMarkdown(_ value: AgentMessage, memo: AgentMessageMarkdownMemo) -> String {
         if isFloatingConversation, WorkspaceStore.isAgentFailureMessage(value.text) { return "" }
         guard value.role == .assistant else { return usesWorkspaceChrome ? "" : value.text }
-        let text = AgentNativeMessageContent.markdown(text: value.text, blocks: value.contentBlocks, activities: value.toolActivities)
-        return memo.outputs(text: text, sources: value.sources, language: interfaceLanguage).finalized
+        let text = AgentNativeMessageContent.markdown(text: value.text, blocks: value.contentBlocks)
+        return memo.outputs(text: text, sources: value.sources, language: interfaceLanguage, streaming: value.completionState == .generating).finalized
     }
 
     func setImages(_ images: LabImages) {
@@ -514,9 +543,9 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
     }
 
     func updateAuxiliaryHeight(_ height: CGFloat, for message: LabMessage) {
-        guard height.isFinite, height > 0, abs(message.auxiliaryHeight - height) > 0.5,
+        guard height.isFinite, height > 0, message.auxiliaryHeight != ceil(height),
               messages.contains(where: { $0 === message }) else { return }
-        message.auxiliaryHeight = height
+        message.auxiliaryHeight = ceil(height)
         requestLayoutRefresh()
     }
 
@@ -542,15 +571,19 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
 
     func revealMessage(_ id: UUID) async {
         guard savedHistory.contains(where: { $0.id == id }) else { return }
+        let generation = scenarioGeneration
         while !messages.contains(where: { $0.id == id.uuidString }), earlier > 0 {
             prependSavedHistory()
-            await preparation?.value
-            if Task.isCancelled { return }
+            guard let preparation else { return }
+            await preparation.value
+            guard !Task.isCancelled, scenarioGeneration == generation else { return }
         }
         guard let section = messages.firstIndex(where: { $0.id == id.uuidString }) else { return }
         collection.layoutIfNeeded()
         guard let frame = collection.layoutAttributesForItem(at: IndexPath(item: 0, section: section))?.frame else { return }
-        (collection.contentOffset.y, followsLatest) = (clampOffsetY(frame.minY - flow.topInset), false)
+        collection.contentOffset.y = clampOffsetY(frame.minY - flow.topInset)
+        followsLatest = distanceToBottom < 2
+        latest.isHidden = followsLatest
     }
 
     private func prependSavedHistory() {
@@ -1228,6 +1261,16 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
                 try expect((index == 0 ? rect.minX < 1 : abs(rect.midX - width / 2) < 1) && !body.copyText().isEmpty, "公式对齐或可复制正文错误")
             }
         }
+
+        let latex = Array(repeating: "x^2", count: 30).joined(separator: "+")
+        let wide = await preparedMessage("$$" + latex + "$$\n\n| A | B |\n| --- | --- |\n| 3 | 4 |", in: typoStore)
+        let formula = try unwrap(wide.blocks.first, "长公式缺失")
+        let view = typoStore.view(for: formula, width: 280)
+        view.layoutIfNeeded()
+        let scroll = try unwrap(view.scrollViews(in: view.markdown).first, "长公式必须能横向阅读")
+        try expect(scroll.contentSize.width > scroll.bounds.width && scroll.bounds.width <= 280 &&
+                   formula.node.copyAction?.value == latex && wide.copyableText.contains("A\tB\n3\t4"), "公式或表格复制丢失结构")
+        try expect(wide.copyableMarkdown.contains("$$" + latex + "$$"), "Markdown 原文丢失定界符")
 
         for block in blocks where block.imageSources.isEmpty {
             switch (block.kind, block.node) {

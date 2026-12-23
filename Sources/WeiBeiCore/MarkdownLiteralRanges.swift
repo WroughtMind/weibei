@@ -3,6 +3,17 @@ import Markdown
 
 /// Source ranges whose spelling must survive display-only prose cleanup.
 public enum AgentCitationMarkup {
+    private static let partialReference = try? NSRegularExpression(
+        pattern: #"\[(?:材料|笔记|选区|学习记录|学习记忆|会话|问答)[：:][^\]\n]{0,300}\z"#
+    )
+
+    public static func visibleText(_ text: String, streaming: Bool) -> String {
+        guard streaming, let match = partialReference?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range, in: text),
+              !MarkdownLiteralRanges.ranges(in: text).contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { return text }
+        return String(text[..<range.lowerBound])
+    }
+
     private static let regex = try? NSRegularExpression(
         pattern: #"\[(材料|笔记|选区|学习记录|学习记忆|会话|问答)[：:]\s*([^\]\n]{1,300})\]"#
     )

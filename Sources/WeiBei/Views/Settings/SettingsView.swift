@@ -509,8 +509,8 @@ struct SettingsView: View {
             guard let chord = store.customShortcutOverrides[id] else { continue }
             let name = id.title(language: store.interfaceLanguage)
             if AppShortcutCatalog.isReservedTextEditingChord(chord) {
-                return store.ui("已保留「\(name)」的旧设置，但 \(chord.display) 保留给文本编辑，原组合不执行。",
-                                "The saved setting for “\(name)” is preserved, but \(chord.display) is reserved for text editing and will not run.")
+                return store.ui("已保留「\(name)」的旧设置，但 \(chord.display) 由系统或固定功能使用，原组合不执行。",
+                                "The saved setting for “\(name)” is preserved, but \(chord.display) is reserved by a built-in command and will not run.")
             }
             if let conflict = AppShortcutCatalog.conflict(for: chord, excluding: id, overrides: store.customShortcutOverrides) {
                 let other = conflict.title(language: store.interfaceLanguage)
@@ -560,7 +560,7 @@ struct SettingsView: View {
     private func applyRecordedShortcut(_ id: AppShortcutID, chord: AppShortcutChord) {
         defer { stopShortcutRecording() }
         guard AppShortcutCatalog.acceptsRecording(chord) else {
-            return shortcut.status = (store.ui("系统编辑键不能占用，并且组合里要有 ⌘、⌃ 或 ⌥。", "System editing keys stay reserved, and the shortcut needs ⌘, ⌃, or ⌥."), true)
+            return shortcut.status = (store.ui("系统和内置功能的快捷键不能占用，并且组合里要有 ⌘、⌃ 或 ⌥。", "System and built-in shortcuts stay reserved, and the shortcut needs ⌘, ⌃, or ⌥."), true)
         }
         if let conflict = AppShortcutCatalog.conflict(for: chord, excluding: id, overrides: store.customShortcutOverrides) {
             let name = conflict.title(language: store.interfaceLanguage)

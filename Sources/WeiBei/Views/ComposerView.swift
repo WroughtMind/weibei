@@ -14,7 +14,7 @@ struct ComposerView: View {
     var prompt: String, focused: FocusState<Bool>.Binding, fontSize: CGFloat, lineLimit: ClosedRange<Int>?
     var height: CGFloat, compactMaxHeight: CGFloat? = nil, sendButtonSize: CGFloat, trailingPadding: CGFloat, sendTrailing: CGFloat
     var horizontalPadding: CGFloat = 10, verticalPadding: CGFloat = 0, isFloating = false, focusesOnAppear = false
-    var focusTrigger = 0, sessionID: UUID? = nil, attachedHeader: AnyView? = nil, submit: () -> Void
+    var focusTrigger = 0, sessionID: UUID? = nil, attachedHeader: AnyView? = nil, submit: (UUID) -> Void
 
     private var targetID: UUID? { isFloating ? sessionID : store.activeStudySessionID }
     private var isRunning: Bool { targetID.map { store.isAgentRunning(in: $0) } ?? false }
@@ -74,10 +74,18 @@ struct ComposerView: View {
             if !isFloating { ui.mainDraft = store.composerDraft(for: targetID) }
             if focusesOnAppear || focused.wrappedValue { ui.focusRequest &+= 1 }
         }
-        .onChange(of: focused.wrappedValue) { _, on in if on { ui.focusRequest &+= 1 } }
+        .onChange(of: focused.wrappedValue) { _, on in
+            if on {
+                ui.focusRequest &+= 1
+                store.focusedComposerID = targetID
+            } else if store.focusedComposerID == targetID { store.focusedComposerID = nil }
+        }
         .onChange(of: focusTrigger) { _, _ in ui.focusRequest &+= 1 }
         .onChange(of: suggestion == nil) { _, cleared in if cleared { ui.suggestionHovered = false } }
-        .onChange(of: targetID) { _, id in if !isFloating { ui.mainDraft = store.composerDraft(for: id) } }
+        .onChange(of: targetID) { _, id in
+            if focused.wrappedValue { store.focusedComposerID = id }
+            if !isFloating { ui.mainDraft = store.composerDraft(for: id) }
+        }
         .onReceive(store.$agentDraft) { value in if !isFloating, ui.mainDraft != value { ui.mainDraft = value } }
         .onChange(of: ui.mainDraft) { _, newValue in
             store.saveComposerDraft(newValue, for: targetID)
@@ -103,8 +111,12 @@ struct ComposerView: View {
                 Image(systemName: isRunning ? "stop.fill" : isFloating ? "paperplane.fill" : "arrow.up")
             }
             .buttonStyle(WeiBeiIconButtonStyle(size: sendButtonSize, prominence: isRunning ? .neutral : .primary, cornerRadius: sendButtonSize / 2))
-            .accessibilityLabel(Text(label)).help(label)
+            .accessibilityLabel(Text(label))
+            .help(isRunning ? label : store.ui("回车换行，\(store.chord(for: .submitAgentDraft).display) 发送",
+                                               "Return for a new line, \(store.chord(for: .submitAgentDraft).display) to send"))
+#if !targetEnvironment(macCatalyst)
             .keyboardShortcut(focused.wrappedValue && !isRunning ? KeyboardShortcut(.return, modifiers: [.command]) : nil)
+#endif
             .transition(WeiBeiTransition.floating).animation(WeiBeiMotion.visibility(showsControl), value: showsControl)
             .weiBeiFadeWhenReducingMotion(showsControl).opacity(showsControl ? 1 : 0).disabled(!showsControl).accessibilityHidden(!showsControl)
         }
@@ -118,8 +130,12 @@ struct ComposerView: View {
     }
 
     private func commitAndSubmit() {
-        guard !isRunning, canSend else { return }
-        if !isFloating { store.saveComposerDraft(ui.mainDraft, for: targetID) }
-        submit()
+        guard let targetID, !isRunning, canSend else { return }
+        if isFloating {
+            guard targetID == store.activeSelectionAskThreadID else { return }
+        } else {
+            store.saveComposerDraft(ui.mainDraft, for: targetID)
+        }
+        submit(targetID)
     }
 }
