@@ -9,11 +9,11 @@ final class LabImages {
     private let images = NSCache<NSString, UIImage>(), errors = NSCache<NSString, NSString>(), loader: MarkdownImageSchemeHandler
     private var loading: Set<String> = []
 
-    init(loader: MarkdownImageSchemeHandler = MarkdownImageSchemeHandler()) {
-        self.loader = loader
+    init(loader: MarkdownImageSchemeHandler? = nil) {
+        self.loader = loader ?? MarkdownImageSchemeHandler()
         (images.totalCostLimit, errors.countLimit) = (32 * 1024 * 1024, 128)
     }
-    deinit { loader.invalidate() }
+    isolated deinit { loader.invalidate() }
     func image(for source: String) -> UIImage? { images.object(forKey: source as NSString) }
     func error(for source: String) -> String? { errors.object(forKey: source as NSString).map(String.init) }
     func remove(_ source: String) {
@@ -26,8 +26,8 @@ final class LabImages {
         let loader = self.loader
         Task {
             do {
+                guard let data = await withCheckedContinuation({ c in loader.loadImage(source: source) { c.resume(returning: $0) } }) else { throw CocoaError(.fileReadUnknown) }
                 let img = try await Task.detached(priority: .utility) { () throws -> CGImage in
-                    guard let data = await withCheckedContinuation({ c in loader.loadImage(source: source) { c.resume(returning: $0) } }) else { throw CocoaError(.fileReadUnknown) }
                     let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1600,
                                 kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary
                     guard let src = CGImageSourceCreateWithData(data as CFData, nil), let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { throw CocoaError(.fileReadCorruptFile) }

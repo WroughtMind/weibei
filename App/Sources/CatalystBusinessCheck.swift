@@ -1402,8 +1402,11 @@ enum CatalystBusinessCheck {
             try await checkUntil("full_question_fits_native_bubble", "the full question fits the measured message cell") {
                 questionFits(question, in: window)
             }
+            let change = UIPasteboard.general.changeCount
             try await run([.press("chat-copy-question")])
-            try check("copy_preserves_full_question", UIPasteboard.general.string == question)
+            try await checkUntil("copy_preserves_full_question", "one click writes the entire multiline question to the system clipboard") {
+                UIPasteboard.general.changeCount != change && UIPasteboard.general.string == question
+            }
             try await answerControl("/continue-answer")
             try await until("real HTTP stream began") {
                 store.isAgentRunningInActiveChat && store.agentStreaming.displayingChatID == store.activeStudySessionID && store.agentStreaming.text.count > 80

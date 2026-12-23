@@ -298,8 +298,7 @@ private struct CatalystMessageFooter: View {
             && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 8) {
             if current.role == .user {
-                AgentBubble(message: current, isChatWideTypography: wideTypography, compact: compact)
-                    .contextMenu { Button { onQuote(text) } label: { Label(store.ui("引用到输入框", "Quote into the input"), systemImage: "text.quote") } }
+                AgentBubble(message: current, isChatWideTypography: wideTypography, compact: compact, onQuote: onQuote)
             } else if compact && WorkspaceStore.isAgentFailureMessage(text) {
                 FloatingSelectionMessageBubble(message: current, text: text, isError: true)
             } else {

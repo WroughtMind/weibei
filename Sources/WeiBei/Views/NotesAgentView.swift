@@ -1753,6 +1753,7 @@ private struct ChatCopyButton: View {
     var icon = "doc.on.doc"
     let value: () -> String
     @State private var copied = false
+    @State private var hovering = false
     @State private var generation = 0
 
     var body: some View {
@@ -1771,10 +1772,13 @@ private struct ChatCopyButton: View {
         } label: {
             Image(systemName: copied ? "checkmark" : icon)
                 .weiBeiText(12.5, weight: .medium)
-                .foregroundStyle(copied ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk)
-                .frame(width: 26, height: 26).contentShape(Rectangle())
+                .foregroundStyle(copied || hovering ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk)
+                .frame(width: 26, height: 26)
+                .background(WeiBeiTheme.accent.opacity(hovering ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(hint).accessibilityLabel(hint)
+        .onHover { hovering = $0 }
         .task(id: generation) {
             guard copied else { return }
             do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
@@ -1823,6 +1827,7 @@ private struct QuestionText: UIViewRepresentable {
 private struct QuestionBubble: View {
     @EnvironmentObject private var store: WorkspaceStore
     let text: String, compact: Bool
+    var onQuote: ((String) -> Void)?
 
     var body: some View {
         let size = compact ? AgentChatLayoutMetrics.floatingUserFontSize : 15
@@ -1844,6 +1849,14 @@ private struct QuestionBubble: View {
                 shape.fill(WeiBeiTheme.paperInset.opacity(store.appearanceMode.isDark ? 0.74 : 0.64))
                     .overlay { shape.strokeBorder(WeiBeiTheme.hairline.opacity(0.34), lineWidth: 0.7) }
             }
+#if targetEnvironment(macCatalyst)
+            // The quote menu belongs to the message, not to its adjacent copy button.
+            .contextMenu {
+                if let onQuote {
+                    Button { onQuote(text) } label: { Label(store.ui("引用到输入框", "Quote into the input"), systemImage: "text.quote") }
+                }
+            }
+#endif
         }
         .frame(maxWidth: 552, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1916,7 +1929,7 @@ struct AgentBubble: View {
 
     var body: some View {
         if message.role == .user {
-            QuestionBubble(text: message.text, compact: compact)
+            QuestionBubble(text: message.text, compact: compact, onQuote: onQuote)
         } else {
             VStack(alignment: .leading, spacing: 5) {
                 regularMessageContent
@@ -2466,7 +2479,13 @@ private struct AgentMessageMarkdownText: View {
             let handler = MarkdownImageSchemeHandler()
             handler.update(markdownBaseURLString: store.currentMarkdownBaseURL?.absoluteString ?? "", attachmentDirectory: store.currentAttachmentDirectory,
                            appearanceMode: store.appearanceMode, interfaceLanguage: store.interfaceLanguage)
-            if let imageURL = handler.validatedLocalImageURL(source: url.absoluteString) { _ = CatalystDesktopWindow.shared.open(imageURL) }
+            Task { @MainActor in
+                if let imageURL = await handler.validatedLocalImageURL(source: url.absoluteString) {
+                    _ = CatalystDesktopWindow.shared.open(imageURL)
+                } else {
+                    store.showTransientNoteStatus(store.ui("图片无法读取，请检查文件位置。", "The image could not be read. Check its location."))
+                }
+            }
         }
     }
 #endif
