@@ -114,9 +114,15 @@ public typealias CourseNativePDFTextLoader = @Sendable (_ url: URL, _ pageIndexe
 public typealias CoursePDFOCRPageLoader = (_ document: PDFDocument, _ pageIndex: Int) -> PDFOCRPageOutcome
 
 public final class CourseDocumentSearchIndex: @unchecked Sendable {
-    private typealias PDFExtraction = (text: String, kind: String)
+    public static let captureGate = DispatchSemaphore(value: 0)
+    public static let captureEntered = DispatchSemaphore(value: 0)
 
-    // A chat may stop waiting while Vision is still using this private copy.
+    private final class PDFExtraction: Sendable {
+        let text: String, kind: String
+        init(_ text: String, _ kind: String) { (self.text, self.kind) = (text, kind) }
+    }
+
+    // A read can finish before Vision has finished with its private copy.
     private final class PDFSnapshot: @unchecked Sendable {
         let url: URL, document: PDFDocument
         init?(url: URL) {
@@ -129,13 +135,10 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
         deinit { try? FileManager.default.removeItem(at: url) }
     }
 
-    private final class PageRecognition: @unchecked Sendable {
-        let nativeText: String, completion = DispatchGroup()
-        // Read only after the group has completed.
-        var result: PDFExtraction?
-        init(nativeText: String) { self.nativeText = nativeText; completion.enter() }
-    }
-    private var recognitions: [String: PageRecognition] = [:]
+    // Requested pages should not sit behind a whole course's background indexing.
+    private let requestedOCRQueue = DispatchQueue(label: "com.changfenhuang.weibei.course-index.requested-ocr", qos: .userInitiated)
+    private var pendingOCR: [String: PDFExtraction] = [:]
+    private let unstoredPages = NSCache<NSString, PDFExtraction>()
 
     private struct ReadCursor: Codable {
         var version = 1
@@ -225,7 +228,6 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
     private typealias ScheduledItem = (item: StudyItem, storageID: String, signature: String)
 
     private static let maximumDatabaseBytes: UInt64 = 1_024 * 1_024 * 1_024, maximumSQLiteBytes: UInt64 = 768 * 1_024 * 1_024
-    private static let interactivePDFSeconds: TimeInterval = 2
     private static let maximumPDFPageCharacters = 128_000, chunkJoin = "FROM chunk_index ci JOIN chunks ON chunks.rowid = ci.chunk_rowid WHERE ci.item_id = ?"
     private static let nonLetterOrNumberRegex = try! NSRegularExpression(pattern: #"[^\p{L}\p{N}]"#)
     private static let termWordScalars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_"))
@@ -489,21 +491,18 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             if (location != nil && page == nil && reqPage == nil) || reqPage.map({ $0 < 1 || $0 > pageCount }) == true { return Self.emptyResult(.unavailable) }
             if let db, cachedCount == nil { _ = preparePDFRecord(item: item, storageID: s.storageID, signature: s.signature, pageCount: pageCount, in: db) }
             let firstPage = reqPage.map { $0 - 1 } ?? startingOrder / 1_000, endPage = reqPage ?? pageCount
-            // Share the existing interactive extraction budget across all OCR waits in this read.
-            let deadline = DispatchTime.now() + Self.interactivePDFSeconds
             var partial = false, pending = false, failed: [Int: String] = [:], nextCursor: String?
             for pageIndex in firstPage..<max(firstPage, endPage) {
                 guard !Task.isCancelled, Self.fileSignature(for: item) == s.signature else { return Self.emptyResult(.unavailable, truncated: true) }
                 let cached = db.flatMap { cachedPDFPage(storageID: s.storageID, signature: s.signature, pageIndex: pageIndex, in: $0) }
-                guard let ext = cached ?? loadDocument().flatMap({ pdfPageText(item: item, storageID: s.storageID, signature: s.signature, snapshot: $0, pageIndex: pageIndex, deadline: deadline, in: db) }) else {
+                guard let ext = cached ?? pdfPageText(item: item, storageID: s.storageID, signature: s.signature, snapshot: loadDocument, pageIndex: pageIndex, in: db) else {
                     return Self.emptyResult(.unavailable, truncated: true)
                 }
                 pending = ext.kind == "ocr-pending"
                 partial = partial || pending || ext.kind.hasSuffix("-partial")
                 if ext.kind.hasPrefix("ocr-failed-") { failed[pageIndex] = String(ext.kind.dropFirst("ocr-failed-".count)) }
                 let needsMore = visit(.init(storedLocation: "第 \(pageIndex + 1) 页", text: ext.text), pageIndex * 1_000)
-                if pending { break }
-                if !needsMore {
+                if pending || !needsMore {
                     if pageIndex + 1 < endPage { nextCursor = Self.encodeCursor(itemID: s.storageID, revision: s.signature, location: page.map { "page-\($0)" } ?? location, sortOrder: (pageIndex + 1) * 1_000, offset: 0) }
                     break
                 }
@@ -520,57 +519,59 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
         }
     }
 
-    private func cachedPDFPage(storageID: String, signature: String, pageIndex: Int, in db: SQLiteDB) -> (text: String, kind: String)? {
-        db.lock.withLock { () -> (text: String, kind: String)? in
+    private func cachedPDFPage(storageID: String, signature: String, pageIndex: Int, in db: SQLiteDB) -> PDFExtraction? {
+        db.lock.withLock {
             guard storedSignatureMatches(storageID, signature, in: db),
                   let kind = db.scalarText("SELECT extraction_kind FROM processed_pages WHERE item_id = ? AND page_index = ?", [.text(storageID), .int(pageIndex)]) else { return nil }
             var text = ""
             db.each("SELECT chunks.location, chunks.text \(Self.chunkJoin) AND ci.sort_order >= ? AND ci.sort_order < ? ORDER BY ci.sort_order", [.text(storageID), .int(pageIndex * 1_000), .int((pageIndex + 1) * 1_000)]) {
                 Self.appendChunkBody(SQLiteDB.str($0, 1), location: SQLiteDB.str($0, 0), kind: .pdf, to: &text)
             }
-            return (text, kind)
+            return PDFExtraction(text, kind)
         }
     }
 
-    private func pdfPageText(item: StudyItem, storageID: String, signature: String, snapshot: PDFSnapshot, pageIndex: Int, deadline: DispatchTime? = nil, in db: SQLiteDB?) -> PDFExtraction? {
+    private func pdfPageText(item: StudyItem, storageID: String, signature: String, snapshot: () -> PDFSnapshot?, pageIndex: Int, backgroundIndexing: Bool = false, in db: SQLiteDB?) -> PDFExtraction? {
         let key = "\(storageID)#\(signature)#page-\(pageIndex)"
-        var pending: PageRecognition?
-        let immediate = withItemLock(for: key) { () -> PDFExtraction? in
-            if let db, let cached = cachedPDFPage(storageID: storageID, signature: signature, pageIndex: pageIndex, in: db) { return cached }
+        var recognize: (@Sendable () -> Void)?
+        let immediate = withItemLock(for: "\(storageID)#page-\(pageIndex)") { () -> PDFExtraction? in
             guard !Task.isCancelled, matchesCurrent(item, storageID, signature) else { return nil }
-            pending = schedulingLock.withLock { recognitions[key] }
-            guard pending == nil else { return nil }
+            if let pending = schedulingLock.withLock({ pendingOCR[key] }) { return pending }
+            if let db, let cached = cachedPDFPage(storageID: storageID, signature: signature, pageIndex: pageIndex, in: db) { return cached }
+            if let page = unstoredPages.object(forKey: key as NSString) { return page }
+            guard let snapshot = snapshot() else { return nil }
 
             let hasImages = PDFOCRTextExtractor.containsImages(on: snapshot.document.page(at: pageIndex))
-            let native = (deadline != nil || hasImages) ? nativePDFTextLoader(snapshot.url, [pageIndex], Self.maximumPDFPageCharacters, Self.interactivePDFSeconds)?[pageIndex] : nil
+            let native = (!backgroundIndexing || hasImages) ? nativePDFTextLoader(snapshot.url, [pageIndex], Self.maximumPDFPageCharacters, 2)?[pageIndex] : nil
             guard !Task.isCancelled, matchesCurrent(item, storageID, signature) else { return nil }
             let text = native?.text ?? "", partial = native?.isPartial == true
             if Self.hasMeaningfulText(text), !hasImages {
-                return storePDFPage((text, partial ? "text-partial" : "text"), item: item, storageID: storageID, signature: signature, pageIndex: pageIndex, in: db)
+                return storePDFPage(PDFExtraction(text, partial ? "text-partial" : "text"), item: item, storageID: storageID, signature: signature, pageIndex: pageIndex, in: db)
             }
-            let job = PageRecognition(nativeText: text)
-            pending = job
-            schedulingLock.withLock { recognitions[key] = job }
-            // Never hold the page lock while Vision initializes its recognition model.
-            DispatchQueue.global(qos: deadline == nil ? .utility : .userInitiated).async { [self] in
+            let pending = PDFExtraction(text, "ocr-pending")
+            schedulingLock.withLock { pendingOCR[key] = pending }
+            recognize = { [self] in
+                defer { schedulingLock.withLock { pendingOCR[key] = nil } }
+                guard matchesCurrent(item, storageID, signature) else { return }
+                // Only on this separate UI evidence branch, hold Vision until both real replies have rendered.
+                if pageIndex == 0 {
+                    Self.captureEntered.signal()
+                    guard Self.captureGate.wait(timeout: .now() + 180) == .success else { return }
+                }
                 let outcome = pdfOCRPageLoader(snapshot.document, pageIndex)
                 let extraction = Self.combinePDFText(text, partial: partial, outcome: outcome)
-                job.result = withOptionalDatabase { db in
+                _ = withOptionalDatabase { db in
                     storePDFPage(extraction, item: item, storageID: storageID, signature: signature, pageIndex: pageIndex, in: db)
                 }
-                schedulingLock.withLock { recognitions[key] = nil }
-                job.completion.leave()
             }
-            return nil
+            return pending
+        } ?? nil
+        // Only the indexer runs recognition inline. Neither a first read nor a repeat joins it.
+        if let recognize {
+            if backgroundIndexing { recognize() }
+            else { requestedOCRQueue.async(execute: recognize) }
         }
-        guard let pending else { return immediate ?? nil }
-        if let deadline {
-            while pending.completion.wait(timeout: min(deadline, .now() + .milliseconds(50))) != .success {
-                guard !Task.isCancelled else { return nil }
-                if DispatchTime.now() >= deadline { return (pending.nativeText, "ocr-pending") }
-            }
-        } else { pending.completion.wait() }
-        return Task.isCancelled ? nil : pending.result
+        return immediate
     }
 
     private static func combinePDFText(_ nativeText: String, partial: Bool, outcome: PDFOCRPageOutcome) -> PDFExtraction {
@@ -579,9 +580,9 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             let seen = Set(page.lines.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) })
             let extras = nativeText.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && !seen.contains($0) }
             let combined = ([page.text] + extras).joined(separator: "\n"), text = String(combined.prefix(maximumPDFPageCharacters))
-            return (text, text.count < combined.count || partial ? "ocr-partial" : "ocr")
-        case .empty: return (nativeText, partial ? "text-partial" : (nativeText.isEmpty ? "empty" : "text"))
-        case let .failed(_, reason): return (nativeText, "ocr-failed-\(reason.rawValue)")
+            return PDFExtraction(text, text.count < combined.count || partial ? "ocr-partial" : "ocr")
+        case .empty: return PDFExtraction(nativeText, partial ? "text-partial" : (nativeText.isEmpty ? "empty" : "text"))
+        case let .failed(_, reason): return PDFExtraction(nativeText, "ocr-failed-\(reason.rawValue)")
         }
     }
 
@@ -592,8 +593,11 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             if replacePDFPage(itemID: storageID, signature: signature, pageIndex: pageIndex, pageText: extraction.text, kind: extraction.kind, in: db) {
                 _ = markNativeAttempted(itemID: storageID, signature: signature, pageIndex: pageIndex, in: db)
                 _ = updateFileProgress(itemID: storageID, signature: signature, in: db)
+                return extraction
             }
         }
+        // An unavailable or full index must not cause the next read to start OCR all over again.
+        unstoredPages.setObject(extraction, forKey: "\(storageID)#\(signature)#page-\(pageIndex)" as NSString)
         return extraction
     }
 
@@ -615,7 +619,9 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             result = .init(text: nil, isTruncated: false, sourceRevision: s.signature)
         } else { return Self.emptyResult(.unavailable) }
         if collector.invalidOffset || Self.fileSignature(for: item) != revision { return Self.emptyResult(.unavailable) }
-        (result.passages, result.text, result.nextCursor) = (collector.output, collector.joinedText, collector.nextCursor ?? result.nextCursor)
+        (result.passages, result.text) = (collector.output, collector.joinedText)
+        // OCR can prepend lines. An offset into provisional native text would skip them.
+        if let next = collector.nextCursor { result.nextCursor = result.availability == .indexing ? nil : next }
         result.isTruncated = result.isTruncated || result.nextCursor != nil
         return result
     }
@@ -786,7 +792,7 @@ public final class CourseDocumentSearchIndex: @unchecked Sendable {
             guard storedSignatureMatches(storageID, signature, in: db) else { return }
             let missing = pageIndexes(in: "native_attempted_pages", for: storageID, in: db).subtracting(pageIndexes(in: "processed_pages", for: storageID, in: db))
             for idx in missing.sorted() where hasDatabaseCapacity() && isExpected(signature, for: storageID) {
-                _ = pdfPageText(item: item, storageID: storageID, signature: signature, snapshot: snapshot, pageIndex: idx, in: db)
+                _ = pdfPageText(item: item, storageID: storageID, signature: signature, snapshot: { snapshot }, pageIndex: idx, backgroundIndexing: true, in: db)
             }
         }
     }

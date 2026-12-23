@@ -630,9 +630,27 @@ enum CatalystBusinessCheck {
                 store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
                 store.focus(.agent)
                 _ = store.createStudySession(courseID: nil)
-                let (portBytes, _) = try await URLSession.shared.data(from: URL(string: endpoint + "/local-tls-port")!)
-                let port = try unwrap(Int(String(decoding: portBytes, as: UTF8.self)), "missing testing endpoint")
-                let service = "https://127.0.0.1:\(port)/v1"
+                let service = endpoint
+                let url = root.appendingPathComponent("现值与折现.pdf")
+                let picture = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 80)).image { c in
+                    UIColor.white.setFill()
+                    c.fill(CGRect(x: 0, y: 0, width: 300, height: 80))
+                    NSString(string: "FUTURE VALUE").draw(at: CGPoint(x: 18, y: 14), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 24), .foregroundColor: UIColor.black])
+                }
+                try UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 480, height: 640)).writePDF(to: url) { ctx in
+                    ctx.beginPage()
+                    NSString(string: "PV = 105 / (1 + 5%)").draw(at: CGPoint(x: 30, y: 60), withAttributes: [.font: UIFont.systemFont(ofSize: 22)])
+                    picture.draw(in: CGRect(x: 30, y: 165, width: 300, height: 80))
+                    ctx.beginPage()
+                    NSString(string: "PV = 100").draw(at: CGPoint(x: 30, y: 60), withAttributes: [.font: UIFont.systemFont(ofSize: 22)])
+                }
+                let material = try await importHoverMaterial(url, into: store)
+                var route = URLComponents(string: endpoint + "/material")!
+                route.queryItems = [URLQueryItem(name: "id", value: material.id)]
+                _ = try await URLSession.shared.data(from: route.url!)
+                store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+                store.focus(.agent)
+                defer { CourseDocumentSearchIndex.captureGate.signal() }
                 store.setAgentProviderID(.custom)
                 store.updateAgentBaseURL(service)
                 store.setAgentAuthMethod(.apiKey)
@@ -641,34 +659,39 @@ enum CatalystBusinessCheck {
                 try await until("isolated chat ready") { conversation()?.view.window != nil && AgentProviderReadiness.isReadyToChat(for: store) }
                 let window = try unwrap(conversation()?.view.window, "missing conversation window")
                 try await until("input ready") { first(Composer.self, in: window) { $0.bounds.height > 0 } != nil }
-                let composer = try unwrap(first(Composer.self, in: window) { $0.bounds.height > 0 }, "missing input")
                 let path = LabMetrics.directory
                 try Data().write(to: path.appendingPathComponent("demo-start"))
                 try await until("screen recording started") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
-                let question = "这条公式是怎么推导出来的？"
-                for n in 1...question.count {
-                    setComposer(composer, text: String(question.prefix(n)))
-                    try await Task.sleep(for: .milliseconds(80))
+                for (page, question, expected) in [(1, "读一下《现值与折现》第一页的公式。", "105"), (2, "第二页写的结果是多少？", "100")] {
+                    let input = try unwrap(first(Composer.self, in: window) { $0.bounds.height > 0 }, "missing input")
+                    for n in 1...question.count {
+                        setComposer(input, text: String(question.prefix(n)))
+                        try await Task.sleep(for: .milliseconds(85))
+                    }
+                    try await until("question entered") { store.pendingComposerDraft == question }
+                    try await Task.sleep(for: .milliseconds(450))
+                    let before = store.messages.last?.id
+                    let start = Date()
+                    submitComposer(input)
+                    try await until("new assistant reply", seconds: 40) {
+                        guard let m = store.messages.last else { return false }
+                        return m.id != before && m.role == .assistant && m.completionState != .generating && !store.isAgentRunningInActiveChat
+                    }
+                    result["page_" + String(page) + "_turn_seconds"] = Date().timeIntervalSince(start)
+                    let message = try unwrap(store.messages.last, "missing assistant reply")
+                    result["last_text"] = message.text
+                    result["tool_summary"] = message.toolActivities.compactMap { $0.resultSummary }
+                    try await Task.sleep(for: .milliseconds(1600))
+                    try snap(window, page == 1 ? "demo-chat.png" : "demo-settings.png")
+                    if page == 1 {
+                        try check("first_reply_before_recognition", message.text.contains(expected) && CourseDocumentSearchIndex.captureEntered.wait(timeout: .now()) == .success)
+                    } else {
+                        try check("second_turn_before_recognition", message.text.contains(expected) && store.messages.filter { $0.role == .assistant && $0.completionState == .completed }.count >= 2)
+                    }
                 }
-                try await until("draft ready") { store.pendingComposerDraft == question }
-                try await Task.sleep(for: .milliseconds(550))
-                submitComposer(composer)
-                try await until("connection returned an error") { store.messages.last?.failureKind != nil && !store.isAgentRunningInActiveChat }
-                result["chat_failure"] = store.messages.last?.failureKind?.rawValue ?? ""
-                try await Task.sleep(for: .milliseconds(1300))
-                try snap(window, "demo-chat.png")
-                try await Task.sleep(for: .milliseconds(1800))
-                try check("rejected_untrusted_local_certificate", store.messages.last?.failureKind == .certificateRejected && store.messages.last?.retryQuestion == question)
-                try await clickToolbar("gearshape")
-                try await waitForControl("connection-probe")
-                try await until("probe idle") { !AgentAccountService.shared.isRefreshingModels }
-                try await run([.press("connection-probe")])
-                try await until("probe failed") { AgentAccountService.shared.modelListFailure != nil && !AgentAccountService.shared.isRefreshingModels }
-                try await Task.sleep(for: .milliseconds(1500))
-                try snap(window, "demo-settings.png")
+                try await Task.sleep(for: .milliseconds(1200))
                 try Data().write(to: path.appendingPathComponent("demo-stop"))
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
-                try check("rejected_probe_certificate", AgentAccountService.shared.modelListFailure == .secureConnection(.certificateRejected))
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }

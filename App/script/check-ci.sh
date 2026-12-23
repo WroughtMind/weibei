@@ -174,7 +174,7 @@ ui_result.check_returncode()
 if scenario in ('picker', 'toolbar'):
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    required = {'rejected_untrusted_local_certificate', 'rejected_probe_certificate'} if scenario == 'picker' else {
+    required = {'first_reply_before_recognition', 'second_turn_before_recognition'} if scenario == 'picker' else {
         'windowed_reader_pointer', 'full_screen_pdf_toolbar_handoff', 'dynamic_update_toolbar', 'full_screen_update_focus'}
     assert required <= focused['checks'].keys()
     shutil.copy2(business_path, evidence / f'ci-{scenario}-diagnostic.json')

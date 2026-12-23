@@ -26,12 +26,12 @@ final class Recording: NSObject, SCRecordingOutputDelegate {
         }
         let (window, display) = target!
         let cfg = SCStreamConfiguration()
-        cfg.sourceRect = window.frame.intersection(display.frame)
+        cfg.sourceRect = CGRect(origin: .zero, size: window.frame.size)
         cfg.width = Int(cfg.sourceRect.width)/2*2
         cfg.height = Int(cfg.sourceRect.height)/2*2
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         cfg.showsCursor = true
-        let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: cfg, delegate: nil)
+        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: cfg, delegate: nil)
         let opts = SCRecordingOutputConfiguration()
         opts.outputURL = file("demo-clip.mp4")
         opts.outputFileType = .mp4

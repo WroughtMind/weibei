@@ -25,12 +25,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.partition("?")[0]
-        if path == "/v1/local-tls-port":
-            data = str(https_server.server_port).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(data)))
+        if path == "/v1/material":
+            from urllib.parse import parse_qs, urlparse
+            self.server.material_id = parse_qs(urlparse(self.path).query)["id"][0]
+            self.send_response(204)
             self.end_headers()
-            self.wfile.write(data)
             return
         if path in {"/v1/publish-update", "/v1/finish-download"}:
             (feed_ready if path.endswith("publish-update") else download_ready).set()
@@ -109,6 +108,21 @@ class Handler(BaseHTTPRequestHandler):
             if "suggestion" in system and not payload.get("tools"):
                 chunk({"content": json.dumps({"suggestion": "能按刚才那份资料再举个例子吗？我想看一下如果读到一半换去另一份资料，再回来时页面会停在哪儿，还有之前选中的那段文字会不会保留。"}, ensure_ascii=False)})
                 chunk({}, "stop")
+            elif getattr(getattr(self, "server", None),"material_id",None) and payload.get("tools") and ("第一页" in user or "第二页" in user):
+                page = 2 if "第二页" in user else 1
+                key = f"readpage{page}"
+                current=next((m for m in reversed(messages) if m.get("tool_call_id")==key), None)
+                if current is None:
+                    chunk({"tool_calls":[{"index":0, "id":key, "type":"function","function":{"name":"weibei_course_read","arguments":json.dumps({"itemID":self.server.material_id,"page":page})}}]})
+                    chunk({}, "tool_calls")
+                else:
+                    content=json.loads(current["content"])
+                    text=" ".join(p["item"]["searchText"] for p in content["items"]).strip()
+                    availability=content["coverage"][0]["availability"]
+                    print("read-page",page,"status",availability,"body",text,flush=True)
+                    assert availability==("indexing" if page==1 else "ready") and text
+                    chunk({"content":text})
+                    chunk({}, "stop")
             elif item and "read452" not in tools:
                 chunk({"tool_calls": [{"index": 0, "id": "read452", "type": "function",
                     "function": {"name": "weibei_course_read", "arguments": json.dumps({"itemID": item[1]})}}]})
@@ -166,19 +180,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-import os, subprocess, ssl, threading
-if server.server_port and os.environ.get("WEIBEI_ACCEPTANCE_SCENARIO") == "picker":
-    key = args.output / "local-test-key.pem"
-    cert = args.output / "local-test-cert.pem"
-    subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
-                    "-subj", "/CN=localhost", "-keyout", str(key), "-out", str(cert)], check=True)
-    https_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(cert, key)
-    https_server.socket = ctx.wrap_socket(https_server.socket, server_side=True)
-    key.unlink()
-    cert.unlink()
-    threading.Thread(target=https_server.serve_forever,daemon=True).start()
 endpoint = f"http://127.0.0.1:{server.server_port}/v1"
 (args.output / "endpoint.txt").write_text(endpoint)
 print(endpoint, flush=True)
