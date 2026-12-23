@@ -5,6 +5,23 @@ import WeiBeiCore
 
 final class AgentModelCatalogTests: XCTestCase {
     @MainActor
+    func testProbeReportsCertificateRejectionAndCanRetry() async {
+        var reject = true
+        let account = AgentAccountService(modelCatalogLoader: { _, _ in
+            if reject { throw URLError(.serverCertificateUntrusted) }
+            return .init(ids: ["model"], reasoningLevels: [:])
+        })
+        let result = await account.probeConnection(provider: .deepseek, baseURL: "", authMethod: .apiKey)
+        XCTAssertEqual(result, .failure(.secureConnection(.certificateRejected)))
+        XCTAssertTrue(account.modelListCanRetry)
+        XCTAssertNotNil(account.modelListMessage)
+        reject = false
+        let retry = await account.probeConnection(provider: .deepseek, baseURL: "", authMethod: .apiKey)
+        XCTAssertEqual(retry, .success(1))
+        XCTAssertNil(account.modelListFailure)
+    }
+
+    @MainActor
     func testEmptyProbePublishesRetryableCatalogRatherThanAuthenticationFailure() async throws {
         let account = AgentAccountService(modelCatalogLoader: { _, _ in
             .init(ids: [], reasoningLevels: [:])

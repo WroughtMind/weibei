@@ -394,12 +394,14 @@ public typealias StudyAgentProgressHandler = @Sendable (StudyAgentProgress) asyn
 public typealias StudyAgentSessionTitleHandler = @Sendable (String) async -> Void
 
 public enum AgentFailureKind: String, Codable, Equatable, Sendable {
-    case offline, requestRejected, unauthorized, rateLimited, insufficientQuota
+    case offline, certificateRejected, secureConnectionFailed, requestRejected, unauthorized, rateLimited, insufficientQuota
     case modelUnavailable, serverError, timedOut, cancelled, generic, truncated, paused, refused, emptyReply
 
     private var copy: (title: (String, String), guidance: (String, String)) {
         switch self {
         case .offline: (("网络不可用", "Network unavailable"), ("请检查本机网络后重试。", "Check your network connection, then retry."))
+        case .certificateRejected: (("服务器证书验证失败", "Server certificate verification failed"), ("请检查系统日期、服务地址和代理设置，或换个网络重试。", "Check the system date, service URL and proxy settings, or try another network."))
+        case .secureConnectionFailed: (("无法建立安全连接", "Secure connection failed"), ("请检查服务地址、服务器证书和代理设置，或换个网络重试。", "Check the service URL, server certificate and proxy settings, or try another network."))
         case .requestRejected: (("模型服务未接受请求", "Model service rejected the request"), ("请检查所选模型、服务地址或请求内容后重试。", "Check the selected model, service URL, or request content, then retry."))
         case .unauthorized: (("认证已失效", "Authentication expired"), ("请在当前对话中点「重新连接」，重新登录或填写 API Key。", "Choose Reconnect in this conversation to sign in again or enter an API key."))
         case .rateLimited: (("请求过于频繁", "Rate limited"), ("请稍后再试，或更换模型或服务商。", "Wait a moment, or switch model or service."))
@@ -438,6 +440,14 @@ public enum AgentFailureKind: String, Codable, Equatable, Sendable {
         let ns = error as NSError
         let domain = (ns.domain == "WeiBei.OpenAI" || ns.domain == "WeiBei.NativeAgent") ? "agent" : ns.domain
         switch (domain, ns.code) {
+        case (NSURLErrorDomain, NSURLErrorServerCertificateHasBadDate),
+             (NSURLErrorDomain, NSURLErrorServerCertificateUntrusted),
+             (NSURLErrorDomain, NSURLErrorServerCertificateHasUnknownRoot),
+             (NSURLErrorDomain, NSURLErrorServerCertificateNotYetValid): return .certificateRejected
+        case (NSURLErrorDomain, NSURLErrorSecureConnectionFailed):
+            let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+            let hasPeerTrust = ns.userInfo[NSURLErrorFailingURLPeerTrustErrorKey] != nil || underlying?.userInfo[NSURLErrorFailingURLPeerTrustErrorKey] != nil
+            return hasPeerTrust ? .certificateRejected : .secureConnectionFailed
         case (NSURLErrorDomain, NSURLErrorNotConnectedToInternet), (NSURLErrorDomain, NSURLErrorNetworkConnectionLost),
              (NSURLErrorDomain, NSURLErrorCannotFindHost), (NSURLErrorDomain, NSURLErrorCannotConnectToHost),
              (NSURLErrorDomain, NSURLErrorDNSLookupFailed): return .offline
