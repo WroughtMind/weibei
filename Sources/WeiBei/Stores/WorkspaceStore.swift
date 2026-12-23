@@ -159,7 +159,7 @@ final class WorkspaceStore: ObservableObject {
     @Published var noteEditorRecoveryConflictsByItemID: [String: NoteEditorRecoveryConflict] = [:]
     var noteEditorConflictProbeDocumentID: String?, latestNoteEditorSnapshot: (documentID: String, digest: String, baseDigest: String, revision: UInt64)?, noteEditorRecoveryRequestIDs: [String: UUID] = [:], noteEditorSnapshotPersistenceTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     let noteRecoveryStore = NoteRecoveryStore()
-    lazy var noteEditingSession = NoteEditingSession(documentID: "") { [weak self] in self?.acceptNoteEditorSnapshot($0) }
+    lazy var noteEditingSession = NoteEditingSession(documentID: "", onSnapshotAccepted: { [weak self] in self?.acceptNoteEditorSnapshot($0) })
     @Published private var reasoningEfforts = loadReasoningEfforts() {
         didSet { UserDefaults.standard.set(reasoningEfforts, forKey: "agentReasoningEfforts") }
     }
@@ -477,7 +477,7 @@ final class WorkspaceStore: ObservableObject {
         notebookMarkdownWriter: @escaping (String, URL) throws -> Void = WorkspaceStore.writeNotebookMarkdown,
         noteBackupRootURL: URL? = nil, notebookFileMover: @escaping (URL, URL) throws -> Void = WorkspaceStore.moveNotebookFile,
         courseFileSourceRemover: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
-        contentSourceTrashMover: @escaping @Sendable (URL) throws -> URL = WorkspaceStore.defaultTrashMover,
+        contentSourceTrashMover: @escaping @Sendable (URL) throws -> URL = { try WorkspaceStore.defaultTrashMover($0) },
         workspaceSnapshotWriter: @escaping @Sendable (Data, URL) throws -> Void = { try WorkspaceStore.writeWorkspaceSnapshot($0, to: $1) },
         coursePortableStateWriter: @escaping (Data, URL, ImportedFileIdentity, Data?, () throws -> Void) throws -> Void = CourseProjectFileWorker.writePortableState,
         selectionAskThreadDefaults: UserDefaults = .standard, startsAtBlankEntries: Bool = false, startsCourseFileMaintenance: Bool = true

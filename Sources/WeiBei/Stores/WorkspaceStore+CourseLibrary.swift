@@ -1068,7 +1068,9 @@ extension WorkspaceStore {
             guard readTransactionEntry(at: dirURL) == entry, dirURL.withUnsafeFileSystemRepresentation({ $0.map { Darwin.rmdir($0) == 0 } ?? false }) else { return }
         }
         guard importedFileIdentityResolver(root) == expected.rootIdentity else { return }
-        _ = root.withUnsafeFileSystemRepresentation { $0.map { Darwin.rmdir($0) == 0 } ?? false }
+        root.withUnsafeFileSystemRepresentation { path in
+            if let path { _ = Darwin.rmdir(path) }
+        }
     }
 
     // MARK: - Root Validation, Restoration & Discovery
