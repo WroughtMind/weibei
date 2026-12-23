@@ -331,13 +331,12 @@ final class WorkspaceStore: ObservableObject {
         }
     }
     @Published private var unresolvedContentCommands: [TrackedNoteEditorCommand] = []
-    @Published var transientNoteStatus: String?
-    @Published var transientNoteStatusRevealURL: URL?
+    @Published var transientNoteFeedback: TransientNoteFeedback?
     @Published private var noteSelectionTransitionState = NoteSelectionTransitionState.idle
     private var noteSelectionWatchdogTask: Task<Void, Never>?, rejectedCommandSelfHealTask: Task<Void, Never>?, pendingSelectionSelfHealTask: Task<Void, Never>?, pendingNoteSelection: PendingNoteSelection?, pendingNoteSelectionRiskTask: Task<Void, Never>?
     private var rejectedCommandSelfHealAttempts = 0, pendingSelectionSelfHealAttempts = 0
     private static let selfHealAttemptLimit = 3
-    var pendingDeletionUndo: PendingDeletionUndo?, noteSelectionWatchdogSeconds: TimeInterval = 8, noteSelectionSelfHealDelaySeconds: TimeInterval = 0.8, allowsUnsavedRelaunch = false, transientNoteStatusGeneration = 0, transientNoteStatusTask: Task<Void, Never>?
+    var noteSelectionWatchdogSeconds: TimeInterval = 8, noteSelectionSelfHealDelaySeconds: TimeInterval = 0.8, allowsUnsavedRelaunch = false, transientNoteStatusGeneration = 0, transientNoteStatusTask: Task<Void, Never>?
     let userOperationRisks = UserOperationRiskCenter(), courseSidebarTags = CourseSidebarTagState(), sessionDrafts = AgentSessionDrafts(), courseProjectFileWorker = CourseProjectFileWorker()
     @Published var importantOperationError: String?
     @Published var importantOperationNotice: ImportantOperationNotice?

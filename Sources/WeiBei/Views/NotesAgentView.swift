@@ -8,6 +8,7 @@ private typealias OrbitRepresentable = NSViewRepresentable
 typealias OrbitPlatformView = NSView
 #endif
 import QuartzCore
+import UniformTypeIdentifiers
 import SwiftUI
 import WeiBeiCore
 
@@ -192,20 +193,8 @@ struct NotePaneView: View {
                                 .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }
-                    if let conflict = store.noteEditorRecoveryConflict {
-                        HStack(spacing: 12) {
-                            Text(conflict.checkpointIsPersisted
-                                 ? store.ui("这份笔记在应用外也发生了修改，未写内容已保存在魏碑中。请选择下一步。", "This note was also changed outside WeiBei. Unsaved content is stored in WeiBei. Choose what to do next.")
-                                 : store.ui("这份笔记在应用外也发生了修改。内容仍保留在魏碑里，但还没写入磁盘；请先不要退出，然后重试。", "This note was also changed outside WeiBei. Unsaved content remains in the current editor but is not safely stored yet; do not close it, and retry."))
-                            Spacer(minLength: 8)
-                            Button(store.ui("查看两份内容…", "Compare versions…")) {
-                                Task {
-                                    if !(await store.freshActiveNoteEditorSnapshot()) { WeiBeiLog.noteRepair.info("code=conflict_comparison_snapshot_unavailable showing_retained_versions") }
-                                    ui.reviewingConflict = true
-                                }
-                            }
-                        }.weiBeiText(10.5).padding(.horizontal, 14).padding(.vertical, 7).background(WeiBeiTheme.paperRaised)
-                    }
+                    NoteSaveNotice(session: store.noteEditingSession, reviewingConflict: $ui.reviewingConflict)
+                        .id(store.activeNoteEditorDocumentID)
                     noteBody
                 }.opacity(railOnly ? 0 : 1).allowsHitTesting(!railOnly)
                 paneContentRail(label: store.ui("文稿目录", "Draft outline"), items: railItems, activeID: ui.activeRailID, store: store,
@@ -374,7 +363,7 @@ struct NoteConflictComparisonView: View {
                                 Text(markdown.isEmpty ? store.ui("（空白正文）", "(Empty text)") : markdown)
                                     .weiBeiText(13).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .topLeading).padding(12)
                             }.frame(maxWidth: .infinity, maxHeight: .infinity).background(WeiBeiTheme.paperRaised)
-                            Button(store.ui("保留这份", "Keep this version")) {
+                            Button(useDisk ? store.ui("使用磁盘版本", "Use disk version") : store.ui("保留魏碑版本", "Keep WeiBei version")) {
                                 ui.resolving = true
                                 ui.task = Task {
                                     await store.resolveNoteEditorRecoveryConflict(useDisk: useDisk)
@@ -412,11 +401,134 @@ enum EditorRecoveryState: Equatable {
 private struct NoteSaveStatusLabel: View {
     @EnvironmentObject private var store: WorkspaceStore
     @ObservedObject var session: NoteEditingSession
+    @State private var detail: String?
+
     var body: some View {
         let status = store.activeNoteSaveStatus
-        if status.showsStatusLabel {
-            let title = status == .failed ? store.ui("保存失败", "Save Failed") : store.ui("外部修改", "Modified Externally")
-            Text(title).weiBeiText(10.5, weight: .medium).foregroundStyle(WeiBeiTheme.failure).lineLimit(1).accessibilityLabel(Text(title))
+        if status == .writtenToFile || status == .savedInWeiBei {
+            let file = status == .writtenToFile
+            let title = file ? store.ui("已写入原文件", "Saved to the file") : store.ui("已保存在魏碑中", "Saved in WeiBei")
+            Button {
+                detail = file ? store.activeNoteItem.flatMap { store.resolvedLibraryURL(for: $0)?.path } ?? title : title
+            } label: {
+                Image(systemName: file ? "checkmark.circle" : "internaldrive")
+                    .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
+                    .frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(title).accessibilityLabel(title)
+            .popover(isPresented: Binding(get: { detail != nil }, set: { if !$0 { detail = nil } })) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).weiBeiText(13, weight: .semibold)
+                    if let detail, detail != title {
+                        Text(detail).weiBeiText(12).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.frame(maxWidth: 340, alignment: .leading).padding(14)
+            }
+            .onChange(of: store.activeNoteItemID) { _, _ in detail = nil }
+        }
+    }
+}
+
+private struct NoteMarkdownCopy: FileDocument {
+    static let type = UTType(filenameExtension: "md") ?? .plainText
+    static let readableContentTypes = [type]
+    let text: String
+    init(_ text: String) { self.text = text }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents, let value = String(data: data, encoding: .utf8)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        text = value
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
+    }
+}
+
+private struct NoteSaveNotice: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    @ObservedObject var session: NoteEditingSession
+    @Binding var reviewingConflict: Bool
+    @State private var copy: NoteMarkdownCopy?
+    @State private var exporting = false
+    @State private var busy = false
+    @State private var detail: String?
+
+    var body: some View {
+        let id = store.activeNoteEditorDocumentID
+        let conflict = store.noteEditorRecoveryConflict
+        let reason = store.noteOperationErrorsByItemID[id]
+        Group {
+            if !id.isEmpty && (store.activeNoteSaveStatus.showsStatusLabel || reason != nil) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Label(title(conflict), systemImage: "exclamationmark.triangle")
+                        .weiBeiText(12, weight: .semibold).foregroundStyle(WeiBeiTheme.failure)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let detail = detail ?? reason {
+                        Text(detail).weiBeiText(12).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) { actions(id, conflict: conflict) }.fixedSize()
+                        VStack(alignment: .leading, spacing: 6) { actions(id, conflict: conflict) }
+                    }
+                    .buttonStyle(WeiBeiTextActionButtonStyle()).disabled(busy)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading).background(WeiBeiTheme.paperRaised)
+                .accessibilityIdentifier("note-save-notice")
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: copy, contentType: NoteMarkdownCopy.type,
+                      defaultFilename: store.agentNoteTitle.replacingOccurrences(of: "/", with: "-") + store.ui(" 副本.md", " copy.md")) { result in
+            copy = nil
+            switch result {
+            case .success: store.showTransientNoteStatus(store.ui("已另存正文副本。", "Saved a separate text copy."))
+            case .failure(let error): store.showImportantOperationError(error.localizedDescription)
+            }
+        }
+    }
+
+    private func title(_ conflict: NoteEditorRecoveryConflict?) -> String {
+        if let conflict {
+            return conflict.checkpointIsPersisted
+                ? store.ui("原文件有外部修改。魏碑已保留你的版本，尚未覆盖原文件。", "The file changed outside WeiBei. Your version is saved separately.")
+                : store.ui("原文件有外部修改。你的版本仍在编辑器里，请先另存正文。", "The file changed outside WeiBei. Save a separate copy before closing the editor.")
+        }
+        return store.activeNoteItem?.editsBackingMarkdownFile == true
+            ? store.ui("未能确认写回原文件，请重试或另存正文。", "Could not confirm the file was updated. Retry or save a copy.")
+            : store.ui("笔记尚未保存，请保留窗口并重试或另存正文。", "The note is not saved. Keep this window open and retry or save a copy.")
+    }
+
+    @ViewBuilder private func actions(_ id: String, conflict: NoteEditorRecoveryConflict?) -> some View {
+        Button(conflict == nil ? store.ui("重试保存", "Retry save") : store.ui("对比版本…", "Compare versions…")) {
+            busy = true
+            Task {
+                defer { busy = false }
+                guard await store.freshActiveNoteEditorSnapshot(), id == store.activeNoteEditorDocumentID else {
+                    detail = store.ui("尚未取得编辑器的最新正文，请稍后再试。", "The latest edits are not available yet. Try again shortly.")
+                    return
+                }
+                if store.noteEditorRecoveryConflict != nil { reviewingConflict = true }
+                else if store.activeNoteItem?.editsBackingMarkdownFile == true { await store.retryActiveNoteSaveFromUser() }
+                else { _ = await store.flushPendingWorkspaceSaveAsync() }
+            }
+        }
+        Button(store.ui("另存正文…", "Save text copy…")) {
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    let text = try await store.activeNoteTextForCopy(documentID: id)
+                    copy = NoteMarkdownCopy(text)
+                    exporting = true
+                } catch {
+                    detail = store.ui("未取得完整正文，请留在本页重试。", "Unable to read the full note. Stay on this page and retry.")
+                }
+            }
+        }
+        if let item = store.activeNoteItem, item.editsBackingMarkdownFile {
+            Button(store.ui("文件位置", "File location")) {
+                detail = store.resolvedLibraryURL(for: item)?.path ?? store.ui("找不到文件，请在课程设置里重新连接。", "Reconnect the missing folder in course settings.")
+            }
         }
     }
 }

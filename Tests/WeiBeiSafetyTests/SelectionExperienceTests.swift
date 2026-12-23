@@ -801,18 +801,39 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertFalse(store.selectionAskThreads.contains(where: { $0.id == thread.id }))
         XCTAssertFalse(store.studySessions.contains(where: { $0.id == thread.id }))
         XCTAssertTrue(store.studySessions.contains(where: { $0.id == parent.id }))
-        XCTAssertNotNil(store.pendingDeletionUndo)
-        XCTAssertEqual(store.transientNoteStatus, store.ui("已删除", "Deleted"))
+        XCTAssertEqual(store.pendingDeletions.count, 1)
+        XCTAssertTrue(store.transientNoteStatus?.contains(store.pendingDeletions.last?.subject ?? "") == true)
 
         store.undoPendingDeletion()
         XCTAssertTrue(store.selectionAskThreads.contains(where: { $0.id == thread.id }))
-        XCTAssertNil(store.pendingDeletionUndo)
+        XCTAssertTrue(store.pendingDeletions.isEmpty)
 
         store.deleteSelectionAskThread(thread.id)
         XCTAssertTrue(store.flushPendingWorkspaceSave())
         let reopened = openStore(at: root)
         XCTAssertFalse(reopened.selectionAskThreads.contains(where: { $0.id == thread.id }))
         XCTAssertTrue(reopened.studySessions.contains(where: { $0.id == parent.id }))
+    }
+
+    func testDeletionUndoBelongsOnlyToTheVisibleDeletionAndUnwindsInOrder() {
+        let (_, store) = makeStore()
+        let records = ["文稿甲", "文稿乙"].map { SelectionRemarkRecord(selectionText: "原句", remarkText: "", source: .document, ownerTitle: $0) }
+        store.selectionRemarkRecords = records
+        store.deleteExcerpt(records[0].id)
+        store.deleteExcerpt(records[1].id)
+        XCTAssertEqual(store.pendingDeletions.count, 2)
+        XCTAssertTrue(store.transientNoteStatus?.contains("文稿乙") == true)
+        store.undoPendingDeletion()
+        XCTAssertEqual(store.selectionRemarkRecords, [records[1]])
+        XCTAssertTrue(store.transientNoteStatus?.contains("文稿甲") == true)
+        store.showTransientNoteStatus("导入完成")
+        store.undoPendingDeletion()
+        XCTAssertTrue(store.pendingDeletions.isEmpty)
+        XCTAssertEqual(store.transientNoteStatus, "导入完成")
+        XCTAssertEqual(store.selectionRemarkRecords, [records[1]])
+        store.deleteExcerpt(records[1].id)
+        store.dismissTransientNoteStatus()
+        XCTAssertTrue(store.pendingDeletions.isEmpty)
     }
 
     func testRemarkDraftFollowsSelectionAnchorAndExcerptInsertsWithoutReplacing() throws {

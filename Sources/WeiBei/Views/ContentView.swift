@@ -361,6 +361,7 @@ private struct WorkspaceStatusBanner: View {
     private var isEditorFailure: Bool { !isImportant && store.noteEditorCommandFailureMessage != nil }
     private var isNoteFailure: Bool { !isImportant && !isEditorFailure && store.canRetryPendingNoteSelection }
     private var isAlert: Bool { isImportant || isEditorFailure || isNoteFailure }
+    private var showsUndo: Bool { !isAlert && store.noteSelectionStatusMessage == nil && !store.pendingDeletions.isEmpty }
     private var showsBackupReveal: Bool { !isAlert && store.noteSelectionStatusMessage == nil && store.transientNoteStatusRevealURL != nil }
     private var message: String { store.importantOperationError ?? store.noteEditorCommandFailureMessage ?? store.noteSelectionStatusMessage ?? store.transientNoteStatus ?? "" }
 
@@ -390,7 +391,7 @@ private struct WorkspaceStatusBanner: View {
 #if targetEnvironment(macCatalyst) && WEIBEI_ACCEPTANCE_CHECKS
         .background(AccessibilityFrameProbe(identifier: "workspace-status-surface-layout"))
 #endif
-        .allowsHitTesting(isAlert || showsBackupReveal || store.pendingDeletionUndo != nil)
+        .allowsHitTesting(isAlert || showsBackupReveal || showsUndo)
         .accessibilityElement(children: .contain).accessibilityLabel(Text(store.ui("工作台状态提示", "Workspace status")))
         .frame(maxWidth: workspaceStatusMaximumWidth, maxHeight: workspaceHeight / 2, alignment: .top).padding(.horizontal, 12)
     }
@@ -413,8 +414,6 @@ private struct WorkspaceStatusBanner: View {
             actionButton(store.ui("重试", "Retry"), label: store.ui("重试应用编辑内容", "Retry applying editor content"), action: store.retryRejectedNoteEditorCommand)
         } else if isNoteFailure {
             actionButton(store.ui("重试", "Retry"), label: store.ui("重试保存并切换笔记", "Retry saving and switching notes"), action: store.retryPendingNoteSelection)
-        } else if store.pendingDeletionUndo != nil {
-            actionButton(store.ui("撤销", "Undo"), label: store.ui("撤销删除", "Undo delete"), action: store.undoPendingDeletion)
         } else if isImportant {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if case .noteWriteSafetyHold = store.importantOperationNotice, let id = store.activeNoteItemID, store.noteOperationErrorsByItemID[id] != nil {
@@ -427,6 +426,11 @@ private struct WorkspaceStatusBanner: View {
                 }
                 dismissButton(store.ui("关闭错误提示", "Dismiss error"), action: store.dismissImportantOperationError)
             }
+        } else if showsUndo {
+            let latest = store.pendingDeletions.count > 1
+            actionButton(latest ? store.ui("撤销最近一项", "Undo latest") : store.ui("撤销", "Undo"),
+                         label: latest ? store.ui("撤销最近一次删除", "Undo latest deletion") : store.ui("撤销删除", "Undo delete"),
+                         action: store.undoPendingDeletion)
         } else if showsBackupReveal {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 actionButton(store.ui("在访达中显示", "Show in Finder"), label: store.ui("在访达中显示备份", "Show backup in Finder")) {
