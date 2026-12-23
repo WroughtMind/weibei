@@ -34,7 +34,8 @@ private extension Array where Element == MarkdownInlineNode {
     var chatText: String {
         map { node in
             switch node {
-            case let .text(text), let .code(text), let .html(text), let .math(text, _): text
+            case let .text(text), let .code(text), let .html(text): text
+            case let .math(text, _): "$\(text)$"
             case .softBreak, .lineBreak: "\n"
             case .strong, .emphasis, .strikethrough, .image, .link: node.children.chatText
             }
@@ -48,7 +49,11 @@ extension MarkdownBlockNode {
     var chatText: String {
         func lines(_ parts: [MarkdownBlockNode]) -> String { parts.map(\.chatText).joined(separator: "\n") }
         switch self {
-        case let .paragraph(content), let .heading(_, content): return content.chatText
+        case let .paragraph(content), let .heading(_, content):
+            if content.count == 1, case let .math(text, _) = content[0] {
+                return "$$\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))\n$$"
+            }
+            return content.chatText
         case let .table(_, rows):
             return rows.map { $0.cells.map { $0.content.chatText }.joined(separator: "\t") }.joined(separator: "\n")
         case let .codeBlock(_, text): return text

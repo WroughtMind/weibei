@@ -7,6 +7,7 @@ import {
   normalizeHtmlBreaks,
   normalizeMarkdownSource,
   normalizeMarkdownOutput,
+  parseTSV,
   protectCurrencyDollars,
   splitFrontmatter,
 } from '../src/markdownRules';
@@ -197,4 +198,27 @@ test('trailing whitespace before a closing delimiter is stripped so the pair clo
   assert.equal(agentCase, '**但具身智能的范围更广**，还包括工业移动机器人');
   const plainBold = normalizeMarkdownSource('**A** 和 **B** 互不相扰', 'userDocument');
   assert.equal(plainBold, '**A** 和 **B** 互不相扰');
+});
+
+test('CJK closing emphasis before punctuation stays paired on load, edit and paste', () => {
+  for (const text of ['先看**横轴单位**，再比较。', '看**频率**。', '看**甲**、**乙**!', '先**甲**后**乙**.', '看**甲**（注）再看**乙**。', '`先看**错误**，`']) {
+    for (const source of ['userDocument', 'userPaste', 'agentGenerated'] as const) {
+      assert.equal(normalizeMarkdownSource(text, source), text);
+    }
+  }
+});
+
+test('a chat selection preserves a spreadsheet between paragraphs without converting source code', () => {
+  const table = '信号\t频率\t周期\n甲\t40 Hz\t25 ms';
+  for (const end of ['', '\n', '\r\n\r\n']) {
+    assert.deepEqual(parseTSV(table + end, false), [['信号', '频率', '周期'], ['甲', '40 Hz', '25 ms']]);
+  }
+  const mixed = '比较\n\n$$\n\\frac{1}{T}\n$$\n\n' + table + '\n\n说明。';
+  assert.equal(parseTSV(mixed, true), null);
+  assert.equal(normalizeMarkdownSource(mixed, 'userPaste'),
+    mixed.replace(table, '| 信号 | 频率 | 周期 |\n| --- | --- | --- |\n| 甲 | 40 Hz | 25 ms |'));
+  for (const code of ['```tsv\n' + table + '\n```', 'A\tB\nC\tD\tE', '\tindent\n\ttext']) {
+    assert.equal(normalizeMarkdownSource(code, 'userPaste'), code);
+  }
+  assert.equal(normalizeMarkdownSource(mixed, 'userDocument'), mixed);
 });

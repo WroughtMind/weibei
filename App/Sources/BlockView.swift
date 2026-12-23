@@ -331,12 +331,28 @@ final class BlockView: UIView, UITextViewDelegate {
         guard let safe = clamped(range ?? NSRange(location: 0, length: len), length: len) else { return "" }
         let res = NSMutableAttributedString(attributedString: label.attributedText.attributedSubstring(from: safe))
         res.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: res.length), options: .reverse) { v, r, _ in
-            if let a = v as? TextLabel.Attachment { res.replaceCharacters(in: r, with: a.attributedStringRepresentation()) }
+            guard let attachment = v as? TextLabel.Attachment else { return }
+            if let latex = res.attribute(.init("mathLatexContent"), at: r.location, effectiveRange: nil) as? String {
+                res.replaceCharacters(in: r, with: "$\(latex)$")
+            } else {
+                res.replaceCharacters(in: r, with: attachment.attributedStringRepresentation())
+            }
         }
         return res.string
     }
     func copyText(range: NSRange? = nil) -> String {
-        switch record?.kind {
+        // A table or stand-alone equation occupies a single selectable attachment.
+        // Copy the source cells and delimiters, including math inside table cells.
+        if let record, case .markdown = record.kind, label.attributedText.length == 1,
+           range.map({ Self.clamped($0, length: 1)?.length == 1 }) ?? true {
+            switch record.node {
+            case .table: return record.node.chatText
+            case let .paragraph(nodes) where nodes.count == 1:
+                if case .math = nodes[0] { return record.node.chatText }
+            default: break
+            }
+        }
+        return switch record?.kind {
         case .markdown: Self.plainText(in: label, range: range)
         case let .card(source): record!.draft.isEmpty ? source : record!.draft
         case let .diagram(source): source

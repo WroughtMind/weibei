@@ -1271,6 +1271,7 @@ final class EditorHarness: NSObject, WKScriptMessageHandler {
           editor.selectFirstTextForCheck('甲');
           const reloadRows = document.querySelectorAll('.ProseMirror table tr').length;
           const reloadColumns = document.querySelector('.ProseMirror table tr')?.querySelectorAll('th,td').length || 0;
+          document.querySelector('.weibei-table-menu')?.click();
           document.querySelector('.weibei-table-toolbar button[data-action="deleteTable"]')?.click();
           return {
             outsideRows,
