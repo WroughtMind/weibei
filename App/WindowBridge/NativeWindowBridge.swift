@@ -189,6 +189,11 @@ final class NativeWindowBridge: NSObject, CatalystWindowBridge {
             && postMouse(.leftMouseUp, in: win, at: loc, time: now + 0.01, num: distinctUp ? num + 1 : num, clicks: 1)
     }
 
+    @MainActor func postWorkspaceMoveForCheck(_ point: CGPoint) -> Bool {
+        guard isBusinessCheck, let win = workspaceWindow() else { return false }
+        return postMouse(.mouseMoved, in: win, at: NSPoint(x: point.x, y: win.frame.height - point.y))
+    }
+
     @MainActor func postToolbarHoverForCheck(toolbar: NSObject, inside: Bool) -> [String: String] {
         guard isBusinessCheck, let tb = toolbar as? NSToolbar, let ctrl = toolbarAutoHide.object(forKey: tb),
               let ws = workspaceWindow(for: tb), let host = ctrl.hoverRegion.window else { return ["queued": "false"] }

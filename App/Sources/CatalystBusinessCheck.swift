@@ -1141,8 +1141,16 @@ enum CatalystBusinessCheck {
                 try await release()
                 try check("only_intended_header", visiblePanes(in: window).map { rect($0, in: window) } == frames)
                 let before = read.visits, prior = read.openings
-                _ = try await ui("sweep-window-point", "SceneWindow", value: "\(Double(pointer.x)),\(Double(pointer.y))")
-                try await until("XCTest pass crosses the header and exits") { read.visits > before && !read.armedForCheck && read.toolbarVisible == false }
+                // Send the path through the same AppKit event queue as toolbar acceptance.
+                // End above both title AND slips, with a measured margin on either side.
+                let yEnd = rows[0].minY - PaneTitleMetrics.slipHeight(1) - 12
+                for dy: CGFloat in [60, 24, 10, 0, -10, -30, yEnd - pointer.y] {
+                    try require(bridge.postWorkspaceMoveForCheck(CGPoint(x: pointer.x, y: pointer.y + dy)), "could not post window movement")
+                    try await Task.sleep(for: .milliseconds(8))
+                }
+                result["sweep"] = ["visits": read.visits-before, "openings": read.openings-prior,
+                                   "armed": read.armedForCheck ? 1 : 0]
+                try await until("AppKit pass crosses the header and exits") { read.visits > before && !read.armedForCheck && read.toolbarVisible == false }
                 try check("passing_pointer_does_not_open", read.openings == prior)
                 result["crossed_row_events"] = read.visits - before
                 try await enter(1)
@@ -1154,6 +1162,27 @@ enum CatalystBusinessCheck {
                 try await choose(1, id: b.id)
                 try await release()
                 try picture("released")
+                try await until("second plain text tab is laid out") {
+                    first(UITextView.self, in: window) { $0.text?.hasPrefix("练习    相机里的车轮") == true && $0.bounds.width > 0 } != nil
+                }
+                let reader = try unwrap(first(UITextView.self, in: window) {
+                    $0.text?.hasPrefix("练习    相机里的车轮") == true
+                }, "the second reading tab must be a text view")
+                let sample = (reader.text as NSString).range(of: "每秒拍摄 24 张照片")
+                try require(sample.location != NSNotFound, "test passage missing")
+                reader.selectedRange = sample
+                func currentPointSize() -> CGFloat {
+                    (reader.attributedText.attribute(.font, at: sample.location, effectiveRange: nil) as? UIFont)?.pointSize ?? 0
+                }
+                let initialSize = currentPointSize()
+                store.setInterfaceTextScale(.maximum)
+                try await until("plain text follows 160 percent scale inside three panes") {
+                    abs(currentPointSize() - 24) < 0.1 && reader.selectedRange == sample && reader.window === window
+                }
+                try picture("scale")
+                store.setInterfaceTextScale(.standard)
+                try await until("text returns to the same selection") { abs(currentPointSize() - initialSize) < 0.1 && reader.selectedRange == sample }
+                try check("plain_text_scale_retains_selection", reader.window === window && store.selectedItemID == b.id)
                 try Data().write(to: path.appendingPathComponent("demo-stop"))
                 try await until("recording saved") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
                 try write("diagnostic_passed")

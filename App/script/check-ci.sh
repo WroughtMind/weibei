@@ -29,7 +29,7 @@ save_evidence() {
     touch "$CHECK_SUPPORT/Results/demo-stop"
     for _ in {1..35}; do [[ ! -f "$CHECK_SUPPORT/Results/demo-done" ]] || break; sleep 0.2; done
   fi
-  for asset in demo-clip.mp4 demo-chat.png demo-settings.png demo-stream.png demo-copy.png demo-followup.png demo-panes.png demo-floating.png demo-formula.png demo-question.png demo-restored.png demo-table.png demo-overflow.png demo-reading.png demo-remember.png demo-chat-dark.png demo-stop.png demo-note.png demo-bubble.png demo-switch.png demo-released.png demo-lesson.png demo-pasted.png demo-search.png demo-export.png demo-lastpage.png; do
+  for asset in demo-clip.mp4 demo-chat.png demo-settings.png demo-stream.png demo-copy.png demo-followup.png demo-panes.png demo-floating.png demo-formula.png demo-question.png demo-restored.png demo-table.png demo-overflow.png demo-reading.png demo-remember.png demo-chat-dark.png demo-stop.png demo-note.png demo-bubble.png demo-switch.png demo-released.png demo-scale.png demo-lesson.png demo-pasted.png demo-search.png demo-export.png demo-lastpage.png; do
     [[ ! -f "${CHECK_SUPPORT:-$CHECK_DIR}/Results/$asset" ]] || cp "$CHECK_SUPPORT/Results/$asset" "App/Evidence/ci-$asset"
   done
   if [[ -n "${record_pid:-}" ]]; then kill "$record_pid" 2>/dev/null || true; fi

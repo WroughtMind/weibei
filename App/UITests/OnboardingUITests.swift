@@ -180,7 +180,7 @@ final class OnboardingUITests: XCTestCase {
                 coordinate.hover()
                 response["accessibility_hittable"] = element.isHittable
                 coordinate.press(forDuration: 0.08)
-            case "hover-window-point", "click-window-point", "drag-window-point", "sweep-window-point":
+            case "hover-window-point", "click-window-point", "drag-window-point":
                 let values = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }
                 guard values.count == (action == "drag-window-point" ? 4 : 2), values.allSatisfy(\.isFinite) else {
                     throw DriverFailure(errorDescription: "Invalid window pointer coordinates: \(values)")
@@ -203,17 +203,7 @@ final class OnboardingUITests: XCTestCase {
                 }
                 let origin = window.coordinate(withNormalizedOffset: .zero)
                 let start = origin.withOffset(CGVector(dx: startPoint.x, dy: startPoint.y))
-                if action == "sweep-window-point" {
-                    let center = CGPoint(x: frame.minX + startPoint.x, y: frame.minY + startPoint.y)
-                    for dy: CGFloat in [60, 24, 10, 0, -10, -30, -44] {
-                        let point = CGPoint(x: center.x, y: center.y + dy)
-                        guard frame.contains(point), let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)
-                        else { throw DriverFailure(errorDescription: "Cannot cross the title inside the test window") }
-                        move.post(tap: .cghidEventTap)
-                        // Simulate a passing pointer at 120 Hz. Product checks wait for observed events.
-                        try await Task.sleep(for: .milliseconds(8))
-                    }
-                } else if action == "hover-window-point" {
+                if action == "hover-window-point" {
                     _ = dismissPythonLocalNetworkPromptIfPresent()
                     // XCTest synthesizes its own pointer. Keep the WindowServer
                     // cursor over the same point after the gesture has completed.
