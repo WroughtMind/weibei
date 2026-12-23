@@ -42,10 +42,16 @@ final class ReaderPDFView: PDFView {
         return super.hitTest(point, with: event)
     }
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if (gestureRecognizer === pointerPan || gestureRecognizer === documentTap),
-           ocrTextHit?(gestureRecognizer.location(in: self)) != nil {
-            onOCRInteraction?()
-            return false
+        if gestureRecognizer === pointerPan || gestureRecognizer === documentTap {
+            var start = gestureRecognizer.location(in: self)
+            if gestureRecognizer === pointerPan {
+                let delta = pointerPan.translation(in: self)
+                start = CGPoint(x: start.x - delta.x, y: start.y - delta.y)
+            }
+            if ocrTextHit?(start) != nil {
+                onOCRInteraction?()
+                return false
+            }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
@@ -111,6 +117,24 @@ final class PDFOCRPageOverlayView: UIView {
             return v
         }
         applySelectionTint(WeiBeiNativePalette.selectionFill(for: appearanceMode))
+        // Catalyst can collapse a drag on a transformed text view to the initial
+        // caret. Keep the anchor in page coordinates and resolve both ends in
+        // the line's own text system. Clicks and keyboard selection stay native.
+        let drag = PrimarySelectionPressObserver()
+        var anchor: CGPoint?
+        weak var line: OCRLine?
+        drag.pressed = { [weak self] point, target in
+            line = target as? OCRLine
+            anchor = point
+            if line != nil { self?.onInteraction?() }
+        }
+        drag.moved = { [weak self] point in
+            guard let self, let anchor, let line, line.superview === self,
+                  abs(point.x - anchor.x) > abs(point.y - anchor.y) else { return }
+            line.select(from: line.convert(anchor, from: self), to: line.convert(point, from: self))
+        }
+        drag.released = { anchor = nil; line = nil }
+        addGestureRecognizer(drag)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     func applySelectionTint(_ tint: UIColor) {
@@ -149,6 +173,22 @@ final class PDFOCRPageOverlayView: UIView {
             (textColor, textContainerInset, textContainer.lineFragmentPadding, delegate) = (.clear, .zero, 0, self)
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        func select(from start: CGPoint, to end: CGPoint) {
+            func caret(_ x: CGFloat) -> UITextPosition? {
+                if x <= bounds.minX { return beginningOfDocument }
+                if x >= bounds.maxX { return endOfDocument }
+                return closestPosition(to: CGPoint(x: x, y: bounds.midY))
+            }
+            guard let first = caret(start.x), let last = caret(end.x) else { return }
+            let startIndex = offset(from: beginningOfDocument, to: first)
+            let delta = offset(from: first, to: last)
+            let range = NSRange(location: startIndex + min(0, delta), length: abs(delta))
+            guard selectedRange != range else { return }
+            if !isFirstResponder { becomeFirstResponder() }
+            selectedRange = range
+            textViewDidChangeSelection(self)
+        }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             if isFirstResponder { onInteraction() }

@@ -31,7 +31,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
     lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: flow)
     lazy var selection = ConversationSelection(controller: self)
 
-    private let toolbar = UIStackView(), status = UILabel(), send = UIButton(type: .system), latest = UIButton(type: .custom), selectionPress = ConversationSelectionPressObserver()
+    private let toolbar = UIStackView(), status = UILabel(), send = UIButton(type: .system), latest = UIButton(type: .custom), selectionPress = PrimarySelectionPressObserver()
     private var loadingSession = false, answering = false, layoutTransaction = false, changeScheduled = false, layoutRefreshScheduled = false, settleRefreshPending = false
     private var lastReadingMessageID: UUID?, savedHistory: [AgentMessage] = [], preparation: Task<Void, Never>?, replay: Task<Void, Never>?
     private var scenarioGeneration = 0, scenario = "rich", earlier = 0, laidOutWidth: CGFloat = 0, convergenceGeneration = 0, convergenceElapsed: Double = 0
