@@ -13,6 +13,7 @@ struct CatalystConversationView: View {
     @State private var citation: Citation?
     var wideTypography = false
     var bodyWidth: CGFloat? = nil
+    var hasHoverTitle = false
     var displayedMessages: [AgentMessage]? = nil
     var floatingThreadID: UUID? = nil
     var onContentHeight: (CGFloat) -> Void = { _ in }
@@ -92,6 +93,7 @@ struct CatalystConversationView: View {
                   controller: ConversationController, reduceMotion: Bool, customAccent: WeiBeiAccentColor?) {
             presentCitation = { parent.citation = Citation(sources: $0, point: $1) }
             let floatingID = parent.floatingThreadID, targetID = floatingID ?? workspace.activeStudySessionID
+            controller.hoverTitleScale = parent.hasHoverTitle ? workspace.interfaceTextScale.multiplier : nil
             (controller.reduceMotion, controller.selectionActionTextScale, controller.isFloatingConversation, controller.reservesReplySpace,
              controller.workspaceBodyWidth, controller.readingMessageChanged, controller.contentHeightChanged, controller.interfaceLanguage,
              controller.view.backgroundColor, wideTypography) =

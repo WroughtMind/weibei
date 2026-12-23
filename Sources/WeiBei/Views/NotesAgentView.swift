@@ -672,12 +672,12 @@ struct AgentPaneView: View {
                                     .accessibilityLabel(store.ui("关闭返回提示", "Dismiss return link"))
                             }.padding(.horizontal, 12)
                         }
-                        if let match = store.chatSearch, match.sessionID == store.activeStudySessionID {
+                        if let match = store.chatSearch, match.sessionID == store.activeStudySessionID, match.messageID != nil {
                             chatMatchBar(match)
                         }
 #if targetEnvironment(macCatalyst)
                         CatalystConversationView(wideTypography: comfy, bodyWidth: railOnly ? markdownWidth : contentWidth,
-                                                 onFocusComposer: { ui.composerFocusTrigger &+= 1 }, onReadingMessage: updateAgentRailPosition)
+                                                 hasHoverTitle: !showsPaneHeader && !railOnly, onFocusComposer: { ui.composerFocusTrigger &+= 1 }, onReadingMessage: updateAgentRailPosition)
                             .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea(.container, edges: .top)
 #else
                         messageFeed(proxy: proxy, wide: wide, comfy: comfy, railOnly: railOnly, liveWidth: liveWidth,

@@ -242,6 +242,16 @@ struct CatalystFullScreenToolbar: View {
 
 struct CatalystPaneToolbarPlacement: ViewModifier {
     static let minimumGap: CGFloat = 12
+
+    // Hide-on-leave titles still own this strip while the pointer is over them.
+    // Pin a new question or a search hit below it, without shrinking the scroll view.
+    static func contentInset(in view: UIView, titleScale: CGFloat?) -> CGFloat {
+        guard let scale = titleScale, let pane = view.ancestor(of: PersistentPaneHost.Container.self) else { return view.safeAreaInsets.top }
+        let toolbar = pane.workspaceToolbarOverlap(fullScreenHeight: pane.fullScreenToolbarHeight)
+        let titleBottom = toolbar + minimumGap + PaneTitleMetrics.slipHeight(scale) + PaneTitleMetrics.height(scale)
+        return max(view.safeAreaInsets.top, titleBottom - view.convert(view.bounds, to: pane).minY)
+    }
+
     @State private var overlap: CGFloat = 0
 
     func body(content: Content) -> some View {
