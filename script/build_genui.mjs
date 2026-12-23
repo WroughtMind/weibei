@@ -47,7 +47,7 @@ const options = {
           .replace("if (alive) setStatus('ready')", "if (alive) setStatus(ref.current?.querySelector('svg') ? 'vector' : 'ready'); else dispose()")
           .replace('<div className={css.scene3dHint}>加载 3D 场景…</div>', '<div className={css.scene3dHint} data-weibei-diagram-pending="" aria-busy="true">加载 3D 场景…</div>')
           .replace("{status === 'error' && <div className={css.scene3dHint}>3D 渲染失败</div>}",
-            `{status === 'vector' && <div className={css.scene3dHint}>当前设备未提供 WebGL 2，已用矢量图绘制。拖动可旋转。</div>}
+            `{status === 'vector' && <div className={css.scene3dHint}>WebGL 2 暂不可用，已用矢量图绘制。拖动可旋转。</div>}
              {status === 'error' && <div className={css.scene3dHint} data-genui-error="">3D 渲染失败</div>}`),
         loader: 'tsx', resolveDir: dirname(path),
       };
@@ -61,7 +61,9 @@ const options = {
       return {
         contents: "import { SVGRenderer } from 'three/addons/renderers/SVGRenderer.js'\n" + source
           .replace(renderer, `const surface = document.createElement('canvas')
-  const context = surface.getContext('webgl2', { antialias: true, alpha: true })
+  // WebKit can return a context already lost before the first frame.
+  const gl = surface.getContext('webgl2', { antialias: true, alpha: true })
+  const context = gl && !gl.isContextLost() && gl.getContextAttributes() ? gl : null
   const renderer = context
     ? new THREE.WebGLRenderer({ canvas: surface, context, antialias: true, alpha: true })
     : new SVGRenderer()
