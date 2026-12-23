@@ -341,6 +341,29 @@ final class AgentVisualizationSizingTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(15))
         }
         let detail = try await webView.evaluateJavaScript("document.getElementById('genui-root').innerText") as? String
+        if !rendered {
+            let reasons = try? await webView.callAsyncJavaScript("""
+            const stage=document.createElement('div')
+            document.body.append(stage)
+            const diag={
+              api:!!window.__GenuiAssets__?.three,
+              scene:document.querySelector('[data-genui-scene3d]')?.innerHTML?.slice(0,420),
+              canvas:document.querySelectorAll('canvas').length,
+              gpu:!!document.createElement('canvas').getContext('webgl2'),
+              files:Array.from(document.scripts,s=>s.src.split('/').pop()).filter(Boolean)
+            }
+            try {
+              const lib=await window.__GenuiAssets__.three
+              diag.exports=Object.keys(lib)
+              const dispose=await lib.mountScene(stage,{type:'scene3d',meshes:[{shape:'box'}]})
+              diag.shape=stage.innerHTML.slice(0,240)
+              dispose()
+            } catch(err) {diag.message=String(err);diag.trace=String(err.stack).slice(0,590)}
+            stage.remove()
+            return JSON.stringify(diag)
+            """, arguments: [:], in: nil, contentWorld: .page)
+            print("scene-check", webGL as Any, reasons ?? "none")
+        }
         XCTAssertTrue(rendered, detail ?? "本地图表资源未完成渲染")
         let sharedResources = try await webView.callAsyncJavaScript("""
         await Promise.all(Array.from(document.fonts, font => font.load()));

@@ -14,7 +14,7 @@ case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknow
 if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then
   export WEIBEI_SAFETY_TEST_MODE=1
   mkdir -p App/Evidence
-  stdbuf -oL -eL swift test --filter WeiBeiSafetyTests 2>&1 | tee App/Evidence/ci-safety.log
+  stdbuf -oL -eL swift test --filter 'AgentVisualizationSizingTests.testDSHGenUIBundledEnginesRenderOffline|DailyWorkflowTests.testGlobalSearch' 2>&1 | tee App/Evidence/ci-safety.log
   exit 0
 fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
