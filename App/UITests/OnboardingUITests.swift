@@ -304,7 +304,7 @@ final class OnboardingUITests: XCTestCase {
             case "send-question":
                 app.typeKey(.return, modifierFlags: .command)
             case "expanded-detail":
-                let snapshot = try app.snapshot()
+                let snapshot = try app.windows.matching(identifier: "SceneWindow").firstMatch.snapshot()
                 func detail(_ element: any XCUIElementSnapshot) -> CGRect? {
                     if let term = request["value"], element.label.contains(term) || (element.value as? String)?.contains(term) == true,
                        element.elementType == .staticText || element.elementType == .textView { return element.frame }
@@ -315,6 +315,8 @@ final class OnboardingUITests: XCTestCase {
                 }
                 let box = detail(snapshot) ?? .zero
                 response["height"] = Double(box.height)
+                response["window"] = NSStringFromRect(snapshot.frame)
+                response["box"] = NSStringFromRect(box)
                 response["visible"] = !box.isEmpty && snapshot.frame.insetBy(dx: -1, dy: -1).contains(box)
             case "up-arrow":
                 app.typeKey(.upArrow, modifierFlags: [])

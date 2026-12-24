@@ -959,6 +959,7 @@ enum CatalystBusinessCheck {
                 }
                 try check("command_return_sends", store.messages.count == 2 && store.messages.first?.text == full && composer.text.isEmpty)
                 try picture("keyboard")
+                store.setInterfaceTextScale(.maximum)
                 let courseID = try await store.createCourseInLibraryAsync(title: "信号与系统")
                 let other = try unwrap(store.createStudySession(courseID: courseID)?.id, "missing session for learning history")
                 store.associateStudySession(other, with: [courseID])
@@ -983,10 +984,14 @@ enum CatalystBusinessCheck {
                     let data = try await ui("expanded-detail", tag + "view-all", value: tail)
                     let height = data["height"] as? Double ?? 0
                     result[name + "_height"] = height
+                    result[name + "_frame"] = data["box"]
+                    result[name + "_window"] = data["window"]
                     result[name + "_visible"] = data["visible"] as? Bool == true
                     try picture("expanded-" + name)
                     try check(name + "_text_fully_expanded", height > 3 * 12 && data["visible"] as? Bool == true)
+                    if name == "memory" { try await run([.press(tag + "tag")]) }
                 }
+                store.setInterfaceTextScale(.standard)
                 let inputs = root.appendingPathComponent("对照实验", isDirectory: true)
                 let sources = try ["光学", "声学"].map { subject -> URL in
                     let folder = inputs.appendingPathComponent(subject, isDirectory: true)
