@@ -283,15 +283,12 @@ struct SettingsView: View {
                     let active = selectedSection == section, meta = section.meta(store)
                     Button { withAnimation(WeiBeiMotion.feedback) { lastSection = section; selectedSection = section } } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: meta.icon).weiBeiText(13, weight: .semibold).frame(width: 18)
+                            Image(systemName: meta.icon).weiBeiText(13, weight: active ? .semibold : .regular).frame(width: 18)
                             Text(meta.title).font(.system(size: 13, weight: active ? .semibold : .medium))
                             Spacer(minLength: 0)
                         }
                         .foregroundStyle(active ? WeiBeiTheme.ink : WeiBeiTheme.secondaryInk)
                         .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading).contentShape(Rectangle())
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(active ? WeiBeiTheme.accent.opacity(0.82) : .clear).frame(width: 2, height: 16).padding(.leading, 1)
-                        }
                     }
                     .buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : []).accessibilityLabel(Text(meta.title)).accessibilityIdentifier("settings-section-\(section.rawValue)")
                 }
