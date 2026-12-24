@@ -105,7 +105,7 @@ final class OnboardingUITests: XCTestCase {
                 matches = controls.matching(NSPredicate(format: "(label == %@ OR label == %@) AND elementType != %d", "纸张", "A4", XCUIElement.ElementType.staticText.rawValue))
             } else if action == "press", id == "paper-size" {
                 matches = controls.matching(NSPredicate(format: "label == %@ OR title == %@", "A5", "A5"))
-            } else if action == "press", id == "course-action", let title = request["value"] {
+            } else if (action == "press" || action == "click-control-center"), id == "course-action", let title = request["value"] {
                 matches = controls.matching(NSPredicate(format: "label == %@ OR title == %@ OR value == %@", title, title, title))
             } else if action == "press", let label = request["value"] {
                 matches = controls.matching(NSPredicate(format: "label == %@", label))

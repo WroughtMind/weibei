@@ -1303,10 +1303,13 @@ enum CatalystBusinessCheck {
                     try picture("course-en")
                     store.interfaceLanguage = .chinese
                     try await until("Chinese menu is active") { try await courseMenu("重新连接…", excludes: "删除课程…") }
-                    _ = try await ui("press", "course-action", value: "重新连接…")
+                    let hit = try await ui("click-control-center", "course-action", value: "重新连接…")
+                    result["course_click"] = hit
+                    try write("running")
                     try await checkUntil("no_destructive_action_in_recovery", "only recover, reveal and cancel") {
                         try await courseMenu("重新连接", excludes: "删除“\(course.title)”")
                     }
+                    try picture("reconnect-confirm")
                     try fm.moveItem(at: offline, to: realFolder)
                     var confirmed = false
                     let confirmation = store.$transientNoteFeedback.sink { notice in
@@ -1315,6 +1318,8 @@ enum CatalystBusinessCheck {
                     defer { confirmation.cancel() }
                     _ = try await ui("press", "course-action", value: "重新连接")
                     try await until("the reconnect action completes", seconds: 60) { confirmed }
+                    try picture("reconnect-completed")
+                    try write("running")
                     let afterNote = try unwrap(store.courseNotes(in: course.id).first { $0.id == note.id }, "note disappeared on reconnect")
                     let pathAfter = try unwrap(store.resolvedLibraryURL(for: afterNote), "no notebook after reconnect")
                     let contents = try String(contentsOf: pathAfter, encoding: .utf8)
