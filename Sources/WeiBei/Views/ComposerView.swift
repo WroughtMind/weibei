@@ -7,26 +7,32 @@ struct ComposerView: View {
     @Environment(\.weiBeiTextScale) private var textScale
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @State private var ui = (
-        mainDraft: "", editorHeight: CGFloat(0), previewHeight: CGFloat(0),
+        editorHeight: CGFloat(0), previewHeight: CGFloat(0),
         suggestionHovered: false, editorActive: false, focusRequest: 0
     )
 
     var prompt: String, focused: FocusState<Bool>.Binding, fontSize: CGFloat, lineLimit: ClosedRange<Int>?
     var height: CGFloat, compactMaxHeight: CGFloat? = nil, sendButtonSize: CGFloat, trailingPadding: CGFloat, sendTrailing: CGFloat
     var horizontalPadding: CGFloat = 10, verticalPadding: CGFloat = 0, isFloating = false, focusesOnAppear = false
-    var focusTrigger = 0, sessionID: UUID? = nil, attachedHeader: AnyView? = nil, submit: (UUID) -> Void
+    var focusTrigger = 0, sessionID: UUID?, attachedHeader: AnyView? = nil, submit: (UUID) -> Void
 
-    private var targetID: UUID? { isFloating ? sessionID : store.activeStudySessionID }
-    private var isRunning: Bool { targetID.map { store.isAgentRunning(in: $0) } ?? false }
-    private var isStopping: Bool { targetID.flatMap { store.agentRuns[$0]?.isStoppingAgent } ?? false }
-    private var visibleDraft: String { isFloating ? store.composerDraft(for: sessionID) : ui.mainDraft }
-    private var editorDraft: Binding<String> { isFloating ? Binding(get: { store.composerDraft(for: sessionID) }, set: { store.saveComposerDraft($0, for: sessionID) }) : $ui.mainDraft }
+    private var isRunning: Bool { sessionID.map { store.isAgentRunning(in: $0) } ?? false }
+    private var isStopping: Bool { sessionID.flatMap { store.agentRuns[$0]?.isStoppingAgent } ?? false }
+    private var visibleDraft: String { store.composerDraft(for: sessionID) }
+    private var editorDraft: Binding<String> {
+        Binding(get: { visibleDraft }, set: { draft in
+            guard let sessionID, sessionID == (isFloating ? store.activeSelectionAskThreadID : store.activeStudySessionID) else { return }
+            store.saveComposerDraft(draft, for: sessionID)
+            guard focused.wrappedValue, let span = WeiBeiPerf.begin("input.agent_to_next_main_queue_proxy") else { return }
+            DispatchQueue.main.async { WeiBeiPerf.end(span, extra: "outcome=completed endpoint=next_main_queue_proxy") }
+        })
+    }
     private var canSend: Bool { !isStopping && !visibleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var showsControl: Bool { isRunning || canSend }
     private var suggestionInk: Color { Color(white: store.appearanceMode.isDark ? 0.68 : 0.42) }
 
     var body: some View {
-        let suggestion = visibleDraft.isEmpty ? store.composerSuggestion(in: targetID) : nil
+        let suggestion = visibleDraft.isEmpty ? store.composerSuggestion(in: sessionID) : nil
         let textHeight = max(ui.editorHeight, suggestion == nil ? 0 : ui.previewHeight, fontSize + 3)
         let isMultiline = textHeight > (fontSize * textScale) * 1.65
         let corner: CGFloat = isFloating ? WeiBeiMetric.controlRadius : ((attachedHeader != nil || isMultiline) ? 16 : 22)
@@ -49,7 +55,7 @@ struct ComposerView: View {
                             text: editorDraft, measuredHeight: $ui.editorHeight, active: $ui.editorActive, focused: focused,
                             fontSize: fontSize, lineLimit: lineLimit, focusRequest: ui.focusRequest, appearanceMode: store.appearanceMode,
                             accessibilityLabel: prompt, acceptSuggestion: suggestion.map { c in { acceptSuggestion(c) } }, submit: commitAndSubmit
-                        ).frame(maxWidth: .infinity).frame(height: textHeight, alignment: .topLeading)
+                        ).id(sessionID).frame(maxWidth: .infinity).frame(height: textHeight, alignment: .topLeading)
                             .accessibilityIdentifier("agent-composer-compact")
                     }
                     .padding(.vertical, verticalPadding).padding(.trailing, textTrailing).padding(.horizontal, horizontalPadding)
@@ -71,26 +77,18 @@ struct ComposerView: View {
         .animation(reduceMotion ? nil : WeiBeiMotion.layout, value: attachedHeader != nil)
         .animation(reduceMotion ? nil : WeiBeiMotion.layout, value: isMultiline)
         .onAppear {
-            if !isFloating { ui.mainDraft = store.composerDraft(for: targetID) }
             if focusesOnAppear || focused.wrappedValue { ui.focusRequest &+= 1 }
         }
         .onChange(of: focused.wrappedValue) { _, on in
             if on {
                 ui.focusRequest &+= 1
-                store.focusedComposerID = targetID
-            } else if store.focusedComposerID == targetID { store.focusedComposerID = nil }
+                store.focusedComposerID = sessionID
+            } else if store.focusedComposerID == sessionID { store.focusedComposerID = nil }
         }
         .onChange(of: focusTrigger) { _, _ in ui.focusRequest &+= 1 }
         .onChange(of: suggestion == nil) { _, cleared in if cleared { ui.suggestionHovered = false } }
-        .onChange(of: targetID) { _, id in
+        .onChange(of: sessionID) { _, id in
             if focused.wrappedValue { store.focusedComposerID = id }
-            if !isFloating { ui.mainDraft = store.composerDraft(for: id) }
-        }
-        .onReceive(store.$agentDraft) { value in if !isFloating, ui.mainDraft != value { ui.mainDraft = value } }
-        .onChange(of: ui.mainDraft) { _, newValue in
-            store.saveComposerDraft(newValue, for: targetID)
-            guard focused.wrappedValue, let span = WeiBeiPerf.begin("input.agent_to_next_main_queue_proxy") else { return }
-            DispatchQueue.main.async { WeiBeiPerf.end(span, extra: "outcome=completed endpoint=next_main_queue_proxy") }
         }
     }
 
@@ -107,7 +105,7 @@ struct ComposerView: View {
             .accessibilityIdentifier("agent-composer-suggestion").help(suggestion.text)
         } else {
             let label = isRunning ? store.ui("停止回答", "Stop response") : store.ui("发送", "Send")
-            Button { if isRunning, let targetID { store.cancelAgentRequest(in: targetID) } else { commitAndSubmit() } } label: {
+            Button { if isRunning, let sessionID { store.cancelAgentRequest(in: sessionID) } else { commitAndSubmit() } } label: {
                 Image(systemName: isRunning ? "stop.fill" : isFloating ? "paperplane.fill" : "arrow.up")
             }
             .buttonStyle(WeiBeiIconButtonStyle(size: sendButtonSize, prominence: isRunning ? .neutral : .primary, cornerRadius: sendButtonSize / 2))
@@ -123,19 +121,14 @@ struct ComposerView: View {
     }
 
     private func acceptSuggestion(_ suggestion: AgentComposerSuggestion) -> Bool {
-        guard visibleDraft.isEmpty, let targetID, store.acceptComposerSuggestion(suggestion, in: targetID) else { return false }
-        if !isFloating { ui.mainDraft = suggestion.text }
+        guard visibleDraft.isEmpty, let sessionID, store.acceptComposerSuggestion(suggestion, in: sessionID) else { return false }
         ui.focusRequest &+= 1
         return true
     }
 
     private func commitAndSubmit() {
-        guard let targetID, !isRunning, canSend else { return }
-        if isFloating {
-            guard targetID == store.activeSelectionAskThreadID else { return }
-        } else {
-            store.saveComposerDraft(ui.mainDraft, for: targetID)
-        }
-        submit(targetID)
+        guard let sessionID, !isRunning, canSend else { return }
+        guard sessionID == (isFloating ? store.activeSelectionAskThreadID : store.activeStudySessionID) else { return }
+        submit(sessionID)
     }
 }

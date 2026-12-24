@@ -107,8 +107,9 @@ struct SettingsPanel: View {
                 }
             }
         }
+        // The workspace is hidden while settings is open. A window-level choice
+        // panel is a sibling of this view and must remain reachable above it.
         .weiBeiChoicePanelHost()
-        .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
         .onAppear { if store.settingsConnectionSetup == nil { settingsTitleFocused = true } }
         .preferredColorScheme(store.appearanceMode.colorScheme)
         .weiBeiOnExitCommand {

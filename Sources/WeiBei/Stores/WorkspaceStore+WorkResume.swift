@@ -20,7 +20,7 @@ extension WorkspaceStore {
 
     func captureLastWork() {
         guard showReader || showNotes || showAgent else { return }
-        let draft = pendingComposerDraft ?? agentDraft
+        let draft = agentDraft
         let hasChat = activeStudySession.map(hasConversationContent) == true
         guard selectedMaterialItem != nil || activeNoteItem != nil || hasChat else { return }
         lastWork = WorkspaceResumePoint(

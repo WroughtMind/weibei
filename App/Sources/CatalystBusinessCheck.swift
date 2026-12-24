@@ -1578,12 +1578,12 @@ enum CatalystBusinessCheck {
             var composer = first(Composer.self, in: window)!
             let question = "读取这份候选资料，解释阅读位置。WB452_ITEM=\(material.id) WB452_IMAGE=\(imageURL.absoluteString)"
             setComposer(composer, text: question)
-            try await until("local composer draft published") { store.pendingComposerDraft == question }
+            try await until("local composer draft published") { store.agentDraft == question }
             store.agentDraft = question
             store.agentDraft = ""
             try await until("composer receives same-frame clearing") { composer.text.isEmpty }
             setComposer(composer, text: question)
-            try await until("next local draft published") { store.pendingComposerDraft == question }
+            try await until("next local draft published") { store.agentDraft == question }
 
             func answerControl(_ path: String) async throws {
                 var req = URLRequest(url: URL(string: endpoint + path)!)
@@ -1685,7 +1685,7 @@ enum CatalystBusinessCheck {
             try check("selection_chat_composers_and_citation", true)
             try check("floating_math_diagram_and_layout", true)
 
-            (store.agentDraft, store.pendingComposerDraft) = ("WB452_STOP：持续输出，检查停止时保留已收到正文。", "WB452_STOP：持续输出，检查停止时保留已收到正文。")
+            store.agentDraft = "WB452_STOP：持续输出，检查停止时保留已收到正文。"
             store.submitAgentDraft()
             try await until("stoppable stream") {
                 store.isAgentRunningInActiveChat && store.agentStreaming.displayingMessageID != nil
@@ -2801,11 +2801,11 @@ enum CatalystBusinessCheck {
         try require(blankSetupMissing, "a blank chat asked for credentials before the first question")
         let composer = first(Composer.self, in: window)!, draft = "连接完成后继续回答这个问题：中文 café。"
         setComposer(composer, text: draft)
-        try await until("onboarding question draft and inline setup") { try await el("agent-open-connection-settings") != nil && store.pendingComposerDraft == draft }
+        try await until("onboarding question draft and inline setup") { try await el("agent-open-connection-settings") != nil && store.agentDraft == draft }
         try await run([.snap("onboarding-chat-entry"), .press("agent-open-connection-settings"), .awaitEl("connection-setup-connect", "credential form opens in settings")], in: window)
         try require(store.settingsPresented && settingsMounted(), "connection setup did not open in settings")
         try await run([.snap("onboarding-chat-credentials"), .press("connection-setup-close"), .awaitEl("agent-open-connection-settings", "connection settings close")], in: window)
-        try require(first(Composer.self, in: window)?.text == draft && store.pendingComposerDraft == draft && (try noCredsCommitted()) && store.activeAgentProfileID == profileID,
+        try require(first(Composer.self, in: window)?.text == draft && store.agentDraft == draft && (try noCredsCommitted()) && store.activeAgentProfileID == profileID,
                     "closing setup changed the question or connection")
         try await submitCreds("rejected-test-key", await: "connection-setup-model-message", "authentication failure is shown in settings")
         try require(try await el("connection-setup-model-message")?["label"]?.contains(store.ui("未接受这组凭据", "did not accept these credentials")) == true
@@ -2834,7 +2834,7 @@ enum CatalystBusinessCheck {
         try require(committedProvider == credentialID && committedType == AgentCredentialType.apiKey.rawValue
             && store.modelName == "catalyst-local-check" && store.activeAgentProfileID == profileID && store.agentCredentialProfiles.count == profileCount
             && (try credentials.load()[credentialID]?.apiKey == "catalyst-test-only")
-            && first(Composer.self, in: window)?.text == draft && store.pendingComposerDraft == draft && !store.settingsPresented,
+            && first(Composer.self, in: window)?.text == draft && store.agentDraft == draft && !store.settingsPresented,
             "connection settings did not preserve the question or active connection")
         try await run([.snap("onboarding-chat-ready")], in: window)
     }

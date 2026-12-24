@@ -438,12 +438,22 @@ final class HorizontalScrollBar: UIControl {
     override var canBecomeFirstResponder: Bool { !isHidden }
     override var canBecomeFocused: Bool { !isHidden }
     override var keyCommands: [UIKeyCommand]? {
-        [.priority(UIKeyCommand.inputLeftArrow, action: #selector(stepLeft)), .priority(UIKeyCommand.inputRightArrow, action: #selector(stepRight))]
+        [.priority(UIKeyCommand.inputLeftArrow, action: #selector(arrow(_:))),
+         .priority(UIKeyCommand.inputRightArrow, action: #selector(arrow(_:)))]
     }
-    override func accessibilityIncrement() { stepRight() }
-    override func accessibilityDecrement() { stepLeft() }
-    @objc private func stepRight() { step(1) }
-    @objc private func stepLeft() { step(-1) }
+    @objc private func arrow(_ command: UIKeyCommand) {
+        step(command.input == UIKeyCommand.inputLeftArrow ? -1 : 1)
+    }
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard let key = presses.first?.key,
+              key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty,
+              key.keyCode == .keyboardLeftArrow || key.keyCode == .keyboardRightArrow else {
+            return super.pressesBegan(presses, with: event)
+        }
+        step(key.keyCode == .keyboardLeftArrow ? -1 : 1)
+    }
+    override func accessibilityIncrement() { step(1) }
+    override func accessibilityDecrement() { step(-1) }
     private func step(_ direction: CGFloat) {
         guard let scroll else { return }
         move(to: scroll.contentOffset.x + direction * scroll.bounds.width / 2)
