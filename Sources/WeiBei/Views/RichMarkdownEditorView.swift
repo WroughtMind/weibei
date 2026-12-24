@@ -446,6 +446,24 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         WeiBeiPerf.event("webview.markdown_create",
                          extra: "instance=\(c.performanceInstanceID.uuidString.lowercased()) surface=\(isEditable ? "editor" : "preview") compact=\(isCompactPreview ? 1 : 0) wide=\(isChatWideTypography ? 1 : 0) doc=\(documentID) mdlen=\(markdown.count)")
         let resourceURL = WeiBeiResources.editorURL
+#if targetEnvironment(macCatalyst)
+        // The file may be ready before the web process can paint anything.
+        // Keep this progress indicator local to the actual editor instance.
+        if editingSession != nil, isEditable, !isCompactPreview, resourceURL != nil {
+            let loading = UIActivityIndicatorView(style: .medium)
+            loading.accessibilityLabel = interfaceLanguage.text("正在载入笔记", "Loading note")
+            loading.accessibilityIdentifier = "note-editor-loading"
+            loading.isUserInteractionEnabled = false
+            loading.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(loading)
+            NSLayoutConstraint.activate([
+                loading.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                loading.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+            ])
+            c.loadingIndicator = loading
+            loading.startAnimating()
+        }
+#endif
         MarkdownWebNetworkGuard.install(in: controller) { [weak view, weak c] result in
             guard let view else { return }
             guard case .success = result else { return c?.reportRenderFailure() ?? () }
@@ -547,6 +565,9 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
 
         var parent: RichMarkdownEditorView, documentID: String
         weak var webView: WKWebView?
+#if targetEnvironment(macCatalyst)
+        weak var loadingIndicator: UIActivityIndicatorView?
+#endif
         var isReady = false, reduceMotion = false, notesTypewriterMode = false, textScale: CGFloat = 1
         var customAccent: WeiBeiAccentColor?, webMarkdown = "", pendingStreamingCompletion = false, lastCommandID: UUID?
         let translation = ReaderWebTranslation(), performanceInstanceID = UUID()
@@ -664,6 +685,9 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
 
         fileprivate func reportRenderFailure() {
             guard !hasReportedRenderFailure else { return }
+#if targetEnvironment(macCatalyst)
+            loadingIndicator?.removeFromSuperview()
+#endif
             (hasReportedRenderFailure, pendingFinalizedRenderGeneration, isReady) = (true, nil, false)
             finalizedRenderGeneration &+= 1
             if let webView { translation.stop(in: webView) }
@@ -764,6 +788,9 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
             syncInteractiveState(forceMarks: true)
             runPendingCommandIfReady()
             if let webView { updateTranslation(in: webView) }
+#if targetEnvironment(macCatalyst)
+            loadingIndicator?.removeFromSuperview()
+#endif
             parent.onRenderReady()
         }
 
