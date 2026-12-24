@@ -1907,7 +1907,7 @@ enum CatalystBusinessCheck {
                 let stopTarget = "请放慢一点，逐步说明采样间隔和时间轴的关系。"
                 try await send(stopTarget, via: composer, sessionID: mainID)
                 try await until("stop during a real streamed answer") {
-                    store.isAgentRunning(in: mainID) && store.agentStreaming.text.count > 35 && composer.text.isEmpty
+                    store.isAgentRunning(in: mainID) && store.agentStreaming.text.hasSuffix("**采样间隔") && composer.text.isEmpty
                 }
                 let received = store.agentStreaming.text
                 setComposer(composer, text: nextDraft)
@@ -1919,8 +1919,18 @@ enum CatalystBusinessCheck {
                         store.composerDraft(for: mainID) == nextDraft && composer.text == nextDraft &&
                         main.messages.last?.markdown.contains("时间轴") == true
                 }
+                try await until("the stopped reply finished rendering") {
+                    guard let stopped = main.messages.last else { return false }
+                    return stopped.state == .stopped && stopped.revision == stopped.displayedRevision
+                }
+                let stopped = try unwrap(main.messages.last, "stopped reply")
+                result["interrupted_displays"] = [stopped.copyableText, stopped.copyableMarkdown, received]
+                try check("native_stop_display_and_source", stopped.copyableText.hasSuffix("叫作采样间隔") &&
+                          stopped.copyableMarkdown == received && received.hasSuffix("**采样间隔"))
                 try picture("stop")
                 try check("native_stop_keeps_draft", true)
+                // Keep the finished frame on screen for the recording.
+                try await Task.sleep(for: .milliseconds(1650))
                 try mark("demo-stop")
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
                 try require(!checks.values.contains("failed"), "at least one client check failed")

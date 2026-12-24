@@ -166,9 +166,16 @@ $$ f_s > 2 f_{\max} $$
 - **采样够快**，才能分清它们各自的节奏。
 
 这就是混叠。"""
-                for offset in range(0, len(answer), 4):
-                    chunk({"content": answer[offset:offset + 4]})
-                    time.sleep(0.055 if "放慢" not in user else 0.24)
+                # Pause the test stream while emphasis is open, so a real Stop click
+                # exercises an interruption in the middle of a formatting token.
+                slow = "放慢" in user
+                limit = answer.index("采样间隔**") + len("采样间隔") if slow else len(answer)
+                for offset in range(0, limit, 4):
+                    chunk({"content": answer[offset:min(limit, offset + 4)]})
+                    time.sleep(0.18 if slow else 0.055)
+                if slow:
+                    time.sleep(20)
+                    chunk({"content": answer[limit:]})
                 chunk({}, "stop")
             elif item and "read452" not in tools:
                 chunk({"tool_calls": [{"index": 0, "id": "read452", "type": "function",
