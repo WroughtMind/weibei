@@ -24,6 +24,7 @@ struct AccessibilityFrameProbe: UIViewRepresentable {
 
 final class CatalystKeyResponderView: UIView {
     var onMove: ((Int) -> Void)?, onKey: ((UIKey) -> Void)?, lastFocusRequest = 0, autoFocus = false
+    var onReturn: (() -> Void)?
     private var pendingFocus = false
     override var canBecomeFirstResponder: Bool { true }
     override func didMoveToWindow() {
@@ -36,14 +37,35 @@ final class CatalystKeyResponderView: UIView {
         DispatchQueue.main.async { [weak self] in if let self, window != nil { pendingFocus = !becomeFirstResponder() } }
     }
     override var keyCommands: [UIKeyCommand]? {
-        onMove == nil ? nil : [.priority(UIKeyCommand.inputUpArrow, action: #selector(arrow(_:))), .priority(UIKeyCommand.inputDownArrow, action: #selector(arrow(_:)))]
+        if onReturn != nil { return [.priority("\r", action: #selector(acceptReturn))] }
+        return onMove == nil ? nil : [.priority(UIKeyCommand.inputUpArrow, action: #selector(arrow(_:))), .priority(UIKeyCommand.inputDownArrow, action: #selector(arrow(_:)))]
     }
+    @objc private func acceptReturn() { onReturn?() }
     @objc private func arrow(_ cmd: UIKeyCommand) { onMove?(cmd.input == UIKeyCommand.inputUpArrow ? -1 : 1) }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         guard let key = presses.first?.key else { return super.pressesBegan(presses, with: event) }
         if let onKey { return onKey(key) }
         if key.keyCode == .keyboardUpArrow || key.keyCode == .keyboardDownArrow { onMove?(key.keyCode == .keyboardUpArrow ? -1 : 1) }
         else { super.pressesBegan(presses, with: event) }
+    }
+}
+
+// A SwiftUI sheet on Catalyst can lose its default key target when the
+// destination list replaces the confirmation controls. Scope Return to the
+// lifetime of the enabled review button, not to a window-wide shortcut.
+struct CatalystImportConfirmationKey: UIViewRepresentable {
+    let confirm: () -> Void
+    func makeUIView(context: Context) -> CatalystKeyResponderView {
+        let view = CatalystKeyResponderView()
+        view.autoFocus = true
+        return view
+    }
+    func updateUIView(_ view: CatalystKeyResponderView, context: Context) {
+        view.onReturn = confirm
+    }
+    static func dismantleUIView(_ view: CatalystKeyResponderView, coordinator: ()) {
+        view.onReturn = nil
+        view.resignFirstResponder()
     }
 }
 

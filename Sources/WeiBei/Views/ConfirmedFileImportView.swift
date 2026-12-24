@@ -553,8 +553,20 @@ struct ConfirmedFileImportView: View {
             case .preparing, .reviewing:
                 dialogButton(store.ui("取消", "Cancel"), shortcut: .cancelAction) { store.dismissConfirmedFileImport() }
                 if batch.stage == .reviewing {
+                    let enabled = !batch.candidates.isEmpty && batch.destinationError == nil
                     dialogButton(store.ui("导入", "Import"), primary: true, shortcut: .defaultAction,
-                                 disabled: batch.candidates.isEmpty || batch.destinationError != nil) { store.confirmFileImport() }
+                                 disabled: !enabled) { store.confirmFileImport() }
+                        .accessibilityIdentifier("import-confirm")
+#if targetEnvironment(macCatalyst)
+                        .background {
+                            if enabled && !creatingCourse {
+                                CatalystImportConfirmationKey {
+                                    guard store.userOperationRisks.pendingRequest == nil else { return }
+                                    store.confirmFileImport()
+                                }.frame(width: 1, height: 1)
+                            }
+                        }
+#endif
                 }
             case .importing: dialogButton(store.ui("停止剩余导入", "Stop Remaining")) { store.stopConfirmedFileImport() }
             case .finished:
