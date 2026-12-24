@@ -1124,6 +1124,12 @@ enum CatalystBusinessCheck {
                 try mark("demo-start")
                 try await until("capturing lecture") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
                 try picture("lesson")
+                let readTitle = try unwrap(first(HoverPassThroughRegion.Probe.self, in: window, where: { $0.accessibilityIdentifier == "READ-title-hover" }), "missing reading title")
+                let readEdge = rect(readTitle, in: window).maxY
+                let webOrigin = web.scrollView.convert(CGPoint.zero, to: window).y
+                let kicker = try await web.evaluateJavaScript("document.querySelector('.kicker').getBoundingClientRect().top") as? NSNumber
+                result["html_first"] = ["title_bottom": readEdge, "origin": webOrigin, "content": CGFloat(kicker?.doubleValue ?? -1)]
+                try check("top_of_html_below_title", webOrigin >= readEdge)
                 store.focus(.reader)
                 store.revealDocumentSearch()
                 store.readerSearch = "回声定位"
@@ -1218,7 +1224,11 @@ enum CatalystBusinessCheck {
                         return isReady(try await el("note-pdf-save", ready: true))
                     }
                 }
-                try await run([.press("com.apple.menu.file"), .press("导出笔记为_pdf…")])
+                let noteTitle = try unwrap(first(HoverPassThroughRegion.Probe.self, in: window, where: { $0.accessibilityIdentifier == "NOTE-title-hover" }), "note hover area")
+                let target = rect(noteTitle, in: window)
+                try await sendWorkspacePointer(to: CGPoint(x: target.midX, y: target.midY))
+                try await until("revealed note actions") { noteTitle.toolbarVisible == true }
+                try await run([.press("note-pdf-open")])
                 try await waitPreview(a5: false)
                 try await run([.press("note-pdf-adjust-layout"), .wait("note-pdf-size"),
                     .press("note-pdf-settings", "页面"), .wait("note-pdf-logo"), .press("paper", "纸张"), .press("paper-size", "A5")])
@@ -1699,6 +1709,20 @@ enum CatalystBusinessCheck {
                 let reader = try unwrap(first(UITextView.self, in: window) {
                     $0.text?.hasPrefix("练习    相机里的车轮") == true
                 }, "the second reading tab must be a text view")
+                func firstLinesVisible(_ scale: String) async throws {
+                    try await checkUntil("headings_clear_first_lines_" + scale, "text and notes below their own header") {
+                        window.layoutIfNeeded()
+                        guard let read = probe("READ"), let note = probe("NOTE"),
+                              let top = try await editorWeb.evaluateJavaScript("document.querySelector('.ProseMirror > :first-child')?.getBoundingClientRect().top") as? NSNumber else { return false }
+                        let readBottom = rect(read, in: window).maxY
+                        let noteBottom = rect(note, in: window).maxY
+                        let firstLine = reader.convert(reader.caretRect(for: reader.beginningOfDocument), to: window).minY
+                        let heading = rect(editorWeb, in: window).minY + CGFloat(top.doubleValue)
+                        result["first_lines_" + scale] = ["read_title_end":readBottom, "read":firstLine, "note_title_end":noteBottom, "note":heading]
+                        return firstLine > readBottom && heading > noteBottom && heading < window.bounds.height && firstLine < window.bounds.height
+                    }
+                }
+                try await firstLinesVisible("standard")
                 let sample = (reader.text as NSString).range(of: "每秒拍摄 24 张照片")
                 try require(sample.location != NSNotFound, "test passage missing")
                 reader.selectedRange = sample
@@ -1710,6 +1734,7 @@ enum CatalystBusinessCheck {
                 try await until("plain text follows 160 percent scale inside three panes") {
                     abs(currentPointSize() - 24) < 0.1 && reader.selectedRange == sample && reader.window === window
                 }
+                try await firstLinesVisible("maximum")
                 try picture("scale")
                 store.setInterfaceTextScale(.standard)
                 try await until("text returns to the same selection") { abs(currentPointSize() - initialSize) < 0.1 && reader.selectedRange == sample }

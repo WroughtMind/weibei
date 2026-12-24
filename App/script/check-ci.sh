@@ -12,7 +12,7 @@ fi
 case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknown diagnostic scenario' >&2; exit 2 ;; esac
 # Dedicated follow-up on the Intel lane. ARM retains the document workflow.
 if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=followup; fi
-if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=sample; fi
+if [[ "$SCENARIO" == conversation ]]; then SCENARIO=sample; fi
 if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=lookup; fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py

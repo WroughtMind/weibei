@@ -97,7 +97,11 @@ final class OnboardingUITests: XCTestCase {
             handled = token
             let controls = app.descendants(matching: .any)
             let matches: XCUIElementQuery
-            if action == "press", let label = request["value"] {
+            if action == "press", id == "paper" {
+                matches = controls.matching(NSPredicate(format: "(label == %@ OR label == %@) AND elementType != %d", "纸张", "A4", XCUIElement.ElementType.staticText.rawValue))
+            } else if action == "press", id == "paper-size" {
+                matches = controls.matching(NSPredicate(format: "label == %@ OR title == %@", "A5", "A5"))
+            } else if action == "press", let label = request["value"] {
                 matches = controls.matching(NSPredicate(format: "label == %@", label))
             } else {
                 matches = controls.matching(identifier: id)
