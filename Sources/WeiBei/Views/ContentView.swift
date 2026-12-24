@@ -166,9 +166,7 @@ struct ContentView: View {
     }
     private var statusMessages: [String?] { [store.importantOperationError, store.noteEditorCommandFailureMessage, store.noteSelectionStatusMessage, store.transientNoteStatus] }
     private var hasStatusBanner: Bool {
-        if store.importantOperationNotice == .defaultLibraryBootstrapFailed, store.needsInitialLibrarySetup,
-           !store.showReader, !store.showAgent, !store.showNotes { return false }
-        return statusMessages.contains { $0 != nil }
+        store.launcherLibraryFailure == nil && statusMessages.contains { $0 != nil }
     }
     private var statusBannerKey: String { statusMessages.map { $0 ?? "" }.joined(separator: "|") }
     private var dropCourseID: UUID? { store.courseWorkspacePresented ? store.courseWorkspaceCourseID : nil }

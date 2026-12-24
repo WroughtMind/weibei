@@ -57,9 +57,28 @@ extension WorkspaceStore {
         return placedRoot
     }
 
+    // A new root is bound before the workspace save finishes. Until the
+    // attempt resolves, keep the recovery notice with its launcher controls.
+    var launcherLibraryFailure: String? {
+        guard importantOperationNotice == .defaultLibraryBootstrapFailed, !showReader, !showAgent, !showNotes else { return nil }
+        return importantOperationError
+    }
+
     func librarySetupFailureMessage(_ error: Error) -> String {
-        let reason = (error as? CourseProjectRootError)?.userFacingDescription(language: interfaceLanguage) ?? error.localizedDescription
-        return ui("资料库尚未建立。原因：\(reason) 可以重试，或选择其他位置。", "The library has not been created. Reason: \(reason) Retry or choose another location.")
+        let reason: String
+        switch (error as? CocoaError)?.code {
+        case .fileWriteFileExists:
+            reason = ui("这里已有同名文件，原文件已保留。", "A file with this name already exists. The original file is unchanged.")
+        case .fileWriteVolumeReadOnly:
+            reason = ui("所选位置是只读的。", "The selected location is read-only.")
+        case .fileWriteNoPermission, .fileReadNoPermission:
+            reason = ui("魏碑没有权限在这里建立资料库。", "WeiBei does not have permission to create a library here.")
+        case .fileWriteOutOfSpace:
+            reason = ui("所选位置的可用空间不足。", "There is not enough free space at this location.")
+        default:
+            reason = (error as? CourseProjectRootError)?.userFacingDescription(language: interfaceLanguage) ?? error.localizedDescription
+        }
+        return ui("资料库尚未建立。\(reason)\n可以重试，或选择其他位置。", "The library has not been created. \(reason)\nRetry or choose another location.")
     }
 
     private func dismissLibrarySetupFailure() {

@@ -12,7 +12,7 @@ struct EmptyWorkspaceLauncherView: View {
     @State private var appearanceEpoch = 0
 
     private var requiresLibraryPlacement: Bool {
-        store.needsInitialLibrarySetup || (!libraryPlacementConfirmed && store.courses.isEmpty && store.importedItems.isEmpty)
+        store.needsInitialLibrarySetup || store.launcherLibraryFailure != nil || (!libraryPlacementConfirmed && store.courses.isEmpty && store.importedItems.isEmpty)
     }
 
     var body: some View {
@@ -256,12 +256,13 @@ private struct LibraryPlacementNoticeCard: View {
                 : (store.ui("原资料库暂时无法访问，请重新连接。", "Your existing library is unavailable. Reconnect it to continue."),
                    store.ui("重新连接", "Reconnect"), nil, { _ = store.restoreCourseProjectRoots() })
         VStack(spacing: 9) {
-            Text(state.message).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
+            Text(store.libraryPlacementInFlight ? store.ui("正在确认资料库位置…", "Checking the library location…") : state.message)
+                .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 7) {
                 Image(systemName: "folder").weiBeiText(11, weight: .medium).foregroundStyle(WeiBeiTheme.tertiaryInk)
                 Text(path).weiBeiText(11, weight: .medium).foregroundStyle(WeiBeiTheme.ink).lineLimit(1).truncationMode(.middle).help(path)
-                if store.importantOperationNotice == .defaultLibraryBootstrapFailed, let failure = store.importantOperationError {
+                if !store.libraryPlacementInFlight, let failure = store.launcherLibraryFailure {
                     Button(store.ui("查看原因", "Details")) { showingError = true }
                         .buttonStyle(.plain).weiBeiText(11).foregroundStyle(WeiBeiTheme.accent)
                         .popover(isPresented: $showingError) {
