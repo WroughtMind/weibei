@@ -608,7 +608,20 @@ enum AgentChatLayoutMetrics {
     // Keep the composer and the reply on the same reading measure at every text size.
     static func readingWidth(_ scale: CGFloat) -> CGFloat { (46 * wideBodyFontSize * scale).rounded() }
     static let compactSideGutter: CGFloat = 12, wideSideGutter: CGFloat = 28
-    static let composerHeight: CGFloat = 44, composerFontSize: CGFloat = 15
+    static let composerHeight: CGFloat = 44, composerFontSize: CGFloat = 15, composerPadding: CGFloat = 6
+
+    // Long pastes scroll within the draft. Keep at least half the available
+    // reading area for the conversation, and grow in complete lines.
+    static func draftLines(availableHeight: CGFloat, scale: CGFloat) -> ClosedRange<Int> {
+#if targetEnvironment(macCatalyst)
+        let line = UIFont.systemFont(ofSize: composerFontSize * scale).lineHeight
+#else
+        let font = NSFont.systemFont(ofSize: composerFontSize * scale)
+        let line = font.ascender - font.descender + font.leading
+#endif
+        let budget = availableHeight / 2 - 2 * composerPadding
+        return 1...max(1, Int(budget / ceil(line)))
+    }
     static let floatingBodyFontSize: CGFloat = 13.5, floatingUserFontSize: CGFloat = 13.5
     static func contentWidth(availableWidth: CGFloat, wide: Bool, scale: CGFloat) -> CGFloat {
         min(max(availableWidth - (wide ? wideSideGutter : compactSideGutter) * 2, 1), readingWidth(scale))
@@ -624,7 +637,7 @@ struct AgentPaneView: View {
     var showsPaneHeader = true, reorderRole: WorkspacePaneRole? = nil
     @FocusState private var draftFocused: Bool
     @State private var ui = (
-        composerFocusTrigger: 0, transitionSeq: 0, visibleLimit: AgentHistoryRevealPolicy.pageSize,
+        composerFocusTrigger: 0, trayHeight: CGFloat(0), transitionSeq: 0, visibleLimit: AgentHistoryRevealPolicy.pageSize,
         activeRailID: nil as String?, followsLatest: true, widthMotionActive: false,
         showsJumpToLatest: false, revealingHistory: false, historyHovered: false,
         measuredWidth: CGFloat(0), lastReadableWidth: CGFloat(360), heldWidth: nil as CGFloat?,
@@ -657,7 +670,11 @@ struct AgentPaneView: View {
 #endif
             let (comfy, composerHeight) = (wide || typographyWidth >= AgentChatLayoutMetrics.wideTypographyMinContentWidth, AgentChatLayoutMetrics.composerHeight)
             let headerHeight: CGFloat = showsPaneHeader ? (liveWidth < 420 ? 44 : 54) : 0
-            let initialOffset: CGFloat = paneState.centersInitialAgentComposer && store.messages.isEmpty ? -(max(paneGeo.size.height - headerHeight, composerHeight + 16) - (composerHeight + 16)) * 0.45 : 0
+            let trayHeight = max(composerHeight + 16, ui.trayHeight)
+            let availableHeight = paneGeo.size.height - headerHeight
+            let initialOffset: CGFloat = paneState.centersInitialAgentComposer && store.messages.isEmpty ? -max(availableHeight - trayHeight, 0) * 0.45 : 0
+            let titleRoom = showsPaneHeader ? 0 : PaneTitleMetrics.slipHeight(textScale) + PaneTitleMetrics.height(textScale) + paneGeo.safeAreaInsets.top
+            let draftLines = AgentChatLayoutMetrics.draftLines(availableHeight: availableHeight - titleRoom - 16, scale: textScale)
             let hasContext = store.hasSelectionAttachments || !store.conversationQuotes(in: store.activeStudySessionID).isEmpty
 
             ScrollViewReader { proxy in
@@ -696,9 +713,9 @@ struct AgentPaneView: View {
                                 AgentUnconfiguredHint(store: store)
                             }
                             ComposerView(
-                                prompt: store.agentInputPrompt, focused: $draftFocused, fontSize: AgentChatLayoutMetrics.composerFontSize, lineLimit: nil,
+                                prompt: store.agentInputPrompt, focused: $draftFocused, fontSize: AgentChatLayoutMetrics.composerFontSize, lineLimit: draftLines,
                                 height: composerHeight, sendButtonSize: 32, trailingPadding: 44, sendTrailing: 6,
-                                horizontalPadding: 16, verticalPadding: 6, focusTrigger: ui.composerFocusTrigger, sessionID: store.activeStudySessionID,
+                                horizontalPadding: 16, verticalPadding: AgentChatLayoutMetrics.composerPadding, focusTrigger: ui.composerFocusTrigger, sessionID: store.activeStudySessionID,
                                 attachedHeader: hasContext ? AnyView(ComposerContextStrip(sessionID: store.activeStudySessionID, includesSelections: true, placement: .insideComposer)) : nil
                             ) { sessionID in
                                 if !store.agentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { paneState.dockInitialAgentComposer() }
@@ -708,6 +725,7 @@ struct AgentPaneView: View {
                         .weiBeiText(AgentChatLayoutMetrics.composerFontSize).frame(maxWidth: AgentChatLayoutMetrics.readingWidth(textScale), alignment: .bottom)
                         .padding(.top, 4).padding(.bottom, 12).frame(maxWidth: .infinity)
                         .accessibilityElement(children: .contain).accessibilityIdentifier(wide ? "agent-input-tray-wide" : "agent-input-tray-compact")
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { ui.trayHeight = $0 }
                         .background(WeiBeiTheme.paper).zIndex(1).offset(y: initialOffset)
                         .animation(reduceMotion ? nil : WeiBeiMotionTokens.easeInOut.animation(WeiBeiMotionTokens.durationLg), value: paneState.centersInitialAgentComposer)
                         .animation(WeiBeiMotion.layout, value: wide)
@@ -722,7 +740,7 @@ struct AgentPaneView: View {
                                     .frame(width: 34, height: 34).background(Circle().fill(WeiBeiTheme.paperRaised))
                                     .overlay(Circle().stroke(WeiBeiTheme.hairline.opacity(0.6), lineWidth: 1)).shadow(color: WeiBeiTheme.ink.opacity(0.14), radius: 9, y: 2)
                             }
-                            .buttonStyle(.plain).accessibilityLabel(store.ui("回到最新消息", "Jump to latest")).padding(.bottom, composerHeight + 34)
+                            .buttonStyle(.plain).accessibilityLabel(store.ui("回到最新消息", "Jump to latest")).padding(.bottom, trayHeight + 18)
                             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
                         }
                     }

@@ -75,7 +75,11 @@ struct AgentComposerTextEditor: UIViewRepresentable {
             DispatchQueue.main.async { [weak self, weak view] in
                 guard let self, let view, view.bounds.width > 1 else { return }
                 let h = AgentComposerTextEditor.heights(view, width: view.bounds.width, lineLimit: parent.lineLimit), scrolls = h.content > h.fitted + 1
-                if view.isScrollEnabled != scrolls { view.isScrollEnabled = scrolls }
+                if view.isScrollEnabled != scrolls {
+                    view.isScrollEnabled = scrolls
+                    if !scrolls { view.contentOffset = .zero }
+                    else if view.isFirstResponder, view.markedTextRange == nil { view.scrollRangeToVisible(view.selectedRange) }
+                }
                 if abs(parent.measuredHeight - h.fitted) > 0.5 { parent.measuredHeight = h.fitted }
             }
         }

@@ -1911,6 +1911,17 @@ enum CatalystBusinessCheck {
                 return noteOK && chatOK && fadeOK
             }
             try check("original_import_reader_and_editor", noteEditor.bounds.width > 100 && noteEditor.bounds.height > 100)
+            try await checkUntil("first_lines_clear_hover_titles", "first text and note rows clear the floating toolbar") {
+                guard let w = noteEditor.window, let reader = byID("persistent-pane-reader", in: w),
+                      let text = first(UITextView.self, in: reader, where: { $0.text?.contains("WB452_SOURCE") == true }),
+                      let readTitle = byID("READ-title-hover", in: w), let noteTitle = byID("NOTE-title-hover", in: w),
+                      let heading = try await noteEditor.evaluateJavaScript("document.querySelector('.ProseMirror > :first-child')?.getBoundingClientRect().top") as? NSNumber
+                else { return false }
+                let firstLine = text.convert(text.caretRect(for: text.beginningOfDocument), to: w).minY
+                let noteLine = rect(noteEditor, in: w).minY + CGFloat(heading.doubleValue)
+                return firstLine > rect(readTitle, in: w).maxY && firstLine < w.bounds.height &&
+                    noteLine > rect(noteTitle, in: w).maxY && noteLine < w.bounds.height
+            }
             result["native_toolbar_auto_hide_stable_reading_reader_hover"] = try await verifyAutoHide(in: noteEditor.window!, name: "native_toolbar_auto_hide_stable_reading")
             result["contextual_picker_layout"] = try await verifyContextualPickerAlignment(store, in: noteEditor.window!, noteEditor: noteEditor)
             try check("material_and_note_pickers_align", true)
@@ -2883,11 +2894,21 @@ enum CatalystBusinessCheck {
         try require(store.agentReasoningEffort == "medium", "Selected effort did not apply")
         setComposer(mainComposer, text: "第一行\n第二行\n第三行")
         try await until("reasoning composer grows for multiple lines") { mainComposer.bounds.height >= (mainComposer.font?.lineHeight ?? 20) * 3 - 2 }
+        let lines = Int(window.bounds.height / (mainComposer.font?.lineHeight ?? 20)) + 1
+        let longDraft = (1...lines).map { "第\($0)行记录" }.joined(separator: "\n")
+        setComposer(mainComposer, text: longDraft)
+        try await until("a draft taller than the window scrolls inside the composer") {
+            window.layoutIfNeeded()
+            return mainComposer.isScrollEnabled && mainComposer.contentSize.height > mainComposer.bounds.height &&
+                mainComposer.bounds.height <= window.bounds.height / 2 && mainComposer.text == longDraft &&
+                window.bounds.contains(rect(mainComposer, in: window))
+        }
         setComposer(mainComposer, text: "解释这段内容。")
         try await until("reasoning composer shrinks to one line") {
             window.layoutIfNeeded()
             guard let c = window.rootViewController?.view else { return false }
-            return mainComposer.bounds.height <= (mainComposer.font?.lineHeight ?? 20) + 2 && c.bounds.maxY - rect(mainComposer, in: c).maxY <= 40
+            return !mainComposer.isScrollEnabled && mainComposer.bounds.height <= (mainComposer.font?.lineHeight ?? 20) + 2
+                && c.bounds.maxY - rect(mainComposer, in: c).maxY <= 40
         }
         try capture("reasoning-composer.png")
         return richEvidence
