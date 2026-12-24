@@ -9,6 +9,7 @@ enum ConfirmedFileImportDisposition: Equatable, Sendable { case ready, duplicate
 struct ConfirmedFileImportCandidate: Identifiable, Equatable, Sendable {
     let sourceURL: URL
     var disposition: ConfirmedFileImportDisposition
+    var existingCopy: URL?
     var id: String { sourceURL.path }
 }
 
@@ -215,10 +216,12 @@ extension WorkspaceStore {
                     publishConfirmedFileImportProgress(batch)
                 }
                 do {
-                    let prior = batch.successfulCopiesByOriginalName[fileName, default: []]
+                    var prior = batch.successfulCopiesByOriginalName[fileName, default: []]
+                    if let existing = planned.existingCopy { prior.append(existing) }
                     if candidate.disposition == .duplicate || !prior.isEmpty {
                         candidate.disposition = .ready
                         candidate.disposition = try await revalidatedDuplicateDisposition(candidate.sourceURL, batch: batch, successfulCopies: prior)
+                        if candidate.disposition != .duplicate { candidate.existingCopy = nil }
                         batch.candidates[index] = candidate
                         if candidate.disposition == .duplicate { continue }
                     }
@@ -353,11 +356,29 @@ extension WorkspaceStore {
         }
     }
 
-    nonisolated private static func hasIdenticalPriorCopy(_ sourceURL: URL, in resolvedDest: URL, copies: [URL]) -> Bool {
-        copies.contains {
-            CourseProjectPathPolicy.isSame($0.deletingLastPathComponent().resolvingSymlinksInPath(), resolvedDest)
-                && (try? ImportFileCopy.sourceHasIdenticalImportedContents(sourceURL, at: $0)) == true
+    nonisolated private static func identicalPriorCopy(_ sourceURL: URL, in resolvedDest: URL, copies: [URL]) -> URL? {
+        copies.first { copy in
+            guard CourseProjectPathPolicy.isSame(copy.deletingLastPathComponent().resolvingSymlinksInPath(), resolvedDest),
+                  let info = try? URL(fileURLWithPath: copy.path).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  info.isRegularFile == true, info.isSymbolicLink != true else { return false }
+            return (try? ImportFileCopy.sourceHasIdenticalImportedContents(sourceURL, at: copy)) == true
         }
+    }
+
+    // Only a conflict needs a search for earlier "Name 2.ext" copies. Read the folder once
+    // per review, including later copies if the user has removed a lower-numbered one.
+    nonisolated private static func numberedCopies(in directory: URL) -> [String: [URL]] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        var copies: [String: [URL]] = [:]
+        for url in files {
+            let stem = url.deletingPathExtension().lastPathComponent
+            guard let space = stem.lastIndex(of: " "), space != stem.startIndex else { continue }
+            let suffix = stem[stem.index(after: space)...]
+            guard let number = Int(suffix), number >= 2, String(number) == suffix else { continue }
+            let name = stem[..<space] + (url.pathExtension.isEmpty ? "" : "." + url.pathExtension)
+            copies[String(name), default: []].append(url)
+        }
+        return copies
     }
 
     nonisolated static func makeConfirmedFileImportPlan(
@@ -366,13 +387,19 @@ extension WorkspaceStore {
         let expansion = CourseProjectFileWorker.expandedImportSelection(from: urls, markdownOnly: markdownOnly)
         var candidates: [ConfirmedFileImportCandidate] = [], reservedNames = Set<String>(), reservedByName: [String: [URL]] = [:]
         let resolvedDest = destination.resolvingSymlinksInPath()
+        var earlierCopies: [String: [URL]]?
         for url in expansion.supported {
             let name = url.lastPathComponent
-            let isDup = (try? ImportFileCopy.collision(from: url, into: destination)) == .duplicate
-                || hasIdenticalPriorCopy(url, in: resolvedDest, copies: successfulCopiesByOriginalName[name, default: []])
-                || reservedByName[name, default: []].contains { (try? ImportFileCopy.sourcesHaveIdenticalImportedContents($0, url)) == true }
-            if isDup {
-                candidates.append(ConfirmedFileImportCandidate(sourceURL: url, disposition: .duplicate))
+            let collision = try? ImportFileCopy.collision(from: url, into: destination)
+            var copies = successfulCopiesByOriginalName[name, default: []]
+            if case .conflict = collision {
+                if earlierCopies == nil { earlierCopies = numberedCopies(in: resolvedDest) }
+                copies.append(contentsOf: earlierCopies?[name] ?? [])
+            }
+            let existing = collision == .duplicate ? nil : identicalPriorCopy(url, in: resolvedDest, copies: copies)
+            if collision == .duplicate || existing != nil
+                || reservedByName[name, default: []].contains(where: { (try? ImportFileCopy.sourcesHaveIdenticalImportedContents($0, url)) == true }) {
+                candidates.append(ConfirmedFileImportCandidate(sourceURL: url, disposition: .duplicate, existingCopy: existing))
                 continue
             }
             let target = nextConfirmedImportTargetName(for: url, in: destination, reserved: reservedNames)
@@ -395,7 +422,7 @@ extension WorkspaceStore {
     private func revalidatedDuplicateDisposition(_ sourceURL: URL, batch: ConfirmedFileImportBatch, successfulCopies: [URL]) async throws -> ConfirmedFileImportDisposition {
         guard let dest = confirmedImportDestination(for: batch) else { throw CocoaError(.fileNoSuchFile) }
         return try await Task.detached(priority: .userInitiated) {
-            if Self.hasIdenticalPriorCopy(sourceURL, in: dest.resolvingSymlinksInPath(), copies: successfulCopies) { return .duplicate }
+            if Self.identicalPriorCopy(sourceURL, in: dest.resolvingSymlinksInPath(), copies: successfulCopies) != nil { return .duplicate }
             return switch try ImportFileCopy.collision(from: sourceURL, into: dest) {
             case .available: .ready
             case .duplicate: .duplicate
@@ -554,7 +581,10 @@ struct ConfirmedFileImportView: View {
         let rows: [SummaryRow] = batch.candidates.map { c in
             let detail: (String, Color)? = switch c.disposition {
             case .ready: nil
-            case .duplicate: (store.ui("已存在", "Already exists"), WeiBeiTheme.tertiaryInk)
+            case .duplicate:
+                if let existing = c.existingCopy?.lastPathComponent, existing != c.sourceURL.lastPathComponent {
+                    (store.ui("已保存为 \(existing)", "Already saved as \(existing)"), WeiBeiTheme.tertiaryInk)
+                } else { (store.ui("已存在", "Already exists"), WeiBeiTheme.tertiaryInk) }
             case .conflict(let name): (store.ui("同名，另存为 \(name)", "Name conflict, save as \(name)"), WeiBeiTheme.failure)
             }
             return SummaryRow(id: "c:\(c.id)", icon: StudyItemKind.detect(from: c.sourceURL).systemImage, title: sourceTitle(c.sourceURL),
