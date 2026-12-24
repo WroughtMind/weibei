@@ -64,6 +64,36 @@ final class WorkspaceSearchSafetyTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testGlobalSearchScopesMissingMaterialAndRecoversWithoutStaleHits() async throws {
+        let (store, root) = try XCTUnwrap(storeFixture)
+        try await store.configureCourseLibraryAsync(at: root.appendingPathComponent("资料库", isDirectory: true))
+        let current = try await store.createCourseInLibraryAsync(title: "地理")
+        let other = try await store.createCourseInLibraryAsync(title: "光学")
+        let source = root.appendingPathComponent("课堂资料.txt")
+        let query = "石英晶体会产生双折射"
+        try query.write(to: source, atomically: true, encoding: .utf8)
+        let item = try await store.importFileIntoCourse(source, courseID: other, role: .material).item
+        let live = try XCTUnwrap(item.url), parked = root.appendingPathComponent("暂存.txt")
+        func search(currentOnly: Bool = false) async -> GlobalSearchOutcome {
+            await store.searchAllCourses(currentCourseID: current, query: query, currentOnly: currentOnly, onProgress: { _ in })
+        }
+
+        let original = await search()
+        XCTAssertEqual(original.availability, .ready)
+        XCTAssertEqual(original.hits.compactMap(\.courseID), [other])
+        try FileManager.default.moveItem(at: live, to: parked)
+        let unavailable = await search()
+        XCTAssertEqual(unavailable.availability, .unavailable)
+        XCTAssertTrue(unavailable.hits.isEmpty)
+        let local = await search(currentOnly: true)
+        XCTAssertEqual(local.availability, .ready)
+        XCTAssertTrue(local.hits.isEmpty)
+        try FileManager.default.moveItem(at: parked, to: live)
+        let restored = await search()
+        XCTAssertEqual(restored.availability, .ready)
+        XCTAssertEqual(restored.hits.compactMap(\.result.itemID), [item.id])
+    }
+
     func testWorkspaceSearchHitsCurrentCourseIsolatesUnlessCrossLibraryAndStaysEmptyOnMiss() async throws {
         let fixture = try XCTUnwrap(storeFixture)
         let root = fixture.root
