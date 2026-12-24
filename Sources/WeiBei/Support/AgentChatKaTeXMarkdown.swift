@@ -11,6 +11,14 @@ enum AgentChatKaTeXMarkdown {
     private static let hatGluedArgument = try? NSRegularExpression(pattern: #"\\hat(?!\{)(\\[A-Za-z]+|[A-Za-z])"#)
     private static let unsupportedUnderbrace = try? NSRegularExpression(pattern: #"(\\underbrace)(?=\s*\{)"#)
 
+    private static let mathMarkers = CharacterSet(charactersIn: "\\$")
+
+    static func formatted(_ text: String) -> String {
+        // Most streaming updates are prose. Check for either math introducer in a single scan.
+        guard text.rangeOfCharacter(from: mathMarkers) != nil else { return text }
+        return protectInlineMath(prepare(text))
+    }
+
     static func prepare(_ raw: String) -> String {
         let hasBackslash = raw.contains("\\")
         let hasBracket = hasBackslash && raw.contains("["), hasHat = hasBackslash && raw.contains("\\hat")

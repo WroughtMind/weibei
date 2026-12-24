@@ -2272,15 +2272,23 @@ private struct AgentReplyActionCard: View {
 }
 
 final class AgentMessageMarkdownMemo {
-    private var key: String?
+    private struct Input: Equatable {
+        let text: String
+        let sources: [AgentReplySource]
+        let language: WeiBeiInterfaceLanguage
+        let streaming: Bool
+    }
+
+    private var key: Input?
     private var display = "", finalized = ""
 
     func outputs(text: String, sources: [AgentReplySource], language: WeiBeiInterfaceLanguage, streaming: Bool = false) -> (display: String, finalized: String) {
-        let nextKey = "\(streaming)|\(language.rawValue)|\(sources.map(\.id.uuidString).joined(separator: ","))|\(text)"
+        // A source can gain a title or page while its identifier stays the same.
+        let nextKey = Input(text: text, sources: sources, language: language, streaming: streaming)
         if nextKey != key {
             let visible = AgentCitationMarkup.visibleText(text, streaming: streaming)
             display = AgentReplySourceInlinePresentation(text: visible, sources: sources, language: language).markdown
-            finalized = AgentChatKaTeXMarkdown.protectInlineMath(AgentChatKaTeXMarkdown.prepare(display))
+            finalized = AgentChatKaTeXMarkdown.formatted(display)
             key = nextKey
         }
         return (display, finalized)
@@ -2405,7 +2413,7 @@ private struct AgentScrollDistanceProbe: NSViewRepresentable {
             removeObservers()
             guard window != nil, let sv = enclosingScrollView else { return }
             sv.contentView.postsBoundsChangedNotifications = true
-            let add: (Notification.Name, Any?, @escaping (ProbeView) -> Void) -> NSObjectProtocol = { name, obj, fn in
+            let add: (Notification.Name, Any?, @escaping (ProbeView) -> Void) -> NSObjectProtocol = { [weak self] name, obj, fn in
                 NotificationCenter.default.addObserver(forName: name, object: obj, queue: .main) { [weak self] _ in if let self { fn(self) } }
             }
             observers = [
