@@ -10,13 +10,15 @@ if (( $# > 0 )); then
   SCENARIO="$2"
 fi
 case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknown diagnostic scenario' >&2; exit 2 ;; esac
-# Dedicated follow-up on the Intel lane. ARM retains the document workflow.
-if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=followup; fi
-if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=memory; fi
-if [[ "$SCENARIO" == conversation ]]; then SCENARIO=sample; fi
-if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=sources; fi
-if [[ "$SCENARIO" == toolbar && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=scale; fi
-if [[ "$SCENARIO" == toolbar && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=reading; fi
+# Dispatch each isolated acceptance recording once, using its original runner input.
+case "$WEIBEI_TARGET_ARCH/$SCENARIO" in
+  x86_64/conversation) SCENARIO=sample ;;
+  x86_64/business) SCENARIO=followup ;;
+  x86_64/picker) SCENARIO=sources ;;
+  x86_64/toolbar) SCENARIO=picker ;;
+  arm64/conversation) SCENARIO=memory ;;
+  arm64/toolbar) SCENARIO=scale ;;
+esac
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py
 node --test App/script/floating-label-check.test.mjs App/script/mermaid-measurement-observer.test.mjs App/script/mermaid-mounted-label-geometry.test.mjs
