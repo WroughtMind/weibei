@@ -938,6 +938,28 @@ enum CatalystBusinessCheck {
                     try await checkUntil("source_copy","exact markdown after a tool event") {
                         UIPasteboard.general.changeCount != initial && UIPasteboard.general.string == source
                     }
+                    func checkSources(_ name: String) async throws {
+                        let v = try await ui("source-line","chat-first-source")
+                        result[name] = v
+                        try check(name, v["same_line"] as? Bool == true && v["once"] as? Bool == true && v["page"] as? Bool == true)
+                    }
+                    try await checkSources("combined_source")
+                    let collapsed = shown.auxiliaryHeight
+                    _ = try await ui("click-control-center","chat-activity-toggle")
+                    try await checkUntil("reading_expanded","reading details available") { shown.auxiliaryHeight > collapsed }
+                    try picture("tools-details")
+                    _ = try await ui("click-control-center","chat-activity-toggle")
+                    try await checkUntil("reading_closed","finished reply folded without extra rows") { shown.auxiliaryHeight == collapsed }
+                    _ = try await ui("click-control-center","chat-first-source")
+                    try await checkUntil("opens_second_page","opens referenced PDF page without losing discussion",seconds:60) {
+                        guard let reader = first(ReaderPDFView.self,in:window,where:{ isVisible($0,in:window) }),
+                              let doc = reader.document, let page = reader.currentPage else { return false }
+                        return store.activeStudySessionID == session && store.selectedMaterialItem?.id == pdf.id && doc.index(for:page) == 1
+                    }
+                    try await checkSources("combined_source_narrow")
+                    try picture("tools-origin")
+                    store.paneState.setDocumentPanes(reader:false,agent:true,notes:false)
+                    store.focus(.agent)
                     let (bad,_) = try await askSource("另一份讲义的链接已经失效了，还能读到第 2 页吗？",key:"error")
                     try check("failed_read_explained",bad.toolActivities.contains { $0.name == "weibei_course_read" && $0.state == .failed } &&
                               bad.sources.isEmpty && bad.text.contains("没能读取"))
@@ -945,7 +967,7 @@ enum CatalystBusinessCheck {
                     try mark("demo-stop")
                     try await until("recording done") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-done").path) }
                     try write("diagnostic_passed")
-                    return
+                    return exitIfRequested(0)
                 }
                 if scenario == "excerpt" {
                     let courseID = try await store.openSampleCourse()

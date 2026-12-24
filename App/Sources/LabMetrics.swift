@@ -10,7 +10,11 @@ final class LabMetrics: NSObject {
     private var previous: CFTimeInterval?, started: CFTimeInterval = 0, sampleName = ""
     private var step: ((Double) -> Void)?, completed: (() -> Void)?
 
-    func record(_ name: String, _ value: Double) { samples[name, default: []].append(value) }
+    func record(_ name: String, _ value: Double) {
+#if WEIBEI_ACCEPTANCE_CHECKS
+        samples[name, default: []].append(value)
+#endif
+    }
 
     func scrollSample(name: String, step: @escaping (Double) -> Void, completed: @escaping () -> Void) {
         displayLink?.invalidate()

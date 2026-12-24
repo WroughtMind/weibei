@@ -246,12 +246,12 @@ struct CatalystConversationView: View {
                             await controller.display(msg)
                         }
                     } else {
-                        controller.updateSavedHistory(session.messages)
                         if session.messages.count(where: { self.previous[$0.id] != nil }) < previous.count {
                             let existingIDs = Set(session.messages.map(\.id))
                             controller.removeMessages(except: existingIDs)
                             previous = previous.filter { existingIDs.contains($0.key) }
                         }
+                        controller.updateSavedHistory(session.messages)
                         let loaded = Set(controller.messages.map(\.id))
                         for v in session.messages where previous[v.id] != v {
                             guard !Task.isCancelled else { break }

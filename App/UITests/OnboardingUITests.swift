@@ -116,6 +116,19 @@ final class OnboardingUITests: XCTestCase {
             currentRequest = action + " " + id + " " + token
             var response: [String: Any] = ["token": token]
             switch action {
+            case "source-line":
+                let root = try app.snapshot()
+                let tags = matchingSnapshots(in:root,identifier:id)
+                guard let tag = tags.first, let detail = matchingSnapshots(in:root,identifier:"chat-activity-toggle").first else {
+                    throw DriverFailure(errorDescription:"Missing source tag or disclosure")
+                }
+                response["source"] = tag.label
+                response["toggle"] = detail.label
+                response["x"] = [tag.frame.minX, tag.frame.maxX, detail.frame.minX]
+                response["y"] = [tag.frame.midY, detail.frame.midY]
+                response["page"] = tag.label.contains("第 2 页")
+                response["once"] = tags.count == 1 && !detail.label.contains("魏碑导览")
+                response["same_line"] = tag.frame.maxX <= detail.frame.minX && abs(tag.frame.midY - detail.frame.midY) <= 2
             case "memory-labels":
                 var texts = [String](), linked = false
                 func read(_ node: any XCUIElementSnapshot) {

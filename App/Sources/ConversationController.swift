@@ -399,17 +399,30 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         return scenarioGeneration
     }
 
-    private func prependBatch(start: Int, incoming: [LabMessage], done: (() -> Void)? = nil) {
+    private func prependBatch(start: Int, incoming: some Collection<LabMessage>, done: (() -> Void)? = nil) {
         let generation = scenarioGeneration
         preparation = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, generation == scenarioGeneration else { return }
+            // Format each older message only when its turn to lay out arrives.
+            // Don't eagerly run every history item through the formatter on open.
+            var prepared: [LabMessage] = []
+            prepared.reserveCapacity(incoming.count)
             for message in incoming {
                 _ = await store.prepare(message, width: bodyWidth)
                 guard !Task.isCancelled, generation == scenarioGeneration else { return }
+                prepared.append(message)
+            }
+            // The session can change during any await above. Never bring back a
+            // removed turn or substitute a superseded reply for the live text.
+            if !fixtureMode && (earlier - start != prepared.count ||
+                !prepared.elementsEqual(savedHistory[start..<earlier], by: { $0.original == $1 })) {
+                preparation = nil
+                prependSavedHistory()
+                return
             }
             withAnchoredLayout { _ in
-                self.messages.insert(contentsOf: incoming, at: 0)
-                UIView.performWithoutAnimation { self.collection.performBatchUpdates { self.collection.insertSections(IndexSet(integersIn: 0..<incoming.count)) } }
+                self.messages.insert(contentsOf: prepared, at: 0)
+                UIView.performWithoutAnimation { self.collection.performBatchUpdates { self.collection.insertSections(IndexSet(prepared.indices)) } }
             }
             (earlier, preparation) = (start, nil)
             done?()
@@ -477,7 +490,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
         if animateFirstTurn { messages.indices.forEach(animateInsertion(in:)) }
         status.text = session.title
         if earlier > firstPage {
-            prependBatch(start: firstPage, incoming: savedHistory[firstPage..<earlier].map(renderMessage))
+            prependBatch(start: firstPage, incoming: savedHistory[firstPage..<earlier].lazy.map(renderMessage))
         }
     }
 
@@ -656,7 +669,7 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
     private func prependSavedHistory() {
         guard !loadingSession, preparation == nil, earlier > 0 else { return }
         let start = max(0, earlier - 80)
-        prependBatch(start: start, incoming: savedHistory[start..<earlier].map(renderMessage))
+        prependBatch(start: start, incoming: savedHistory[start..<earlier].lazy.map(renderMessage))
     }
 
     private func applyBlocks(_ message: LabMessage, previous: [PreparedBlock]) {
@@ -1058,6 +1071,26 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             let empty = makeProbe(chrome: true)
             empty.scrollViewDidScroll(empty.collection)
             try expect(empty.preparation == nil && empty.messages.isEmpty, "空会话首次滚动不应读取不存在的历史")
+        }
+        try await check("history_refresh_while_older_messages_are_loading") {
+            let probe = makeProbe(frame: CGRect(x: 0, y: 0, width: 724, height: 660), chrome: true, reduceMotion: true)
+            var turns = (0..<720).map { AgentMessage(role: .assistant, text: LabFixture.history($0), source: nil) }
+            let started = CACurrentMediaTime()
+            await probe.showSession(StudySession(title: "长对话", messages: turns))
+            record([("workspace_open_latest_layout_ms", (CACurrentMediaTime() - started) * 1000),
+                    ("workspace_open_latest_message_count", Double(probe.messages.count)),
+                    ("workspace_open_initial_formats", Double(probe.metrics.samples["workspace_format_ms"]?.count ?? 0))])
+            try expect(probe.earlier > 1 && probe.messages.last?.original == turns.last && probe.distanceToBottom < 2, "没有先显示长对话的最近内容")
+            // Refresh before the outstanding page is inserted. The deleted reply
+            // must not reappear while navigating to the surviving older answer.
+            let removed = turns.remove(at: probe.earlier - 1)
+            let target = turns[probe.earlier - 2]
+            probe.updateSavedHistory(turns)
+            await probe.revealMessage(target.id)
+            probe.collection.layoutIfNeeded()
+            let ids = probe.messages.map(\.id)
+            try expect(!ids.contains(removed.id.uuidString) && ids == turns.suffix(ids.count).map { $0.id.uuidString }, "旧批次覆盖了更新后的会话")
+            try expect(probe.collection.indexPathsForVisibleItems.contains { ids[$0.section] == target.id.uuidString }, "无法回看仍然存在的回答")
         }
         try await check("hover_strip_attachment_preserves_input") {
             let pt = CGPoint(x: view.bounds.midX, y: 20), inputTarget = view.hitTest(pt, with: nil)

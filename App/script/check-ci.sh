@@ -156,7 +156,7 @@ if conversation:
     for filename in ['latest.json', 'window.png', 'diagram.png']:
         shutil.copy2(support / 'Results' / filename, evidence / ('ci-conversation-' + filename))
 conversation_failure = None
-if scenario in ('picker','conversation'):
+if scenario in ('picker','conversation','sources'):
     # Keep both independent results if the additional typography check fails.
     try:
         launch('--self-check')
@@ -223,7 +223,9 @@ if scenario == 'memory':
 if scenario == 'sources':
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    assert {'source_mid_formula','source_copy','source_evidence','failed_read_explained'} <= focused['checks'].keys()
+    assert {'source_mid_formula','source_copy','source_evidence','failed_read_explained','combined_source','reading_expanded','reading_closed','opens_second_page','combined_source_narrow'} <= focused['checks'].keys()
+    if conversation_failure is not None: raise conversation_failure
+    assert conversation['checks']['history_refresh_while_older_messages_are_loading'] == 'passed'
     print('工具活动、正文连续性、来源及失败提示实测通过。')
     sys.exit(0)
 if scenario == 'excerpt':
