@@ -645,6 +645,115 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "reading" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.interfaceLanguage = .chinese
+                store.appearanceStyle = .paperInk
+                store.appearancePreference = .light
+                store.setInterfaceTextScale(.standard)
+                if store.courseLibraryRootURL == nil { store.bootstrapDefaultLibraryIfNeeded() }
+                let lecture = root.appendingPathComponent("采样与混叠.pdf")
+                let outline = root.appendingPathComponent("课前练习.txt")
+                try "记录每一帧中车轮转过的角度。".write(to: outline, atomically: true, encoding: .utf8)
+                let sheet = CGRect(x: 0, y: 0, width: 640, height: 860)
+                try UIGraphicsPDFRenderer(bounds: sheet).writePDF(to: lecture) { context in
+                    for page in 1...2 {
+                        context.beginPage()
+                        func printLine(_ s: String, x: CGFloat = 60, y: CGFloat, size: CGFloat = 15, bold: Bool = false) {
+                            let font = UIFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+                            (s as NSString).draw(at: CGPoint(x:x,y:y), withAttributes: [.font:font, .foregroundColor:UIColor(white:0.14,alpha:1)])
+                        }
+                        printLine("信号与系统       /       第一章                                    课堂讲义     ·     0\(page)",y:26,size:12)
+                        printLine(page == 1 ? "从一只车轮理解采样" : "看不见的整圈去了哪里？",y:64,size:27,bold:true)
+                        printLine("连续转动的车轮，每隔一段时间才会被相机记录一次。",y:122)
+                        printLine("观察以下三帧，试着判断辐条转向。",y:152)
+                        for (i,angle) in [0,350,340].enumerated() {
+                            let center = CGPoint(x:132+CGFloat(i)*184,y:274)
+                            let pen = context.cgContext
+                            pen.saveGState()
+                            pen.setLineWidth(1.5)
+                            pen.setStrokeColor(UIColor(white:0.28,alpha:1).cgColor)
+                            pen.strokeEllipse(in: CGRect(x:center.x-56,y:center.y-56,width:112,height:112))
+                            pen.setStrokeColor(UIColor(red:0.14,green:0.36,blue:0.28,alpha:1).cgColor)
+                            pen.setLineWidth(4)
+                            pen.move(to:center)
+                            let a = CGFloat(angle) * .pi / 180
+                            pen.addLine(to: CGPoint(x:center.x+sin(a)*54,y:center.y-cos(a)*54))
+                            pen.strokePath()
+                            pen.restoreGState()
+                            printLine("第 \(i+1) 帧",x:center.x-22,y:354,size:14)
+                        }
+                        printLine("一、选择参考点",y:424,size:18,bold:true)
+                        printLine("同一根辐条每帧顺时针前进 350°，看上去就像逆时针后退 10°。",y:462)
+                        printLine("如果只知道画面中的位置，可能的真实转速有多少种？",y:492)
+                        printLine("二、改变拍摄频率",y:560,size:18,bold:true)
+                        printLine("把每秒拍摄的画面数增加一倍。现在还会看到车轮倒转吗？",y:598)
+                    }
+                }
+                let a = try await importHoverMaterial(outline, into: store)
+                let b = try await importHoverMaterial(lecture, into: store)
+                store.openContextualItem(a.id, kind:.material)
+                store.openContextualItem(b.id, kind:.material)
+                store.paneState.setDocumentPanes(reader:true,agent:false,notes:false)
+                let path = LabMetrics.directory
+                func current() -> ReaderPDFView? {
+                    allWindows().compactMap { w in first(ReaderPDFView.self, in:w) { isVisible($0,in:w) && $0.document?.pageCount == 2 } }.first
+                }
+                try await until("PDF reader and two open documents") { current()?.currentPage != nil && store.readerTabMaterials.count >= 2 }
+                let host = try unwrap(current()?.window, "missing PDF window")
+                let scene = try unwrap(host.windowScene, "missing PDF scene")
+                func picture(_ name:String) throws {
+                    try snap(host,"onboarding-" + name + ".png")
+                    if let start = Double((try? String(contentsOf:path.appendingPathComponent("demo-running"), encoding:.utf8)) ?? "") {
+                        result["time_" + name] = Date().timeIntervalSince1970 - start
+                    }
+                }
+                func pdfPositions(_ name:String) async throws {
+                    try await sendWorkspacePointer(to: CGPoint(x:host.bounds.midX,y:host.bounds.midY))
+                    func heading() -> HoverPassThroughRegion.Probe? {
+                        first(HoverPassThroughRegion.Probe.self,in:host) { $0.accessibilityIdentifier == "READ-title-hover" && !$0.bounds.isEmpty }
+                    }
+                    try await until("READ ready at top of PDF") { current()?.currentPage != nil && heading()?.toolbarVisible == false && fullScreenHover(in:host)?.toolbarVisible != true }
+                    let pdf = try unwrap(current(),"PDF gone")
+                    let page = try unwrap(pdf.document?.page(at:0),"no first page")
+                    let line = try unwrap(page.selection(for:NSRange(location:0,length:5)),"no selectable first line")
+                    let title = try unwrap(heading(),"missing READ")
+                    func lineBox() -> CGRect { pdf.convert(pdf.convert(line.bounds(for:page),from:page),to:host) }
+                    let frame = rect(title,in:host), point = CGPoint(x:frame.midX,y:frame.midY)
+                    let before = lineBox()
+                    try picture("pdf-" + name + "-rest")
+                    try await sendWorkspacePointer(to:point)
+                    try await until("document title and both tabs visible") { title.toolbarVisible == true && title.bounds.height > frame.height }
+                    let active = rect(title,in:host)
+                    let now = lineBox()
+                    let scroll = pdf.documentView?.ancestor(of: UIScrollView.self)
+                    let geometry: [String: CGFloat] = ["title":active.maxY, "before":before.minY,"after":now.minY,
+                        "page":pdf.convert(pdf.convert(page.bounds(for:pdf.displayBox),from:page),to:host).minY,
+                        "scroll": scroll?.contentOffset.y ?? -999, "adjusted":scroll?.adjustedContentInset.top ?? -999, "inset":scroll?.contentInset.top ?? -999]
+                    result[name + "_geometry"] = geometry
+                    try picture("pdf-" + name)
+                    try check(name + "_top_and_steady", now.minY >= active.maxY && now.maxY < host.bounds.height && abs(now.minY - before.minY) < 1)
+                    _ = try await ui("click-control-center","contextual-material-list-button")
+                    try await until("first click opens material selector") { store.materialPickerPresented }
+                    try picture("pdf-" + name + "-list")
+                    _ = try await ui("escape-key","SceneWindow")
+                    try await until("Esc returns to the same PDF") { !store.materialPickerPresented && current()?.currentPage == page }
+                    try await sendWorkspacePointer(to:CGPoint(x:host.bounds.midX,y:host.bounds.midY))
+                    try await until("header releases PDF") { heading()?.toolbarVisible == false }
+                    try check(name + "_picker_esc", store.selectedItemID == b.id && abs(lineBox().minY - before.minY) < 1)
+                    try picture("pdf-" + name + "-return")
+                }
+                try Data().write(to:path.appendingPathComponent("demo-start"))
+                try await until("recording active") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-running").path) }
+                try await pdfPositions("windowed")
+                result["fullscreen"] = try await enterWorkspaceFullScreen(scene)
+                try await until("workspace toolbar in full screen") { fullScreenHover(in:host) != nil }
+                try await pdfPositions("fullscreen")
+                try Data().write(to:path.appendingPathComponent("demo-stop"))
+                try await until("saved PDF recording") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-done").path) }
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "lookup" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 store.interfaceLanguage = .chinese
@@ -1759,6 +1868,31 @@ enum CatalystBusinessCheck {
                 try picture("reordered")
                 try await moveChat(from: 2, to: 1, order: initialOrder)
                 try check("horizontal_drag_preserves_contents", store.activeNoteItemID == note.id && store.selectedItemID == b.id && store.messages.last?.text.contains("这就是混叠") == true)
+                let liveInput = try unwrap(first(Composer.self, in: window) { isVisible($0, in: window) && $0.bounds.height > 0 }, "active split composer")
+                try require(liveInput.becomeFirstResponder(), "draft not focused")
+                let observations = (1...40).map { i in "第\(i) 帧　转过 \(i * 350)°，相对上一帧退了 10°。" }
+                let pasted = (["请帮我检查这组逐帧记录。"] + observations + ["最后一帧还符合这个规律吗？"]).joined(separator: "\n")
+                UIPasteboard.general.string = pasted
+                _ = try await ui("select-all-and-paste", "SceneWindow")
+                try await checkUntil("paste_tall_draft", "pasted draft scrolls on its own and keeps the response visible") {
+                    window.layoutIfNeeded()
+                    guard let transcript = conversation(), let selected = liveInput.selectedTextRange else { return false }
+                    let caret = liveInput.caretRect(for: selected.end)
+                    let box = rect(liveInput, in: window), feed = rect(transcript.view, in: window)
+                    result["tall_draft"] = ["cursor":caret.maxY,"bottom":liveInput.bounds.maxY,"offset":liveInput.contentOffset.y,
+                        "height":box.height,"text":liveInput.contentSize.height,"chat":feed.height,"window":window.bounds.height]
+                    return liveInput.isScrollEnabled && liveInput.text == pasted && store.agentDraft == pasted &&
+                        liveInput.contentSize.height > box.height && window.bounds.contains(box) && feed.maxY <= box.minY + 1 &&
+                        feed.height > box.height && liveInput.contentOffset.y > 0 && caret.maxY <= liveInput.bounds.maxY + 1
+                }
+                try picture("longdraft")
+                UIPasteboard.general.string = "第 40 帧会回到哪里？"
+                _ = try await ui("select-all-and-paste", "SceneWindow")
+                try await checkUntil("replace_long_draft", "select all and replace releases the view and caret") {
+                    store.agentDraft == "第 40 帧会回到哪里？" && !liveInput.isScrollEnabled &&
+                    liveInput.bounds.height < (liveInput.font?.lineHeight ?? 20) * 2 && abs(liveInput.contentOffset.y) < 1
+                }
+                try picture("shortdraft")
                 try await checkStep("copy_mixed_pdf_both_directions") {
                     try await verifyPDFImageSelection(in: window, directory: root)
                 }
