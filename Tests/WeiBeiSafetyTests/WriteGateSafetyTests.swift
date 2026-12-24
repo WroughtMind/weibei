@@ -143,7 +143,7 @@ final class WriteGateSafetyTests: XCTestCase {
     }
 
     func testCommonNoteFollowsHeadingAcrossSaveAndReopen() async throws {
-        let f = try makeFixture("weibei-heading-rename")
+        let f = try await makeRenameFixture("weibei-heading-rename")
         let source = f.base.appendingPathComponent("声音与距离.md")
         let original = "# 声音与距离\n\n原文"
         try original.write(to: source, atomically: true, encoding: .utf8)
@@ -155,7 +155,7 @@ final class WriteGateSafetyTests: XCTestCase {
         let note = try XCTUnwrap(imported.first)
         let before = try XCTUnwrap(f.store.resolvedLibraryURL(for: note))
         XCTAssertTrue(f.store.openCourseNote(note.id))
-        waitForCourseNoteLoad(f.store, itemID: note.id)
+        await f.store.courseNoteLoadTasksByItemID[note.id]?.value
         XCTAssertEqual(f.store.noteText, original)
         await f.store.persistNoteAsync(original + "\n第一版", for: note)
         let changed = "# 距离测量记录\n\n第二版"
@@ -176,6 +176,43 @@ final class WriteGateSafetyTests: XCTestCase {
         XCTAssertEqual(restoredURL, after)
         XCTAssertEqual(try String(contentsOf: restoredURL, encoding: .utf8), latest)
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), original)
+    }
+
+    func testRenamingSharedNoteRepairsOnlyItsOwnCourseLinks() async throws {
+        let f = try await makeRenameFixture("weibei-shared-rename")
+        let a = try await f.store.createCourseInLibraryAsync(title: "物理实验")
+        let b = try await f.store.createCourseInLibraryAsync(title: "声学原理")
+        let created = await f.store.createCourseNotebookNote(courseID: a, title: "共享笔记", markdown: "# 共享笔记\n\n原文", revealInWorkspace: false)
+        let id = try XCTUnwrap(created)
+        try await f.store.shareCourseOwnedItem(itemID: id, withCourseID: b)
+        func link(in course: UUID) throws -> URL {
+            let root = try XCTUnwrap(f.store.courseRootURL(for: course))
+            let member = try XCTUnwrap(f.store.courseItemMemberships.first { $0.itemID == id && $0.courseID == course })
+            return root.appendingPathComponent(try XCTUnwrap(member.courseRelativePath))
+        }
+        let links = try [link(in: a), link(in: b)]
+        await f.store.renameNotebookNoteInTransaction(itemID: id, to: "音高与频率")
+        let note = try XCTUnwrap(f.store.item(withID: id))
+        for url in links { XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# 音高与频率\n\n原文") }
+
+        await f.store.persistNoteAsync("# 音高与频率\n\n第一版", for: note)
+        await f.store.persistNoteAsync("# 波的频率\n\n第二版", for: note)
+        f.store.persistNote("# 纵波与横波\n\n第三版", for: note)
+        let current = try XCTUnwrap(f.store.item(withID: id))
+        let file = try XCTUnwrap(f.store.resolvedLibraryURL(for: current))
+        XCTAssertEqual(file.lastPathComponent, "纵波与横波.md")
+        for url in links {
+            XCTAssertTrue(CourseProjectPathPolicy.isSame(url.resolvingSymlinksInPath(), file))
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# 纵波与横波\n\n第三版")
+        }
+
+        try FileManager.default.moveItem(at: links[0], to: f.base.appendingPathComponent("移出的入口.md"))
+        try "新文件".write(to: links[0], atomically: true, encoding: .utf8)
+        await f.store.renameNotebookNoteInTransaction(itemID: id, to: "波的方向")
+        XCTAssertEqual(try String(contentsOf: links[0], encoding: .utf8), "新文件")
+        XCTAssertEqual(try String(contentsOf: links[1], encoding: .utf8), "# 波的方向\n\n第三版")
+        XCTAssertNotNil(f.store.courseRootUnavailableReason(for: a))
+        XCTAssertNil(f.store.courseRootUnavailableReason(for: b))
     }
 
     func testRetryRestoredPendingWritesRoutesThroughGate() throws {
@@ -356,6 +393,13 @@ final class WriteGateSafetyTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func makeRenameFixture(_ name: String) async throws -> Fixture {
+        let f = try makeFixture(name, configureLibrary: false)
+        try FileManager.default.createDirectory(at: f.library, withIntermediateDirectories: true)
+        try await f.store.configureCourseLibraryAsync(at: f.library)
+        return f
+    }
 
     private func makeFixture(
         _ name: String,

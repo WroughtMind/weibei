@@ -952,6 +952,10 @@ actor CourseProjectFileWorker {
     }
 
     func validatedRegularSource(_ rawURL: URL) throws -> CourseFileSourceInfo {
+        try Self.checkedRegularSource(rawURL)
+    }
+
+    nonisolated private static func checkedRegularSource(_ rawURL: URL) throws -> CourseFileSourceInfo {
         guard rawURL.isFileURL else { throw CourseProjectFileWorkerError.unsafePath }
         let source = rawURL.standardizedFileURL, resolved = source.resolvingSymlinksInPath().standardizedFileURL
         let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey, .fileSizeKey, .contentModificationDateKey])
@@ -1596,12 +1600,23 @@ actor CourseProjectFileWorker {
         )
     }
 
-    func repairSharedLink(at linkURL: URL, courseRoot: URL, from oldSharedURL: URL, to newSharedURL: URL, expectedLinkIdentity: ImportedFileIdentity) throws {
-        let canonicalRoot = try CourseProjectPathPolicy.existingDirectory(courseRoot)
-        let canonicalNewShared = try validatedRegularSource(newSharedURL).url
+    struct SharedLinkRepair: Sendable {
+        let entry: CourseItemMembership
+        let link, root, oldURL, newURL: URL
+        let expectedIdentity: ImportedFileIdentity
+    }
+
+    func repairSharedLink(_ repair: SharedLinkRepair) -> Result<ImportedFileIdentity, Error> {
+        Result { try Self.repairSharedLink(repair) }
+    }
+
+    nonisolated static func repairSharedLink(_ repair: SharedLinkRepair) throws -> ImportedFileIdentity {
+        let linkURL = repair.link, expectedLinkIdentity = repair.expectedIdentity, fileManager = FileManager.default
+        let canonicalRoot = try CourseProjectPathPolicy.existingDirectory(repair.root)
+        let canonicalNewShared = try checkedRegularSource(repair.newURL).url
         let linkParent = linkURL.deletingLastPathComponent()
         let canonicalLinkParent = try CourseProjectPathPolicy.existingDirectory(linkParent)
-        let canonicalOldShared = Self.canonicalizingParent(oldSharedURL)
+        let canonicalOldShared = Self.canonicalizingParent(repair.oldURL)
         func matchesLink(_ url: URL, identity expected: ImportedFileIdentity, target: URL) -> Bool {
             Self.isSymbolicLink(at: url) && Self.identity(at: url) == expected && Self.symbolicLink(at: url, pointsTo: target)
         }
@@ -1625,6 +1640,7 @@ actor CourseProjectFileWorker {
             throw CourseProjectFileWorkerError.verificationFailed
         }
         try fileManager.removeItem(at: temporary)
+        return preparedID
     }
 
     func scanSharedLinks(at root: URL, sharedDirectory: URL) throws -> [CourseSharedLinkObservation] {
