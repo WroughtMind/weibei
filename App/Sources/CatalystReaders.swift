@@ -47,7 +47,7 @@ private extension UITextView {
     private var original: CGFloat = 0
     private var applied: CGFloat?
 
-    func update(_ scroll: UIScrollView, titleScale: CGFloat?) {
+    func update(_ scroll: UIScrollView, titleScale: CGFloat?, leadingPageVisible: Bool = false) {
         guard scroll.window != nil, !scroll.bounds.isEmpty, titleScale != nil || applied != nil else { return }
         if target !== scroll || scroll.contentInset.top != applied {
             target = scroll
@@ -57,10 +57,10 @@ private extension UITextView {
         let clearance = CatalystPaneToolbarPlacement.documentTop(in: scroll, titleScale: titleScale)
         let top = max(original, clearance - systemInset)
         guard scroll.contentInset.top != top else { return }
-        let atStart = scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1
+        let atStart = leadingPageVisible || scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1
         applied = top
         scroll.contentInset.top = top
-        if atStart && !scroll.isDragging && !scroll.isDecelerating && !scroll.isZooming {
+        if atStart && !scroll.isTracking && !scroll.isDragging && !scroll.isDecelerating && !scroll.isZooming {
             scroll.contentOffset.y = -scroll.adjustedContentInset.top
         }
     }
@@ -79,6 +79,7 @@ final class ReadingWebView: WKWebView {
 final class ReaderPDFView: PDFView {
     var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
     private let margin = ReadingTopMargin()
+    private var marginUpdateScheduled = false
     var ocrTextHit: ((CGPoint) -> UIView?)?, onOCRInteraction: (() -> Void)?
     var reportCurrentSelection: (() -> Void)?, onUserScroll: (() -> Void)?, handleTapInDocument: (() -> Void)?
     var handleAskUnderlineHover: ((CGPoint) -> Void)?, handleAskUnderlineClick: ((CGPoint) -> Bool)?, onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
@@ -117,8 +118,27 @@ final class ReaderPDFView: PDFView {
     override func layoutSubviews() {
         super.layoutSubviews()
         configurePaneTopScrollEdges(in: self)
-        if let scroll = documentView?.ancestor(of: UIScrollView.self), scroll.isDescendant(of: self) {
-            margin.update(scroll, titleScale: titleScale)
+        schedulePageMarginUpdate()
+    }
+    override func layoutDocumentView() {
+        super.layoutDocumentView()
+        schedulePageMarginUpdate()
+    }
+    private func schedulePageMarginUpdate() {
+        // PDFKit sizes the inner scroll view and replaces its insets *after*
+        // PDFView.layoutSubviews. Read the settled page, not an intermediate offset.
+        guard !marginUpdateScheduled, window != nil else { return }
+        marginUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            marginUpdateScheduled = false
+            guard let scroll = documentView?.ancestor(of: UIScrollView.self), scroll.isDescendant(of: self),
+                  let doc = document, doc.pageCount > 0, let currentPage else { return }
+            // PDFKit scrolls to the page boundary on open. The scroll offset
+            // can be positive even though the entire leading edge is visible.
+            let leadingPage = displayMode == .singlePage || doc.index(for: currentPage) == 0
+            let pageTop = convert(currentPage.bounds(for: displayBox), from: currentPage).minY
+            margin.update(scroll, titleScale: titleScale, leadingPageVisible: leadingPage && pageTop >= bounds.minY - 1)
         }
     }
     override func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }

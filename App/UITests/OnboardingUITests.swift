@@ -308,6 +308,10 @@ final class OnboardingUITests: XCTestCase {
             case "select-all-and-paste":
                 app.typeKey("a", modifierFlags: .command)
                 app.typeKey("v", modifierFlags: .command)
+            case "pdf-wheel-down", "pdf-wheel-up":
+                let target = app.windows.matching(identifier: id).firstMatch
+                let distance = target.frame.height / 2
+                target.scroll(byDeltaX: 0, deltaY: action == "pdf-wheel-down" ? -distance : distance * 2)
             case "new-line":
                 app.typeKey(.return, modifierFlags: [])
             case "send-question":

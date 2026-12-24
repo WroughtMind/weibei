@@ -736,6 +736,12 @@ enum CatalystBusinessCheck {
                         "page":pdf.convert(pdf.convert(page.bounds(for:pdf.displayBox),from:page),to:host).minY,
                         "scroll": scroll?.contentOffset.y ?? -999, "adjusted":scroll?.adjustedContentInset.top ?? -999, "inset":scroll?.contentInset.top ?? -999]
                     result[name + "_geometry"] = geometry
+                    let placement: [String: CGFloat] = ["scale":pdf.titleScale ?? -1,
+                        "expected":scroll.map { CatalystPaneToolbarPlacement.documentTop(in: $0,titleScale:pdf.titleScale) } ?? -1,
+                        "root":rect(pdf,in:host).minY,"viewport":scroll.map { rect($0,in:host).minY } ?? -1,
+                        "in_tree":scroll?.isDescendant(of:pdf) == true ? CGFloat(1) : CGFloat(0)]
+                    result[name + "_layout"] = placement
+                    result[name + "_mode"] = pdf.displayMode.rawValue
                     try picture("pdf-" + name)
                     try check(name + "_top_and_steady", now.minY >= active.maxY && now.maxY < host.bounds.height && abs(now.minY - before.minY) < 1)
                     _ = try await ui("click-control-center","contextual-material-list-button")
@@ -747,6 +753,19 @@ enum CatalystBusinessCheck {
                     try await until("header releases PDF") { heading()?.toolbarVisible == false }
                     try check(name + "_picker_esc", store.selectedItemID == b.id && abs(lineBox().minY - before.minY) < 1)
                     try picture("pdf-" + name + "-return")
+                    if name == "fullscreen" {
+                        _ = try await ui("pdf-wheel-down","SceneWindow")
+                        try await until("page margin scrolls away with the first page") { lineBox().maxY < 0 }
+                        try await until("page settles") { scroll?.isDecelerating == false && scroll?.isDragging == false }
+                        try picture("pdf-scroll")
+                        let scrolled = lineBox().minY
+                        try await sendWorkspacePointer(to: point)
+                        try await until("reveal title after scrolling") { heading()?.toolbarVisible == true }
+                        try check("scrolled_hover_stays", abs(lineBox().minY - scrolled) < 1)
+                        try await sendWorkspacePointer(to:CGPoint(x:host.bounds.midX,y:host.bounds.midY))
+                        _ = try await ui("pdf-wheel-up","SceneWindow")
+                        try await checkUntil("scroll_back_to_start","return to exact first line") { abs(lineBox().minY - before.minY) < 1 }
+                    }
                 }
                 try Data().write(to:path.appendingPathComponent("demo-start"))
                 try await until("recording active") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-running").path) }
