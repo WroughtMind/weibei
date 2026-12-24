@@ -1479,6 +1479,9 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
 
     func updatePlatformView(_ view: ReaderPDFView, context: Context) {
         let c = context.coordinator, paletteChanged = c.sync(from: self)
+#if targetEnvironment(macCatalyst)
+        view.titleScale = context.environment.documentHoverTitleScale
+#endif
         (view.isHidden, view.backgroundColor) = (hidesHostedDocument, WeiBeiNativePalette.paper(for: appearanceMode))
         view.configureDocumentColorAdaptation(enabled: adaptsDocumentColors, appearanceMode: appearanceMode)
 

@@ -7,6 +7,15 @@ import WeiBeiCore
 extension PDFView { var isFlipped: Bool { true } }
 
 extension UIView {
+    func ancestor<T: UIView>(of type: T.Type) -> T? {
+        var parent = superview
+        while let view = parent {
+            if let match = view as? T { return match }
+            parent = view.superview
+        }
+        return nil
+    }
+
     func walk(_ body: (UIView) -> Void) {
         body(self)
         subviews.forEach { $0.walk(body) }
@@ -20,27 +29,45 @@ private extension UITextView {
     }
 }
 
-// Keep the full viewport and the page's own styles. Let the top margin
-// scroll away naturally, and preserve reading position after leaving the top.
-final class ReadingWebView: WKWebView {
-    var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
+// Keep the full viewport. Let the top margin scroll away with the first
+// page, without changing the page layout or the spaces between PDF pages.
+@MainActor private final class ReadingTopMargin {
+    private weak var target: UIScrollView?
+    private var original: CGFloat = 0
+    private var applied: CGFloat?
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard window != nil, !bounds.isEmpty else { return }
-        let scroll = scrollView
+    func update(_ scroll: UIScrollView, titleScale: CGFloat?) {
+        guard scroll.window != nil, !scroll.bounds.isEmpty, titleScale != nil || applied != nil else { return }
+        if target !== scroll || scroll.contentInset.top != applied {
+            target = scroll
+            original = scroll.contentInset.top
+        }
         let systemInset = scroll.adjustedContentInset.top - scroll.contentInset.top
-        let top = max(0, CatalystPaneToolbarPlacement.documentTop(in: self, titleScale: titleScale) - systemInset)
+        let clearance = CatalystPaneToolbarPlacement.documentTop(in: scroll, titleScale: titleScale)
+        let top = max(original, clearance - systemInset)
         guard scroll.contentInset.top != top else { return }
         let atStart = scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1
+        applied = top
         scroll.contentInset.top = top
-        if atStart && !scroll.isDragging && !scroll.isDecelerating {
+        if atStart && !scroll.isDragging && !scroll.isDecelerating && !scroll.isZooming {
             scroll.contentOffset.y = -scroll.adjustedContentInset.top
         }
     }
 }
 
+final class ReadingWebView: WKWebView {
+    var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
+    private let margin = ReadingTopMargin()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        margin.update(scrollView, titleScale: titleScale)
+    }
+}
+
 final class ReaderPDFView: PDFView {
+    var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
+    private let margin = ReadingTopMargin()
     var ocrTextHit: ((CGPoint) -> UIView?)?, onOCRInteraction: (() -> Void)?
     var reportCurrentSelection: (() -> Void)?, onUserScroll: (() -> Void)?, handleTapInDocument: (() -> Void)?
     var handleAskUnderlineHover: ((CGPoint) -> Void)?, handleAskUnderlineClick: ((CGPoint) -> Bool)?, onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
@@ -79,6 +106,9 @@ final class ReaderPDFView: PDFView {
     override func layoutSubviews() {
         super.layoutSubviews()
         configurePaneTopScrollEdges(in: self)
+        if let scroll = documentView?.ancestor(of: UIScrollView.self), scroll.isDescendant(of: self) {
+            margin.update(scroll, titleScale: titleScale)
+        }
     }
     override func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     @objc private func pointer(_ g: UIGestureRecognizer) {
