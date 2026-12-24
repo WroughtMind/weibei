@@ -1189,6 +1189,20 @@ enum CatalystBusinessCheck {
                 try await until("second review dismissed") { store.confirmedFileImport == nil && activeImportSheet() == nil }
                 try check("repeat_does_not_create_copy", Set(store.importedItems.map(\.id)) == imported)
                 try picture("noextra")
+                store.prepareConfirmedFileImport(sources)
+                try await waitForControl("import-destination")
+                try await run([.press("import-destination"), .press("import-create-course")])
+                func titleField() -> UITextField? {
+                    allWindows().compactMap { window in
+                        first(UITextField.self, in: window) { $0.isFirstResponder && isVisible($0, in: window) }
+                    }.first
+                }
+                try await until("new-course field accepts input") { titleField() != nil }
+                let input = try unwrap(titleField(), "no title field")
+                try picture("course-title", in: try unwrap(input.window, "course dialog missing"))
+                _ = try await ui("new-line", "SceneWindow")
+                try check("course_title_keeps_return", input.window != nil && (input.text ?? "").isEmpty &&
+                          store.confirmedFileImport?.stage == .reviewing && Set(store.importedItems.map(\.id)) == imported)
                 try mark("demo-stop")
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
                 try write("diagnostic_passed")
@@ -1467,14 +1481,29 @@ enum CatalystBusinessCheck {
                     store.importFiles([notebook], selectsFirstImportedItem: false, markdownAsNotes: true) { cont.resume(returning: $0) }
                 }
                 let note = try unwrap(notes.first, "missing note")
+                let path = LabMetrics.directory
+                func mark(_ name: String) throws { try Data().write(to: path.appendingPathComponent(name)) }
+                try mark("demo-start")
+                try await until("capturing lecture") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
                 store.paneState.setDocumentPanes(reader: true, agent: false, notes: true)
                 store.select(itemID: source.id)
                 store.openCourseNote(note.id)
-                let ed = try await waitEditorReady(store, noteID: note.id)
-                try await until("two-pane notebook") { ed.window != nil && ed.bounds.width > 100 }
+                func indicator() -> UIActivityIndicatorView? {
+                    allWindows().compactMap { byID("note-editor-loading", in: $0) as? UIActivityIndicatorView }.first
+                }
+                try await until("note progress while starting the editor") {
+                    guard let progress = indicator(), let host = progress.window else { return false }
+                    return !progress.bounds.isEmpty && isVisible(progress, in: host)
+                }
+                let loading = try unwrap(indicator(), "missing note progress")
+                let host = try unwrap(loading.window, "no window during note loading")
+                result["loading_frame"] = String(describing: loading.convert(loading.bounds, to: host))
+                try check("note_opening", loading.isAnimating && !loading.isUserInteractionEnabled)
+                try snap(host, "onboarding-note-opening.png")
+                let ed = try await waitEditorReady(store, noteID: note.id, seconds: 60)
+                try await until("two-pane notebook") { ed.window != nil && ed.bounds.width > 100 && indicator() == nil }
+                try check("note_opened", loading.superview == nil && ed.window === host)
                 let window = try unwrap(ed.window, "no document window")
-                let path = LabMetrics.directory
-                func mark(_ name: String) throws { try Data().write(to: path.appendingPathComponent(name)) }
                 func picture(_ name: String, target: UIWindow? = nil) throws {
                     let w = target ?? window
                     w.layoutIfNeeded()
@@ -1500,8 +1529,6 @@ enum CatalystBusinessCheck {
                 }
                 try await until("HTML material opens in the left pane") { await lectureView() != nil }
                 let web = try unwrap(await lectureView(), "missing lecture")
-                try mark("demo-start")
-                try await until("capturing lecture") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
                 try picture("lesson")
                 let readTitle = try unwrap(first(HoverPassThroughRegion.Probe.self, in: window, where: { $0.accessibilityIdentifier == "READ-title-hover" }), "missing reading title")
                 let readEdge = rect(readTitle, in: window).maxY

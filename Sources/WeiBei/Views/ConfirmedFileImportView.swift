@@ -466,9 +466,6 @@ extension WorkspaceStore {
 
 struct ConfirmedFileImportView: View {
     @State private var showsDestinations = false
-#if targetEnvironment(macCatalyst)
-    @FocusState private var reviewFocused: Bool
-#endif
     @EnvironmentObject private var store: WorkspaceStore
     @State private var creatingCourse = false
     @State private var measuredBodyHeight: CGFloat = 0
@@ -556,18 +553,18 @@ struct ConfirmedFileImportView: View {
             case .preparing, .reviewing:
                 dialogButton(store.ui("取消", "Cancel"), shortcut: .cancelAction) { store.dismissConfirmedFileImport() }
                 if batch.stage == .reviewing {
+                    let enabled = !batch.candidates.isEmpty && batch.destinationError == nil
                     dialogButton(store.ui("导入", "Import"), primary: true, shortcut: .defaultAction,
-                                 disabled: batch.candidates.isEmpty || batch.destinationError != nil) { store.confirmFileImport() }
+                                 disabled: !enabled) { store.confirmFileImport() }
                         .accessibilityIdentifier("import-confirm")
 #if targetEnvironment(macCatalyst)
-                        // The destination picker replaces the footer. Restore a local
-                        // Return target when the review controls are mounted again.
-                        .focusable().focused($reviewFocused)
-                        .onAppear { reviewFocused = true }
-                        .onKeyPress(keys: [.return], phases: .down) { key in
-                            guard key.modifiers.isEmpty, !batch.candidates.isEmpty, batch.destinationError == nil else { return .ignored }
-                            store.confirmFileImport()
-                            return .handled
+                        .background {
+                            if enabled && !creatingCourse {
+                                CatalystImportConfirmationKey {
+                                    guard store.userOperationRisks.pendingRequest == nil else { return }
+                                    store.confirmFileImport()
+                                }.frame(width: 1, height: 1)
+                            }
                         }
 #endif
                 }
