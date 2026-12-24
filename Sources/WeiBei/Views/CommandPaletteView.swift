@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import WeiBeiCore
 
@@ -13,10 +12,18 @@ struct CommandPaletteView: View {
     @State private var selectedID: String?
     @State private var pointer: CGPoint?
     @State private var searchFocused = true
+    @State private var focusRequest = 0
     @State private var currentCourseOnly = false
     @State private var renaming: StudySession?
     @State private var renameDraft = ""
     @State private var pendingDeletion: StudySession?
+
+    private var acceptsSearchKeys: Bool { store.commandPalettePresented && renaming == nil && pendingDeletion == nil }
+
+    private func refocusSearch() {
+        guard acceptsSearchKeys else { return }
+        focusRequest += 1
+    }
 
     private func buildCommands() -> [PaletteCommand] {
         let layout = WeiBeiMotion.layout
@@ -121,7 +128,7 @@ struct CommandPaletteView: View {
         let index = items.firstIndex { $0.id == selectedID } ?? 0
         let activeID = items.isEmpty ? nil : items[index].id
         func move(_ delta: Int) {
-            guard !items.isEmpty else { return }
+            guard acceptsSearchKeys, !items.isEmpty else { return }
             let next = (index + delta + items.count) % items.count
             withAnimation(WeiBeiMotion.feedback) { selectedID = items[next].id }
         }
@@ -134,7 +141,14 @@ struct CommandPaletteView: View {
                     WeiBeiSearchField(
                         text: $query,
                         prompt: store.commandPaletteChatsOnly ? store.ui("搜索对话", "Search chats") : store.ui("搜索文稿、笔记、对话或命令", "Search documents, notes, or chats"),
-                        isFocused: $searchFocused, fontSize: 18, drawsChrome: false, chromeHeight: 36, brandLanguage: store.interfaceLanguage
+                        isFocused: $searchFocused, fontSize: 18, focusRequest: focusRequest,
+                        drawsChrome: false, chromeHeight: 36, brandLanguage: store.interfaceLanguage,
+                        onSubmit: {
+                            guard acceptsSearchKeys, items.indices.contains(index) else { return }
+                            run(items[index])
+                        },
+                        onEscape: { if acceptsSearchKeys { store.commandPalettePresented = false } },
+                        onMove: move
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -147,6 +161,7 @@ struct CommandPaletteView: View {
                                 Button(scoped ? store.ui("当前课程", "This course") : store.ui("全部对话", "All chats")) {
                                     currentCourseOnly = scoped
                                     selectedID = nil
+                                    refocusSearch()
                                 }.buttonStyle(WeiBeiTextActionButtonStyle(active: currentCourseOnly == scoped))
                                     .accessibilityAddTraits(currentCourseOnly == scoped ? .isSelected : [])
                             }
@@ -174,7 +189,7 @@ struct CommandPaletteView: View {
                                         .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
                                     Spacer()
                                     if availability == .unavailable {
-                                        Button(store.ui("重试", "Retry")) { retry += 1 }.buttonStyle(WeiBeiTextActionButtonStyle())
+                                        Button(store.ui("重试", "Retry")) { retry += 1; refocusSearch() }.buttonStyle(WeiBeiTextActionButtonStyle())
                                     }
                                 }.padding(10)
                             }
@@ -195,19 +210,6 @@ struct CommandPaletteView: View {
                 }
             }
             .frame(maxWidth: 500).weibeiFloatingPanel(cornerRadius: 8, shadowOpacity: 0.16).padding(.horizontal, 12)
-            .background {
-                PaletteKeyboardBridge { keyCode in
-                    guard renaming == nil, pendingDeletion == nil else { return false }
-                    switch keyCode {
-                    case 126: move(-1)
-                    case 125: move(1)
-                    case 36: if items.indices.contains(index) { run(items[index]) }
-                    case 53: store.commandPalettePresented = false
-                    default: return false
-                    }
-                    return true
-                }
-            }
         }
         .alert(store.ui("重命名对话", "Rename chat"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { session in
             TextField(store.ui("对话名称", "Chat name"), text: $renameDraft)
@@ -231,6 +233,8 @@ struct CommandPaletteView: View {
                  : store.ui("这条对话也会从这些课程中消失：\(names.joined(separator: "、"))。", "This Chat will also disappear from: \(names.joined(separator: ", "))."))
         }
         .onAppear { (query, searchFocused) = (store.commandPaletteQuery, true) }
+        .onChange(of: renaming?.id) { _, id in if id == nil { refocusSearch() } }
+        .onChange(of: pendingDeletion?.id) { _, id in if id == nil { refocusSearch() } }
         .onChange(of: searchID) { _, _ in
             availability = .ready
             (hits, searching) = ([], !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -275,6 +279,7 @@ struct CommandPaletteView: View {
                 .scaleEffect(selected ? 1.006 : 1, anchor: .center)
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
             if let session = command.session {
                 Button { renameDraft = session.title; renaming = session } label: { Image(systemName: "pencil") }
                     .buttonStyle(WeiBeiIconButtonStyle(size: 26)).accessibilityLabel(store.ui("重命名", "Rename") + " " + session.title)
@@ -304,32 +309,3 @@ private struct PaletteCommand: Identifiable {
     var action: () -> Void
     var id: String { session?.id.uuidString ?? resultID ?? title }
 }
-
-#if !targetEnvironment(macCatalyst)
-private struct PaletteKeyboardBridge: NSViewRepresentable {
-    var onKey: (UInt16) -> Bool
-    func makeCoordinator() -> Coordinator { Coordinator(onKey: onKey) }
-    func makeNSView(context: Context) -> NSView {
-        context.coordinator.install()
-        return NSView()
-    }
-    func updateNSView(_ view: NSView, context: Context) { context.coordinator.onKey = onKey }
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) { coordinator.remove() }
-
-    final class Coordinator {
-        var onKey: (UInt16) -> Bool
-        private var monitor: Any?
-        init(onKey: @escaping (UInt16) -> Bool) { self.onKey = onKey }
-        func install() {
-            if monitor == nil {
-                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.onKey(e.keyCode) == true ? nil : e }
-            }
-        }
-        func remove() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-        }
-        deinit { remove() }
-    }
-}
-#endif

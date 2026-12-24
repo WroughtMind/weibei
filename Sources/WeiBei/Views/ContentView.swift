@@ -272,13 +272,11 @@ private struct WorkspaceChromeBridges: View {
     }
 
     private var escapeAction: (() -> Void)? {
-        guard !store.courseWorkspacePresented else { return nil }
-        if store.notePickerPresented {
-            return {
-                store.notePickerPresented = false
-                store.focus(.notes)
-            }
+        guard !store.courseWorkspacePresented, !store.commandPalettePresented else { return nil }
+        if store.notePickerPresented && (!store.materialPickerPresented || paneState.focusedPane == .notes) {
+            return { store.closeContextualBrowser(.note) }
         }
+        if store.materialPickerPresented { return { store.closeContextualBrowser(.material) } }
         guard !libraryDrawer.isOpen else { return nil }
         if isFloatingSelectionAgentVisible(interaction) { return store.dismissFloatingSelectionAgent }
         if interaction.readerSelectionTranslation != nil { return { interaction.readerSelectionTranslation = nil } }
@@ -519,7 +517,7 @@ private struct CatalystSearchFieldBridge: UIViewRepresentable {
         func textFieldDidBeginEditing(_ textField: UITextField) { if !spec.isFocused.wrappedValue { spec.isFocused.wrappedValue = true } }
         func textFieldDidEndEditing(_ textField: UITextField) { if spec.isFocused.wrappedValue { spec.isFocused.wrappedValue = false } }
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            guard let onSubmit = spec.onSubmit else { return true }
+            guard textField.markedTextRange == nil, let onSubmit = spec.onSubmit else { return true }
             onSubmit()
             return false
         }
@@ -566,6 +564,8 @@ private final class WeiBeiSearchTextField: UITextField {
     override func editingRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
     override func placeholderRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
     override var keyCommands: [UIKeyCommand]? {
+        // Let the input method handle candidate selection and dismissal.
+        guard markedTextRange == nil else { return super.keyCommands }
         let pairs: [(String, Selector)] = (onMove == nil ? [] : [(UIKeyCommand.inputUpArrow, #selector(moveUp)), (UIKeyCommand.inputDownArrow, #selector(moveDown))])
             + (onEscape == nil ? [] : [(UIKeyCommand.inputEscape, #selector(escape))])
         return pairs.isEmpty ? nil : pairs.map {

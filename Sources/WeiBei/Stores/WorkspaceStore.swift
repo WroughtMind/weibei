@@ -2039,6 +2039,17 @@ final class WorkspaceStore: ObservableObject {
             openDocumentPane(.notes)
         }
     }
+    func closeContextualBrowser(_ kind: ContextualContentKind) {
+        if kind == .material {
+            guard materialPickerPresented else { return }
+            materialPickerPresented = false
+            focus(.reader)
+        } else {
+            guard notePickerPresented else { return }
+            notePickerPresented = false
+            focus(.notes)
+        }
+    }
     private func toggleDocumentPane(_ role: WorkspacePaneRole) {
         recordNavigationPoint()
         clearUnpinnedFloatingSelection()
