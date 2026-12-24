@@ -128,9 +128,10 @@ extension WorkspaceStore {
                     throw NSError(domain: "WeiBei.ImportedFileIdentity", code: 3, userInfo: [NSLocalizedDescriptionKey: ui("写入后文件内容不一致，操作已中止。", "The file contents did not match after writing, so the operation was stopped.")])
                 }
             }
-            var renamedItem = oldItem
-            (renamedItem.title, renamedItem.subtitle, renamedItem.urlPath, renamedItem.importedFileIdentity) = (newTitle, newURL.lastPathComponent, newURL.path, importedFileIdentityResolver(newURL))
-            importedItems[index] = renamedItem
+            recordRenamedNote(at: index, to: newURL)
+            if diskMarkdown != nil, case .courseOwned = oldItem.storage {
+                refreshCourseOwnedNoteMetadataAfterWrite(itemID: oldID, markdown: retitled, url: newURL)
+            }
             if wasActiveNotebook { noteText = retitledMarkdown(notesByItemID[oldID] ?? sourceMarkdown, from: oldTitle, to: newTitle) }
             if let cached = notesByItemID[oldID] { setNoteDraft(retitledMarkdown(cached, from: oldTitle, to: newTitle), for: oldID) }
             noteBackingContentDigestsByItemID[oldID] = Self.noteContentDigest(at: newURL) ?? expectedOutputDigest
@@ -206,9 +207,31 @@ extension WorkspaceStore {
             showImportantOperationError(ui("无法按正文抬头重命名“\(currentURL.lastPathComponent)”。正文已保留，请重试。", "Could not rename \(currentURL.lastPathComponent) to match its heading. The text was preserved; please retry."))
             return
         }
-        let newStem = newURL.deletingPathExtension().lastPathComponent
-        (headingSyncedNoteStemByItemID[itemID], importedItems[index].title, importedItems[index].subtitle, importedItems[index].urlPath) = (newStem, newStem, newURL.lastPathComponent, newURL.path)
-        if let refreshed = refreshImportedFileTracking(itemID: itemID, url: newURL) { courseDocumentSearchIndex.schedule([refreshed]) }
+        recordRenamedNote(at: index, to: newURL)
+        headingSyncedNoteStemByItemID[itemID] = importedItems[index].title
+        courseDocumentSearchIndex.schedule([importedItems[index]])
+    }
+
+    private func recordRenamedNote(at index: Int, to url: URL) {
+        var note = importedItems[index]
+        note.title = url.deletingPathExtension().lastPathComponent
+        note.subtitle = url.lastPathComponent
+        note.urlPath = url.path
+        note.importedFileIdentity = importedFileIdentityResolver(url)
+        // 改名只换同目录下的文件名。重开时按相对路径定位，urlPath 不会写入资料库。
+        if let previous = note.storage.relativePath {
+            let directory = previous.lastIndex(of: "/").map { String(previous[...$0]) } ?? ""
+            let path = directory + url.lastPathComponent
+            if let courseID = note.storage.ownerCourseID {
+                note.storage = .courseOwned(ownerCourseID: courseID, relativePath: path)
+                if let membership = uniqueCourseOwnedMembershipIndex(itemID: note.id, courseID: courseID) {
+                    courseItemMemberships[membership].courseRelativePath = path
+                }
+            } else {
+                note.storage = .common(relativePath: path)
+            }
+        }
+        importedItems[index] = note
     }
 
     private func retitledMarkdown(_ markdown: String, from oldTitle: String, to newTitle: String) -> String {
