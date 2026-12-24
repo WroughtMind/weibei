@@ -40,8 +40,10 @@ public struct ReaderTranslationService: Equatable, Sendable {
         }
         if !missing.isEmpty {
             let adapter = try await NativeLLMAdapterFactory.make(provider: provider, model: model, endpoint: endpoint, authMethod: authMethod), sources = missing
-            let receive: ParagraphHandler? = onParagraph.map { handler in
-                { index, translation in for i in indicesByText[sources[index]] ?? [] where !Task.isCancelled { await handler(i, translation) } }
+            let receive = onParagraph.map { handler -> ParagraphHandler in
+                { index, translation in
+                    for i in indicesByText[sources[index]] ?? [] where !Task.isCancelled { await handler(i, translation) }
+                }
             }
             let translated = try await translateBatch(sources, adapter: adapter, onParagraph: receive)
             try Task.checkCancellation()
