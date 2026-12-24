@@ -72,7 +72,7 @@ struct ContextualContentPicker: View {
                                     .buttonStyle(.plain).weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.accent)
                                     .padding(.top, 6)
                             }
-                        }.padding(.horizontal, 24).accessibilityIdentifier("contextual-picker-empty-library")
+                        }.padding(.horizontal, 24)
                         Spacer(minLength: 112)
                     }.frame(maxWidth: .infinity, minHeight: max(1, geo.size.height))
                 } else {
@@ -86,6 +86,7 @@ struct ContextualContentPicker: View {
                                                   if search.isEmpty { store.closeContextualBrowser(kind) }
                                                   else { clearSearchAndRefocus() }
                                               })
+                                .accessibilityIdentifier("contextual-content-filter")
                             if !search.isEmpty {
                                 Button(action: clearSearchAndRefocus) { Image(systemName: "xmark.circle.fill").weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk) }
                                     .buttonStyle(.plain).accessibilityLabel(store.ui("清除搜索", "Clear search"))
@@ -93,7 +94,6 @@ struct ContextualContentPicker: View {
                         }
                         .padding(.horizontal, 9).frame(width: min(width, 320), height: 30)
                         .background(glass ? searchFill : WeiBeiTheme.paperInset.opacity(0.22), in: RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius))
-                        .accessibilityIdentifier("contextual-content-filter")
 
                         if filtering && groups.isEmpty {
                             emptyChrome(icon: "magnifyingglass", title: store.ui("找不到「\(query)」", "No results for \"\(query)\""), primary: false) {
@@ -122,6 +122,7 @@ struct ContextualContentPicker: View {
         .modifier(NoteListLoader(items: candidates, metadata: $metadata))
         .background(WeiBeiTheme.paper).onAppear { if isNote && store.notePickerPresented { ui.searchFocused = true } }
         .sheet(item: $ui.courseEntry) { _ in CourseProjectEntrySheet(cancel: { ui.courseEntry = nil }, openCourse: { _ in ui.courseEntry = nil }).environmentObject(store) }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isNote ? "contextual-note-picker" : "contextual-material-picker")
     }
 
