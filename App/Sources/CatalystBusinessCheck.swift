@@ -1412,13 +1412,20 @@ enum CatalystBusinessCheck {
         let line = try unwrap(imageLine(at: 210), "missing PDF text")
         let native = try unwrap(page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine().first { $0.string?.contains("NATIVE BODY") == true }, "missing PDF text")
 
-        func dragAndCopy(_ r: CGRect, containing expected: String, reverse: Bool = false) async throws {
+        func dragAndCopy(_ r: CGRect, containing expected: String, ocrLine: UITextView? = nil, reverse: Bool = false) async throws {
             let start = reverse ? r.maxX - 1 : r.minX + 1
             let end = reverse ? r.minX - 1 : r.maxX - 1
             let coords = [start, r.midY, end - start, 0].map { String(Double($0)) }.joined(separator: ",")
             _ = try await ui("drag-window-point", "SceneWindow", value: coords)
             do {
-                try await until("PDF drag selected \(expected)") { selected.contains(expected) && selectedPage == 1 }
+                // The reader publishes a settled selection asynchronously. A prefix
+                // reported mid-drag must never become the expected clipboard text.
+                try await until("PDF drag selected \(expected)") {
+                    guard selectedPage == 1, selected.contains(expected) else { return false }
+                    guard let ocrLine else { return view.currentSelection?.string == selected }
+                    guard ocrLine.isFirstResponder, let range = ocrLine.selectedTextRange else { return false }
+                    return selected == expected && ocrLine.text(in: range) == selected
+                }
             } catch {
                 _ = try? await ui("screenshot", "PDF selection after drag")
                 let fields = [line, title].map { "\($0.text ?? "") \($0.selectedRange), focus \($0.isFirstResponder), offset \($0.contentOffset)" }
@@ -1433,12 +1440,12 @@ enum CatalystBusinessCheck {
                 throw Failure("PDF copy expected \(draggedText.debugDescription), got \(String(describing: copied)); responder \(String(describing: responder.map { type(of: $0) }))")
             }
         }
-        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
+        try await dragAndCopy(rect(line, in: window), containing: "RASTER RATE", ocrLine: line)
         try await dragAndCopy(view.convert(view.convert(native.bounds(for: page), from: page), to: window), containing: "ATIVE BOD")
-        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
-        try await dragAndCopy(rect(title, in: window), containing: chineseTitle)
+        try await dragAndCopy(rect(line, in: window), containing: "RASTER RATE", ocrLine: line)
+        try await dragAndCopy(rect(title, in: window), containing: chineseTitle, ocrLine: title)
         _ = try await ui("screenshot", "Selected Chinese image title")
-        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT", reverse: true)
+        try await dragAndCopy(rect(line, in: window), containing: "RASTER RATE", ocrLine: line, reverse: true)
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {
