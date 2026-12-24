@@ -308,7 +308,10 @@ final class OnboardingUITests: XCTestCase {
                 func detail(_ element: any XCUIElementSnapshot) -> CGRect? {
                     if let term = request["value"], element.label.contains(term) || (element.value as? String)?.contains(term) == true,
                        element.elementType == .staticText || element.elementType == .textView { return element.frame }
-                    return element.children.lazy.compactMap { detail($0) }.first
+                    for child in element.children {
+                        if let match = detail(child) { return match }
+                    }
+                    return nil
                 }
                 let box = detail(snapshot) ?? .zero
                 response["height"] = Double(box.height)

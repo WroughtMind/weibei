@@ -935,6 +935,17 @@ enum CatalystBusinessCheck {
                 setComposer(composer, text: question)
                 composer.selectedRange = NSRange(location: question.utf16.count, length: 0)
                 try await until("first line visible") { store.composerDraft(for: mainID) == question && composer.isFirstResponder }
+                var views = Set<ObjectIdentifier>(), evaluations = 0
+                let focused: UIView? = window.firstViewResult { child in
+                    evaluations += 1
+                    views.insert(ObjectIdentifier(child))
+                    return child.isFirstResponder ? child : nil
+                }
+                result["focus_lookup"] = [
+                    "path_depth": sequence(first: composer as UIView, next: \.superview).count(where: { _ in true }),
+                    "visited": views.count, "evaluations": evaluations
+                ]
+                try check("focus_scan_once", composer === focused && evaluations == views.count)
                 _ = try await ui("new-line", "SceneWindow")
                 try await until("Return adds a line break") { composer.text == question + "\n" && store.composerDraft(for: mainID) == composer.text }
                 try check("return_inserts_newline", store.messages.isEmpty && !store.isAgentRunning(in: mainID))
@@ -972,6 +983,7 @@ enum CatalystBusinessCheck {
                     let data = try await ui("expanded-detail", tag + "view-all", value: tail)
                     let height = data["height"] as? Double ?? 0
                     result[name + "_height"] = height
+                    result[name + "_visible"] = data["visible"] as? Bool == true
                     try picture("expanded-" + name)
                     try check(name + "_text_fully_expanded", height > 3 * 12 && data["visible"] as? Bool == true)
                 }
