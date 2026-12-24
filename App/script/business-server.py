@@ -104,7 +104,24 @@ class Handler(BaseHTTPRequestHandler):
                 chunk({}, "stop")
             elif "采样" in user or "混叠" in user:
                 if "放慢" in user:
-                    answer = "## 从时间轴开始\n\n" + ("观察相邻两次采样的位置，看看它们是否还保留了变化方向。\n\n" * 30)
+                    answer = """## 从时间轴开始
+
+先在纸上画一根时间轴，标出等间隔的采样点。相邻两点之间的时间，叫作**采样间隔**。
+
+### 试着算一次
+
+每秒采样 8 次，相邻的点就相隔 0.125 秒。把频率加倍，间隔会缩短一半。
+
+- 每秒 8 次，间隔是 125 毫秒。
+- 每秒 16 次，间隔是 62.5 毫秒。
+
+### 回到车轮
+
+想象一根涂红的辐条。镜头只会在这些点上记录它的角度，两个点之间发生的事都没有被记录下来。
+
+比如第一帧中红线正朝上，第二帧偏向左侧 10°。它有可能确实向左转了一点，也可能已经向右转了将近一整圈。
+
+**缩短间隔有什么用？** 记录相同的运动时，间隔越短，每一帧之间漏掉的角度越小。这样就更容易判断车轮原本的方向了。"""
                 elif "三种频率" in user:
                     answer = r"""## 先比较信号的最高频率
 
@@ -151,7 +168,7 @@ $$ f_s > 2 f_{\max} $$
 这就是混叠。"""
                 for offset in range(0, len(answer), 4):
                     chunk({"content": answer[offset:offset + 4]})
-                    time.sleep(0.055 if "放慢" not in user else 0.15)
+                    time.sleep(0.055 if "放慢" not in user else 0.24)
                 chunk({}, "stop")
             elif item and "read452" not in tools:
                 chunk({"tool_calls": [{"index": 0, "id": "read452", "type": "function",

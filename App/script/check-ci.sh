@@ -10,6 +10,8 @@ if (( $# > 0 )); then
   SCENARIO="$2"
 fi
 case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknown diagnostic scenario' >&2; exit 2 ;; esac
+# Dedicated follow-up on the Intel lane. ARM retains the document workflow.
+if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=followup; fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py
 node --test App/script/floating-label-check.test.mjs App/script/mermaid-measurement-observer.test.mjs App/script/mermaid-mounted-label-geometry.test.mjs
@@ -191,6 +193,12 @@ if scenario == 'conversation':
     if conversation_failure is not None:
         raise conversation_failure
     print('首次建立与恢复、连接重试、设置、反馈与同名导入实测通过。')
+    sys.exit(0)
+if scenario == 'followup':
+    focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['scenario'] == scenario
+    assert {'return_inserts_newline','command_return_sends','memory_text_fully_expanded','profile_text_fully_expanded','sources_and_conflict','sources_preserved','repeat_both_existing','repeat_does_not_create_copy'} <= focused['checks'].keys()
+    print('客户端回车、发送、记忆和掌握程度展开、同名导入和二次去重操作通过。')
     sys.exit(0)
 if scenario == 'business':
     focused = verify(business_path, 'source', 'diagnostic_passed')

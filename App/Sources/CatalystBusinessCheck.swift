@@ -645,6 +645,131 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "followup" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.interfaceLanguage = .chinese
+                store.appearanceStyle = .paperInk
+                store.appearancePreference = .light
+                store.setInterfaceTextScale(.standard)
+                if store.courseLibraryRootURL == nil { store.bootstrapDefaultLibraryIfNeeded() }
+                store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+                store.focus(.agent)
+                let mainID = try unwrap(store.createStudySession(courseID: nil)?.id, "missing study session")
+                store.setAgentProviderID(.custom)
+                store.updateAgentBaseURL(endpoint)
+                store.setAgentAuthMethod(.apiKey)
+                store.updateModelName("catalyst-local-check")
+                try require(AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .custom, baseURL: endpoint), "fixture credentials")
+                try await until("client connected to local service") { conversation()?.view.window != nil && AgentProviderReadiness.isReadyToChat(for: store) }
+                let window = try unwrap(conversation()?.view.window, "missing chat window")
+                try await until("main composer mounted") { first(Composer.self, in: window) { $0.bounds.height > 0 } != nil }
+                let composer = try unwrap(first(Composer.self, in: window) { $0.bounds.height > 0 }, "missing composer")
+                let path = LabMetrics.directory
+                func mark(_ name: String) throws { try Data().write(to: path.appendingPathComponent(name)) }
+                func picture(_ name: String, in target: UIWindow? = nil) throws {
+                    let target = target ?? window
+                    target.layoutIfNeeded()
+                    try snap(target, "onboarding-" + name + ".png")
+                    if let time = try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8), let start = Double(time) {
+                        result["time_" + name] = Date().timeIntervalSince1970 - start
+                    }
+                }
+                try mark("demo-start")
+                try await until("capturing launch") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                let question = "电影里的车轮为什么像在倒转？"
+                try require(composer.becomeFirstResponder(), "the question field cannot take focus")
+                setComposer(composer, text: question)
+                composer.selectedRange = NSRange(location: question.utf16.count, length: 0)
+                try await until("first line visible") { store.composerDraft(for: mainID) == question && composer.isFirstResponder }
+                _ = try await ui("new-line", "SceneWindow")
+                try await until("Return adds a line break") { composer.text == question + "\n" && store.composerDraft(for: mainID) == composer.text }
+                try check("return_inserts_newline", store.messages.isEmpty && !store.isAgentRunning(in: mainID))
+                let full = question + "\n请用采样和混叠解释。"
+                setComposer(composer, text: full)
+                try await until("second line visible") { store.composerDraft(for: mainID) == full }
+                try picture("twolines")
+                _ = try await ui("send-question", "SceneWindow")
+                try await until("Command Return submits this draft only") {
+                    !store.isAgentRunning(in: mainID) && store.messages.last?.text.contains("这就是混叠") == true && questionFits(full, in: window)
+                }
+                try check("command_return_sends", store.messages.count == 2 && store.messages.first?.text == full && composer.text.isEmpty)
+                try picture("keyboard")
+                let courseID = try await store.createCourseInLibraryAsync(title: "信号与系统")
+                let other = try unwrap(store.createStudySession(courseID: courseID)?.id, "missing session for learning history")
+                store.associateStudySession(other, with: [courseID])
+                store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+                store.focus(.agent)
+                let detail = "能用电影里的车轮解释混叠。\n还想知道相同的帧率为什么会得到两种转速。\n下次先标出红色辐条，再比较相邻帧的角度。\n最后用慢动作核对转向。"
+                let profile = "理解了相邻两个采样点之间的时间间隔。\n能把每秒的采样次数换算成采样间隔。\n还需要分清信号本身的频率和采样频率。\n下一步用两个正弦波验证临界条件。"
+                let mem = LearningMemoryEntry(kind: .confusion, text: detail, evidence: "车轮的转向", origin: .agentInference)
+                let knowledge = CourseKnowledgeProfileEntry(kind: .concept, text: profile)
+                store.learningMemoryStates = [ScopedLearningMemoryState(scope: .course(courseID), revision: 1, entries: [mem])]
+                store.courseKnowledgeProfiles = [CourseKnowledgeProfile(courseID: courseID, revision: 1, entries: [knowledge])]
+                store.appendAgentMessage(AgentMessage(role: .user, text: "我懂了车轮的例子。下一步学什么？", source: nil))
+                store.appendAgentMessage(AgentMessage(role: .assistant, text: "试着把红色辐条换成一条正弦曲线。用同一组点，看看能不能画出两个不同的波。", source: nil,
+                    memoryUpdate: .init(memoryIDs: [mem.id], summary: "记下了你对转速的疑问", texts: [detail]),
+                    profileUpdate: .init(entryIDs: [knowledge.id], summary: "更新了采样间隔的掌握情况", texts: [profile]),
+                    origin: .init(requestID: UUID(), chatID: other, courseID: courseID)))
+                for (name, tail) in [("memory", "用慢动作核对转向"), ("profile", "正弦波验证临界条件")] {
+                    let tag = "agent-" + name + "-update-"
+                    try await waitForControl(tag + "tag")
+                    try await run([.press(tag + "tag")])
+                    try await waitForControl(tag + "view-all")
+                    let data = try await ui("expanded-detail", tag + "view-all", value: tail)
+                    let height = data["height"] as? Double ?? 0
+                    result[name + "_height"] = height
+                    try picture("expanded-" + name)
+                    try check(name + "_text_fully_expanded", height > 3 * 12 && data["visible"] as? Bool == true)
+                }
+                let inputs = root.appendingPathComponent("对照实验", isDirectory: true)
+                let sources = try ["光学", "声学"].map { subject -> URL in
+                    let folder = inputs.appendingPathComponent(subject, isDirectory: true)
+                    try mkdir(folder)
+                    let url = folder.appendingPathComponent("实验记录.txt")
+                    try Data("本次\(subject)实验的记录和数据".utf8).write(to: url)
+                    return url
+                }
+                store.prepareConfirmedFileImport(sources)
+                try await until("review is ready") {
+                    store.confirmedFileImport?.stage == .reviewing && activeImportSheet()?.window != nil
+                }
+                try await waitForControl("import-destination")
+                let sheet = try unwrap(activeImportSheet()?.window, "missing import review")
+                try picture("sources", in: sheet)
+                let labels = try await ui("check-disambiguation", "import-destination")
+                result["source_labels_found"] = [labels["first"] as? Bool ?? false, labels["second"] as? Bool ?? false]
+                try check("sources_and_conflict",
+                          store.confirmedFileImport?.additions == 2 && store.confirmedFileImport?.duplicateCount == 0
+                          && store.confirmedFileImport?.candidates.contains(where: {
+                              if case .conflict = $0.disposition { return true }
+                              return false
+                          }) == true && labels["first"] as? Bool == true && labels["second"] as? Bool == true)
+                try await run([.press("import-destination"), .press("import-destination-back")])
+                try await waitForControl("import-destination")
+                try check("review_retained", store.confirmedFileImport?.additions == 2)
+                _ = try await ui("new-line", "SceneWindow")
+                try await until("two source items available") {
+                    store.confirmedFileImport == nil && activeImportSheet() == nil && store.importedItems.count >= 2
+                }
+                try check("sources_preserved", try sources.allSatisfy { try Data(contentsOf: $0) == Data("本次\($0.deletingLastPathComponent().lastPathComponent)实验的记录和数据".utf8) })
+                try picture("imported")
+                let imported = Set(store.importedItems.map(\.id))
+                store.prepareConfirmedFileImport(sources)
+                try await until("repeat review is ready") {
+                    store.confirmedFileImport?.stage == .reviewing && activeImportSheet()?.window != nil
+                }
+                try await waitForControl("import-destination")
+                try picture("repeat", in: try unwrap(activeImportSheet()?.window, "second review"))
+                try check("repeat_both_existing", store.confirmedFileImport?.duplicateCount == 2 && store.confirmedFileImport?.additions == 0)
+                _ = try await ui("new-line", "SceneWindow")
+                try await until("second review dismissed") { store.confirmedFileImport == nil && activeImportSheet() == nil }
+                try check("repeat_does_not_create_copy", Set(store.importedItems.map(\.id)) == imported)
+                try picture("noextra")
+                try mark("demo-stop")
+                try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "conversation" {
                 let path = LabMetrics.directory
                 func mark(_ name: String) throws { try Data().write(to: path.appendingPathComponent(name)) }

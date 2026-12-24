@@ -264,6 +264,20 @@ final class OnboardingUITests: XCTestCase {
             case "select-all-and-paste":
                 app.typeKey("a", modifierFlags: .command)
                 app.typeKey("v", modifierFlags: .command)
+            case "new-line":
+                app.typeKey(.return, modifierFlags: [])
+            case "send-question":
+                app.typeKey(.return, modifierFlags: .command)
+            case "expanded-detail":
+                let snapshot = try app.snapshot()
+                func detail(_ element: any XCUIElementSnapshot) -> CGRect? {
+                    if let term = request["value"], element.label.contains(term) || (element.value as? String)?.contains(term) == true,
+                       element.elementType == .staticText || element.elementType == .textView { return element.frame }
+                    return element.children.lazy.compactMap { detail($0) }.first
+                }
+                let box = detail(snapshot) ?? .zero
+                response["height"] = Double(box.height)
+                response["visible"] = !box.isEmpty && snapshot.frame.insetBy(dx: -1, dy: -1).contains(box)
             case "left-arrow":
                 app.typeKey(.leftArrow, modifierFlags: [])
             case "right-arrow":
