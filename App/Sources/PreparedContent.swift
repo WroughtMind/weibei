@@ -122,10 +122,17 @@ final class ContentStore {
             (message.preparedTheme, message.displayedRevision) = (themeRevision, revision)
             return true
         }
-        let streaming = message.state == .streaming, previousMath = message.parsed?.mathContext ?? [:]
+        let state = message.state, previousMath = message.parsed?.mathContext ?? [:]
         let parsed: MarkdownParser.ParseResult
         if message.parsedRevision == revision, let cached = message.parsed { parsed = cached } else {
-            parsed = await Task.detached(priority: .userInitiated) { MarkdownParser().parse(streaming ? MarkdownStreamingDisplay.source(text) : text) }.value
+            parsed = await Task.detached(priority: .userInitiated) {
+                let display: String = switch state {
+                case .streaming: MarkdownStreamingDisplay.source(text)
+                case .stopped: MarkdownStreamingDisplay.interruptedSource(text)
+                case .complete: text
+                }
+                return MarkdownParser().parse(display)
+            }.value
             guard generation == self.generation, revision == message.revision else { return false }
             (message.parsed, message.parsedRevision, parseCount) = (parsed, revision, parseCount + 1)
         }

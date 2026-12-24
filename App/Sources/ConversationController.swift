@@ -1186,7 +1186,11 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             try expect(trimmedCopy(unfinished.blocks[0]) == "尚未闭合" && unfinished.copyableMarkdown == "**尚未闭合", "流式粗体显示修补或复制原文错误")
             unfinished.state = .stopped
             _ = await store.prepare(unfinished, width: bodyWidth)
-            try expect(trimmedCopy(unfinished.blocks[0]) == "**尚未闭合", "停止后没有恢复真实原文排版")
+            try expect(trimmedCopy(unfinished.blocks[0]) == "尚未闭合" && unfinished.copyableText == "尚未闭合"
+                       && unfinished.copyableMarkdown == "**尚未闭合", "停止后粗体排版、纯文本或 Markdown 原文错误")
+            unfinished.state = .complete
+            _ = await store.prepare(unfinished, width: bodyWidth)
+            try expect(trimmedCopy(unfinished.blocks[0]) == "**尚未闭合", "正常完成后应按实际收到的 Markdown 排版")
 
             let equation = "$$x[n]=\\cos(2\\pi"
             let inFlight = await preparedMessage("先看波形。\n\n" + equation, state: .streaming)

@@ -17,7 +17,7 @@ final class LabMessage {
     }
     let id: String, author: String, markdownMemo = AgentMessageMarkdownMemo()
     var markdown: String, revision = 0, displayedRevision = -1, parsedRevision = -1, preparedTheme = -1
-    var state: State = .complete { didSet { if (oldValue == .streaming) != (state == .streaming) { revision += 1 } } }
+    var state: State = .complete { didSet { if oldValue != state { revision += 1 } } }
     var blocks: [PreparedBlock] = [], original: AgentMessage?, parsed: MarkdownParser.ParseResult?, auxiliaryHeight: CGFloat = 32
     var copyableMarkdown: String {
         let raw = original?.text ?? markdown

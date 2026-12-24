@@ -106,6 +106,15 @@ final class ChatMarkdownAuditTests: XCTestCase {
         }
     }
 
+    func testInterruptedDisplayKeepsReceivedTextAndClosesOnlyInlineStyles() {
+        XCTAssertEqual(MarkdownStreamingDisplay.interruptedSource("先看**采样"), "先看**采样**")
+        XCTAssertEqual(MarkdownStreamingDisplay.interruptedSource("先看`freq"), "先看`freq`")
+        for source in ["$$f_{s}", "| 频率 |", "文字**", "原话 [未完", "[原文](https://example.",
+                       "```swift\n**示例", "完整 **原样**", "frequency_response", "2 * 4", "末尾\\\\*"] {
+            XCTAssertEqual(MarkdownStreamingDisplay.interruptedSource(source), source, source)
+        }
+    }
+
     func testIncompleteReferencesReturnOnCompletionAndUnknownReferencesStayLiteral() {
         let memo = AgentMessageMarkdownMemo(), partial = "原话 [学习记录：未结束"
         XCTAssertEqual(memo.outputs(text: partial, sources: [], language: .chinese, streaming: true).display, "原话 ")
