@@ -1075,7 +1075,20 @@ enum CatalystBusinessCheck {
                 try await until("second paste contains all rows") {
                     (try? await ed.evaluateJavaScript("document.querySelectorAll('.ProseMirror tr').length === 43") as? Bool) == true
                 }
-                try check("full_table_saved",try await flushNote(saved, marker: "最后一组", requireSnapshot: true))
+                let captured = await store.freshActiveNoteEditorSnapshot()
+                await store.flushPendingNotePersistenceAsync(flushWorkspace: false)
+                let current = try unwrap(store.importedItems.first { $0.id == note.id }, "note lost after changing heading")
+                let renamed = try unwrap(store.resolvedLibraryURL(for: current), "renamed file no longer registered")
+                result["note_file"] = renamed.lastPathComponent
+                try check("heading_rename", captured && renamed.lastPathComponent == "距离测量记录.md" && !FileManager.default.fileExists(atPath: saved.path))
+                let fullTable = try String(contentsOf: renamed, encoding: .utf8)
+                try check("full_table_saved", fullTable.contains("第 42 组") && fullTable.contains("最后一组距离为 714 m"))
+                UIPasteboard.general.string = "已核对全部测量结果。"
+                _ = try await ui("append-note", "SceneWindow")
+                try await until("same note accepts more text after heading rename") {
+                    (try? await ed.evaluateJavaScript("document.querySelector('.ProseMirror').innerText.includes('已核对全部测量结果')") as? Bool) == true
+                }
+                try check("continue_editing_renamed_note", try await flushNote(renamed, marker: "已核对全部测量结果", requireSnapshot: true))
                 func pdfView() -> PDFView? {
                     allWindows().compactMap { w in first(PDFView.self, in: w) { $0.document != nil && isVisible($0, in: w) } }.first
                 }
