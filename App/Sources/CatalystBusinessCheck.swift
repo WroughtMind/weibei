@@ -1927,7 +1927,7 @@ enum CatalystBusinessCheck {
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
-            if scenario == "toolbar" {
+            if scenario == "toolbar" || scenario == "scale" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 store.interfaceLanguage = .chinese
                 store.appearanceStyle = .paperInk
@@ -2002,6 +2002,7 @@ enum CatalystBusinessCheck {
                     }
                     _ = try await verifyTitleCenter(marks[i], row: rows[i], tolerance: 1)
                 }
+                if scenario == "toolbar" {
                 try await enter(0)
                 try await until("paper tabs expand with the active header") { read.bounds.height > rows[0].height }
                 try picture("panes")
@@ -2047,6 +2048,9 @@ enum CatalystBusinessCheck {
                 try await choose(1, id: b.id)
                 try await release()
                 try picture("released")
+                } else {
+                    store.selectReaderTab(b.id)
+                }
                 try await until("second plain text tab is laid out") {
                     first(UITextView.self, in: window) { $0.text?.hasPrefix("练习    相机里的车轮") == true && $0.bounds.width > 0 } != nil
                 }
@@ -2069,7 +2073,30 @@ enum CatalystBusinessCheck {
                 try await firstLinesVisible("standard")
                 let sample = (reader.text as NSString).range(of: "每秒拍摄 24 张照片")
                 try require(sample.location != NSNotFound, "test passage missing")
+                let pending = "每秒 24 帧意味着什么？"
+                setComposer(composer, text: pending)
+                try await until("draft before selecting text") { store.agentDraft == pending }
                 reader.selectedRange = sample
+                func checkPosition(_ stage: String) async throws {
+                    try await checkUntil("menu_follows_" + stage, "menu stays with the selected line") {
+                        guard let range = reader.selectedTextRange, !range.isEmpty,
+                              let frame = ConversationSelectionPanelProbe.PanelView.rectangles(in: window).first,
+                              let anchor = store.selectionAnchor else { return false }
+                        let box = reader.selectionRects(for: range).map(\.rect).reduce(CGRect.null) { $0.union($1) }
+                        let text = reader.convert(box, to: window)
+                        let target = SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: box.midX, y: box.maxY), in: reader)
+                        result["panel_" + stage] = ["x":frame.minX, "y":frame.minY, "w":frame.width, "h":frame.height, "menu_x":frame.midX, "selection_x":text.midX, "text_min":text.minY, "text_max":text.maxY, "anchor_y":anchor.y]
+                        return !text.isEmpty && !frame.intersects(text) && abs((target?.y ?? -1000) - anchor.y) < 1 &&
+                            abs(text.midX - frame.midX) < 2 && frame.minY >= text.maxY && window.bounds.contains(frame) &&
+                            store.agentDraft == pending && reader.selectedRange == sample
+                    }
+                    let response = try await ui("pdf-window", stage)
+                    let file = try unwrap(response["image"] as? String, "missing client screenshot")
+                    try Data(contentsOf: URL(fileURLWithPath: file)).write(to:path.appendingPathComponent("onboarding-range-" + stage + ".png"))
+                }
+                try await checkPosition("before")
+                let originalSelection = store.selectionContext?.id
+                let pinned = store.selectionAttachments.map(\.id)
                 func currentPointSize() -> CGFloat {
                     (reader.attributedText.attribute(.font, at: sample.location, effectiveRange: nil) as? UIFont)?.pointSize ?? 0
                 }
@@ -2079,10 +2106,18 @@ enum CatalystBusinessCheck {
                     abs(currentPointSize() - 24) < 0.1 && reader.selectedRange == sample && reader.window === window
                 }
                 try await firstLinesVisible("maximum")
+                try await checkPosition("maximum")
                 try picture("scale")
                 store.setInterfaceTextScale(.standard)
                 try await until("text returns to the same selection") { abs(currentPointSize() - initialSize) < 0.1 && reader.selectedRange == sample }
-                try check("plain_text_scale_retains_selection", reader.window === window && store.selectedItemID == b.id)
+                try await checkPosition("restored")
+                try check("plain_text_scale_retains_selection", reader.window === window && store.selectedItemID == b.id && originalSelection != nil && originalSelection == store.selectionContext?.id && pinned == store.selectionAttachments.map(\.id))
+                if scenario == "scale" {
+                    try Data().write(to: path.appendingPathComponent("demo-stop"))
+                    try await until("screen recording done") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                    try write("diagnostic_passed")
+                    return exitIfRequested(0)
+                }
                 reader.selectedRange = NSRange(location: sample.location, length: 0)
                 let initialOrder = store.visibleDocumentPaneOrder
                 try require(initialOrder == [.reader, .agent, .notes], "unexpected pane layout")

@@ -15,6 +15,7 @@ if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENAR
 if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=reading; fi
 if [[ "$SCENARIO" == conversation ]]; then SCENARIO=sample; fi
 if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=excerpt; fi
+if [[ "$SCENARIO" == toolbar && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=scale; fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py
 node --test App/script/floating-label-check.test.mjs App/script/mermaid-measurement-observer.test.mjs App/script/mermaid-mounted-label-geometry.test.mjs
@@ -236,6 +237,12 @@ if scenario == 'business':
     required = {'cross_run_search','hit_is_on_screen','paste_keeps_formula_table_and_emphasis','saved_math_and_table','a5_table_reaches_last_row','page_headers_repeated','last_cell_on_screen','export_keeps_note'}
     assert required <= focused['checks'].keys()
     print('材料查找、笔记粘贴和 PDF 导出客户端操作通过。')
+    sys.exit(0)
+if scenario == 'scale':
+    focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['scenario'] == scenario
+    assert {'menu_follows_before','menu_follows_maximum','menu_follows_restored','plain_text_scale_retains_selection','headings_clear_first_lines_maximum'} <= focused['checks'].keys()
+    print('划词菜单跟随原选区放大再缩小，草稿仍在，未复制选区附件。')
     sys.exit(0)
 if scenario in ('picker', 'toolbar'):
     focused = verify(business_path, 'source', 'diagnostic_passed')
