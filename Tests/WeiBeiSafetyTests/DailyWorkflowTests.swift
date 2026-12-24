@@ -111,9 +111,15 @@ final class DailyWorkflowTests: XCTestCase {
         started.expectedFulfillmentCount = 2
         store.selfCheckAgentResponder = { request in
             let run = store.agentRun
+            let replyID = try XCTUnwrap(run.activeAgentReplyMessageID), chatID = try XCTUnwrap(run.chatID)
+            XCTAssertNil(store.agentStreaming.activityText)
+            store.applyAgentProgress(.preparing, requestID: request.id, replyMessageID: replyID, chatID: chatID)
+            XCTAssertNil(store.agentStreaming.activityText)
+            store.applyAgentProgress(.usingTool("search", "资料甲"), requestID: request.id, replyMessageID: replyID, chatID: chatID)
+            XCTAssertTrue(store.agentStreaming.activityText?.contains("资料甲") == true)
             store.applyAgentProgress(.text("片段：" + request.question, [], []), requestID: request.id,
-                                     replyMessageID: try XCTUnwrap(run.activeAgentReplyMessageID),
-                                     chatID: try XCTUnwrap(run.chatID))
+                                     replyMessageID: replyID, chatID: chatID)
+            XCTAssertNil(store.agentStreaming.activityText)
             started.fulfill()
             try await Task.sleep(for: .milliseconds(250))
             return StudyAgentReply(text: "回答：" + request.question)

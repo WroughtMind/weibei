@@ -3896,7 +3896,7 @@ final class WorkspaceStore: ObservableObject {
             settleAgentStreamingDisplayImmediately()
             agentStreamingDisplayPump.stopAndReset()
             agentStreaming.reset()
-            (isAskingAgent, activeAgentRequestID, latestAgentStreamingText, lastAgentStreamingPublishNanoseconds, agentVisualizationIDsUpdatingHistory, agentStreaming.activityText) = (true, requestID, "", 0, [], ui("正在准备这门课", "Preparing this course"))
+            (isAskingAgent, activeAgentRequestID, latestAgentStreamingText, lastAgentStreamingPublishNanoseconds, agentVisualizationIDsUpdatingHistory) = (true, requestID, "", 0, [])
             defer {
                 agentRun.generateComposerPrediction = nil
                 if activeAgentRequestID == requestID {
@@ -3961,7 +3961,7 @@ final class WorkspaceStore: ObservableObject {
                 let focus = replayContext != nil ? replayContext?.focus : StudyAgentFocus(chatID: target.sessionID.uuidString.lowercased(), courseID: target.courseID?.uuidString.lowercased(), materialItemID: sentMaterialItemID, materialTitle: sentMaterialItem.map(displayTitle), pageIndex: sourceReference.pageIndex, sectionTitle: sourceReference.sectionTitle, sectionLocationID: sourceReference.sectionLocationID, sectionOrdinal: sourceReference.sectionOrdinal, selectionText: sentSelectionText, actionSource: sentSelectionText == nil ? (sentMaterialItem == nil ? "chat" : "reader") : "selection")
                 let request = StudyAgentRequest(id: requestID, reusingLastUserMessage: reusingLastUserMessage && (previousReply?.requestContext != nil || previousReply?.completionState == .completed), question: question, materialTitle: sentMaterialTitle, materialText: "", materialIsTruncated: false, noteTitle: sentNoteTitle, noteText: "", noteItemID: sentNoteItemID, noteBaselineContentDigest: Self.textDigest(capturedNoteText), selectionTitle: sentSelectionTitle, selectionText: sentSelectionText, selectionSources: sentSelectionSources, knownSources: sessionMessages.flatMap(\.sources), userEvidence: Dictionary(uniqueKeysWithValues: sessionMessages.filter { $0.role == .user }.map { ("[用户：\($0.id.uuidString.lowercased())]", $0.text) }), courseContext: courseContext, projectScope: projectAccess.scope, focus: focus, visualAssets: sentVisualAssets, learningContext: sentLearningContext, courseProfile: sentCourseProfile, language: sentLanguage, contextRevision: "\(requestWorkspaceRevision):\(requestID.uuidString.lowercased())", confirmedNotes: confirmedAgentNotes(in: target), reasoningEffort: reasoningEffort)
                 _ = updateAgentMessage(assistantMessage.id, in: target.sessionID) { $0.requestContext = AgentRequestContext(request) }
-                (agentStreaming.activityText, didStartModelRequest) = (ui("正在思考", "Thinking"), true)
+                didStartModelRequest = true
                 let reply: StudyAgentReply
 #if DEBUG
                 if WeiBeiSafetyTestMode.isEnabled, let selfCheckAgentResponder { reply = try await selfCheckAgentResponder(request) }
@@ -4084,7 +4084,9 @@ final class WorkspaceStore: ObservableObject {
     func applyAgentProgress(_ progress: StudyAgentProgress, requestID: UUID, replyMessageID: UUID, chatID: UUID) {
         guard activeAgentRequestID == requestID, activeAgentReplyMessageID == replyMessageID, activeAgentReplyChatID == chatID else { return }
         switch progress {
-        case .preparing: agentStreaming.activityText = ui("正在思考", "Thinking")
+        case .preparing:
+            // The waiting indicator owns the localized default. Only describe actual tool work here.
+            if agentStreaming.activityText != nil { agentStreaming.activityText = nil }
         case let .toolActivity(activity):
             _ = updateAgentMessage(replyMessageID, in: chatID) { message in
                 if let index = message.toolActivities.firstIndex(where: { $0.id == activity.id }) { message.toolActivities[index] = message.toolActivities[index].merging(activity) }
@@ -4111,8 +4113,7 @@ final class WorkspaceStore: ObservableObject {
                     syncActiveMessages(sessionIndex: sIdx)
                 }
             }
-            let activity = ui("正在组织回答", "Composing answer")
-            if agentStreaming.activityText != activity { agentStreaming.activityText = activity }
+            if agentStreaming.activityText != nil { agentStreaming.activityText = nil }
         case let .visualization(fragment, blocks):
             if let historicalMessageID = historicalAgentMessageID(containingVisualization: fragment.id, in: chatID, excluding: replyMessageID) {
                 _ = updateAgentMessage(historicalMessageID, in: chatID) { message in
