@@ -209,7 +209,8 @@ if scenario == 'sample':
     assert focused['scenario'] == scenario
     assert {'library_recovery', 'sample_entry_without_account', 'bilingual_sample_entry', 'read_along_without_account', 'wrote_and_saved_note'} <= focused['checks'].keys()
     if conversation_failure is not None: raise conversation_failure
-    print('启动、双语空白三栏、试读与独立笔记保存检查通过。')
+    assert {'disconnected_course_has_reconnect_not_delete','english_course_menu','no_destructive_action_in_recovery','reconnected_same_note_and_excerpts','menu_restored_after_reconnect'} <= focused['checks'].keys()
+    print('启动、双语空白三栏、试读、独立笔记与断开课程的重连检查通过。')
     sys.exit(0)
 if scenario == 'excerpt':
     focused = verify(business_path, 'source', 'diagnostic_passed')

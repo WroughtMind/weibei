@@ -1197,6 +1197,62 @@ enum CatalystBusinessCheck {
                     let file = try unwrap(store.resolvedLibraryURL(for: note), "sample notebook not saved")
                     try check("wrote_and_saved_note", try await flushNote(file, marker: sentence, requireSnapshot: true))
                     try picture("sample-written")
+                    let realFolder = try unwrap(store.courseRootURL(for: course.id), "missing course folder")
+                    let fm = FileManager.default
+                    try require(realFolder.lastPathComponent == WorkspaceStore.sampleCourseTitle &&
+                        fm.fileExists(atPath: realFolder.appendingPathComponent(".weibei-reading-tour").path) &&
+                        store.workspaceDirectory.deletingLastPathComponent().path.contains("Application Support") &&
+                        realFolder.path.hasPrefix(store.workspaceDirectory.deletingLastPathComponent().path + "/"), "must use isolated sample")
+                    let savedIDs = Set(store.selectionRemarkRecords.filter { $0.courseID == course.id }.map(\.id))
+                    try require(!savedIDs.isEmpty, "sample should contain excerpts")
+                    let offline = root.appendingPathComponent(UUID().uuidString)
+                    store.presentCourseWorkspace(.hub, courseID: course.id)
+                    try await waitForControl("course-switcher")
+                    try fm.moveItem(at: realFolder, to: offline)
+                    defer {
+                        if fm.fileExists(atPath: offline.path), !fm.fileExists(atPath: realFolder.path) {
+                            try? fm.moveItem(at: offline, to: realFolder)
+                        }
+                    }
+                    try await run([.press("course-switcher")])
+                    func courseMenu(_ expected: String, excludes: String) async throws -> Bool {
+                        let response = try await ui("inspect-course-actions", expected, value: excludes)
+                        return response["action"] as? Bool == true && response["other"] as? Bool == false
+                    }
+                    try await checkUntil("disconnected_course_has_reconnect_not_delete", "reconnect replaces delete") {
+                        try await courseMenu("重新连接…", excludes: "删除课程…")
+                    }
+                    try picture("course-offline")
+                    store.interfaceLanguage = .english
+                    try await checkUntil("english_course_menu", "offline course in English") {
+                        try await courseMenu("Reconnect…", excludes: "Delete course…")
+                    }
+                    try picture("course-en")
+                    store.interfaceLanguage = .chinese
+                    try await until("Chinese menu is active") { try await courseMenu("重新连接…", excludes: "删除课程…") }
+                    _ = try await ui("press", "course-action", value: "重新连接…")
+                    try await checkUntil("no_destructive_action_in_recovery", "only recover, reveal and cancel") {
+                        try await courseMenu("重新连接", excludes: "删除“\(course.title)”")
+                    }
+                    try fm.moveItem(at: offline, to: realFolder)
+                    var confirmed = false
+                    let confirmation = store.$transientNoteFeedback.sink { notice in
+                        if case .message(let text, _) = notice, text.contains("已重新连接") && text.contains(course.title) { confirmed = true }
+                    }
+                    defer { confirmation.cancel() }
+                    _ = try await ui("press", "course-action", value: "重新连接")
+                    try await until("the reconnect action completes", seconds: 60) { confirmed }
+                    let afterNote = try unwrap(store.courseNotes(in: course.id).first { $0.id == note.id }, "note disappeared on reconnect")
+                    let pathAfter = try unwrap(store.resolvedLibraryURL(for: afterNote), "no notebook after reconnect")
+                    let contents = try String(contentsOf: pathAfter, encoding: .utf8)
+                    try check("reconnected_same_note_and_excerpts", store.courseRootURL(for: course.id) == realFolder &&
+                        CourseProjectPathPolicy.isSame(pathAfter, file) && contents.contains(sentence) &&
+                        savedIDs == Set(store.selectionRemarkRecords.filter { $0.courseID == course.id }.map(\.id)))
+                    try await run([.press("course-switcher")])
+                    try await checkUntil("menu_restored_after_reconnect", "course menu returns to normal") {
+                        try await courseMenu("删除课程…", excludes: "重新连接…")
+                    }
+                    try picture("course-reconnected")
                     try mark("demo-stop")
                     try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
                     try write("diagnostic_passed")
@@ -3466,7 +3522,9 @@ enum CatalystBusinessCheck {
             return r != nil && c != nil
         }
         let confirmMissing = try await el("library-placement-confirm") == nil
-        try require(needsRecovery() && confirmMissing, "failed library was presented as ready")
+        try require(needsRecovery() && confirmMissing && store.launcherLibraryFailure != nil, "failed library was presented as ready")
+        let duplicate = try await el("workspace-status-message")
+        try require(duplicate == nil, "duplicate recovery notice")
         try await run([.snap("onboarding-library-failure"), .press("library-placement-retry")], in: window)
         try require(needsRecovery() && (try Data(contentsOf: blocked) == original), "failed retry discarded the library error or file")
         func openPicker(_ label: String) async throws -> WorkspaceFileDialog.Picker {

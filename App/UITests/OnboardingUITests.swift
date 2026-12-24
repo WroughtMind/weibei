@@ -105,6 +105,8 @@ final class OnboardingUITests: XCTestCase {
                 matches = controls.matching(NSPredicate(format: "(label == %@ OR label == %@) AND elementType != %d", "纸张", "A4", XCUIElement.ElementType.staticText.rawValue))
             } else if action == "press", id == "paper-size" {
                 matches = controls.matching(NSPredicate(format: "label == %@ OR title == %@", "A5", "A5"))
+            } else if action == "press", id == "course-action", let title = request["value"] {
+                matches = controls.matching(NSPredicate(format: "label == %@ OR title == %@ OR value == %@", title, title, title))
             } else if action == "press", let label = request["value"] {
                 matches = controls.matching(NSPredicate(format: "label == %@", label))
             } else {
@@ -141,6 +143,13 @@ final class OnboardingUITests: XCTestCase {
                 let root = try app.snapshot()
                 response["first"] = containsTitle(root, title: "光学/实验记录.txt")
                 response["second"] = containsTitle(root, title: "声学/实验记录.txt")
+            case "inspect-course-actions":
+                let other = try XCTUnwrap(request["value"])
+                func present(_ text: String) -> Bool {
+                    controls.matching(NSPredicate(format: "label == %@ OR title == %@ OR value == %@", text, text, text)).firstMatch.exists
+                }
+                response["action"] = present(id)
+                response["other"] = present(other)
             case "pdf-window":
                 let image = channel.appendingPathComponent("pdf-window.png")
                 try app.screenshot().pngRepresentation.write(to: image, options: .atomic)
