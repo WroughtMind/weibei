@@ -16,6 +16,7 @@ if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCE
 if [[ "$SCENARIO" == conversation ]]; then SCENARIO=sample; fi
 if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=excerpt; fi
 if [[ "$SCENARIO" == toolbar && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=scale; fi
+if [[ "$SCENARIO" == toolbar && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=reading; fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py
 node --test App/script/floating-label-check.test.mjs App/script/mermaid-measurement-observer.test.mjs App/script/mermaid-mounted-label-geometry.test.mjs
