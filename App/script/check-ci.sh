@@ -210,7 +210,7 @@ if scenario == 'business':
 if scenario in ('picker', 'toolbar'):
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    required = {'streamed_and_complete','plain_copy_preserved','question_copy_preserved','question_clear_of_title','markdown_copy_preserved','dark_ink','paper_ink','native_tab_hover','wide_answer_scroll','native_stop_keeps_draft','floating_question_reflow','feedback_draft_resumed'} if scenario == 'picker' else {
+    required = {'streamed_and_complete','plain_copy_preserved','question_copy_preserved','question_clear_of_title','markdown_copy_preserved','dark_ink','paper_ink','paper_question_after_reflow','paper_question_after_hover','native_tab_hover','wide_answer_scroll','native_stop_keeps_draft','floating_question_reflow','feedback_draft_resumed'} if scenario == 'picker' else {
         'paper_tab_diagonal_switch_back', 'only_intended_header', 'passing_pointer_does_not_open', 'vertical_drag_keeps_order', 'plain_text_scale_retains_selection', 'horizontal_drag_preserves_contents', 'copy_mixed_pdf_both_directions'}
     assert required <= focused['checks'].keys()
     shutil.copy2(business_path, evidence / f'ci-{scenario}-diagnostic.json')

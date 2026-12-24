@@ -1156,6 +1156,17 @@ enum CatalystBusinessCheck {
                 try await until("latest action visible") { main.collection.visibleCells.contains { $0 is MessageCell } && main.messages.count >= 4 }
                 try picture("followup")
                 try check("second_turn_same_session", store.activeStudySessionID == mainID && store.messages.filter { $0.role == .user }.count == 2)
+                func actualQuestionInk() -> Bool {
+                    guard let field = first(UITextView.self, in: main.view, where: {
+                        $0.accessibilityIdentifier == "chat-question-text" && $0.text == next
+                    }), field.textStorage.length > 0 else { return false }
+                    let ink = WeiBeiNativePalette.ink(for: store.appearanceMode)
+                    let actual = field.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
+                    result["question_ink_\(store.appearanceMode.isDark ? "night" : "day")"] = [
+                        "desired": ink.description, "rendered": actual?.description ?? "-", "typing": field.textColor?.description ?? "-"
+                    ]
+                    return actual == ink && questionFits(next, in: window)
+                }
                 func verifyPalette(_ dark: Bool) async throws {
                     let key = dark ? "dark_ink" : "paper_ink"
                     store.appearancePreference = dark ? .dark : .light
@@ -1163,7 +1174,7 @@ enum CatalystBusinessCheck {
                         try await until("actual visible paragraph and table change ink", seconds: 8) {
                             window.layoutIfNeeded()
                             guard store.appearanceMode.isDark == dark, main.jumpToLatestAppearance == store.appearanceMode,
-                                  main.view.backgroundColor == .clear else { return false }
+                                  main.view.backgroundColor == .clear, actualQuestionInk() else { return false }
                             let bodies = main.collection.visibleCells.compactMap { ($0 as? MessageCell)?.body }
                             let ink = WeiBeiNativePalette.ink(for: store.appearanceMode)
                             let labels = bodies.flatMap { [$0.label] + $0.attachmentLabels }
@@ -1184,7 +1195,13 @@ enum CatalystBusinessCheck {
                 }
                 try await verifyPalette(true)
                 try picture("chat-dark")
+                // Keep the still visible in the recording, then exercise a quick round trip.
+                try await Task.sleep(for: .milliseconds(1150))
+                try picture("settled-night")
                 try await verifyPalette(false)
+                try await verifyPalette(true)
+                try await verifyPalette(false)
+                try picture("settled-light")
                 store.select(itemID: material.id)
                 store.openCourseNote(note.id)
                 store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
@@ -1194,6 +1211,8 @@ enum CatalystBusinessCheck {
                     first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "\(mark)-title-hover" && !$0.bounds.isEmpty }
                 }
                 try await until("three mounted title rows") { marks.compactMap(probe).count == 3 && visiblePanes(in: window).count == 3 }
+                try picture("theme-reflow")
+                try check("paper_question_after_reflow", actualQuestionInk())
                 let probes = marks.compactMap(probe)
                 let rows = probes.map { rect($0, in: window) }
                 let initial = visiblePanes(in: window).map { rect($0, in: window) }
@@ -1212,7 +1231,8 @@ enum CatalystBusinessCheck {
                 try await until("toolbar left document unobstructed") { probes.allSatisfy { $0.toolbarVisible == false } }
                 try check("native_tab_hover", visiblePanes(in: window).map { rect($0, in: window) } == initial)
                 try picture("reading")
-                let long = "请把刚才的采样问题写成长公式，再给一个表格。\n每个符号都保留，尤其是最后的相位项。长变量 frequency_response_at_the_critical_sampling_rate 也要保留。\n最后，给出直观结论。"
+                try check("paper_question_after_hover", actualQuestionInk())
+                let long = "请把刚才的采样问题写成长公式，再给一个表格。\n1. 保留最后的相位项。\n2. 长变量 frequency_response_at_the_critical_sampling_rate 也要保留。\n最后，给出直观结论。"
                 try await send(long, via: composer, sessionID: mainID)
                 try await until("multiline question reflows inside narrow native pane") { questionFits(long, in: window) && composer.text.isEmpty }
                 try picture("bubble")
