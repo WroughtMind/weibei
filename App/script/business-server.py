@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from threading import Event
 import time
+from urllib.parse import parse_qs, urlsplit
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--output", type=Path, required=True)
@@ -25,6 +26,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.partition("?")[0]
+        if path == "/v1/acceptance-source":
+            if self.headers.get("Authorization") != "Bearer catalyst-test-only":
+                self.send_error(401)
+                return
+            self.server.acceptance_source = parse_qs(urlsplit(self.path).query)["id"][0]
+            self.send_response(204)
+            self.end_headers()
+            return
         if path in {"/v1/publish-update", "/v1/finish-download"}:
             (feed_ready if path.endswith("publish-update") else download_ready).set()
             self.send_response(204)
@@ -102,6 +111,34 @@ class Handler(BaseHTTPRequestHandler):
             if "suggestion" in system and not payload.get("tools"):
                 chunk({"content": json.dumps({"suggestion": "车轮什么时候看起来静止？"}, ensure_ascii=False)})
                 chunk({}, "stop")
+            elif getattr(getattr(self,"server",None),"acceptance_source",None) and payload.get("tools") and ("跳变" in user or "失效" in user):
+                broken = "失效" in user
+                key = "missing-handout" if broken else "read-handout"
+                material = "missing-" + self.server.acceptance_source if broken else self.server.acceptance_source
+                found = next((m for m in reversed(messages) if m.get("tool_call_id") == key), None)
+                if not found:
+                    if not broken:
+                        for s in ["## 峰值比平台高多少？\n\n", "先算出尖峰比平台高出的部分，", "再除以整个跳变的高度。\n\n", "$$ R = \\frac{h_{"]:
+                            chunk({"content":s})
+                            time.sleep(0.18)
+                    chunk({"tool_calls":[{"index":0,"id":key,"type":"function","function":{
+                        "name":"weibei_course_read", "arguments":json.dumps({"itemID":material,"page":2})}}]})
+                    chunk({},"tool_calls")
+                elif broken:
+                    print("Deliberately unavailable document",str(found.get("content",""))[:250],flush=True)
+                    chunk({"content":"没能读取这份讲义。我无法用它核对数值。"})
+                    chunk({},"stop")
+                else:
+                    record=json.loads(found["content"])["items"][0]
+                    label=record["source"]["label"]
+                    text=record["item"]["searchText"]
+                    print("Sample source",label,text[:220],flush=True)
+                    assert "Gibbs" in text and "9%" in text
+                    for s in ["max} - h_{0}}{\\Delta h} $$\n\n","第 2 页讲的是**吉布斯现象**。", "当项数增加，过冲比例趋近于 **9%**。",
+                              label, "\n\n| 观察量 | 随项数增加 |\n", "| --- | --- |\n", "| 尖峰宽度 | 逐渐变窄 |\n", "| 相对高度 | 趋近 9% |", "\n\n尖峰会变窄，高度却不会降到零。"]:
+                        chunk({"content":s})
+                        time.sleep(0.26)
+                    chunk({},"stop")
             elif "采样" in user or "混叠" in user:
                 if "放慢" in user:
                     answer = """## 从时间轴开始

@@ -759,7 +759,7 @@ enum CatalystBusinessCheck {
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
-            if scenario == "lookup" || scenario == "excerpt" {
+            if scenario == "lookup" || scenario == "excerpt" || scenario == "sources" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 store.interfaceLanguage = .chinese
                 store.appearanceStyle = .paperInk
@@ -787,6 +787,77 @@ enum CatalystBusinessCheck {
                     if let time = try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8), let start = Double(time) {
                         result["time_" + name] = Date().timeIntervalSince1970 - start
                     }
+                }
+                if scenario == "sources" {
+                    let course = try await store.openSampleCourse()
+                    let pdf = try unwrap(store.selectedMaterialItem, "the sample PDF")
+                    var route = try unwrap(URLComponents(string: endpoint + "/acceptance-source"), "test endpoint")
+                    route.queryItems = [URLQueryItem(name: "id", value: pdf.id)]
+                    var request = URLRequest(url: try unwrap(route.url, "sample URL"))
+                    request.setValue("Bearer catalyst-test-only", forHTTPHeaderField: "Authorization")
+                    let (_,response) = try await URLSession.shared.data(for: request)
+                    try require((response as? HTTPURLResponse)?.statusCode == 204, "source fixture")
+                    let session = try unwrap(store.createStudySession(courseID: course)?.id,"source discussion")
+                    store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+                    store.associateStudySession(session, with: [course])
+                    store.focus(.agent)
+                    try await until("sample discussion ready") {
+                        store.activeStudySessionID == session && conversation()?.view.window == window &&
+                            first(Composer.self, in: window) { isVisible($0, in: window) } != nil
+                    }
+                    try mark("demo-start")
+                    try await until("recording started") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-running").path) }
+                    func askSource(_ question:String, key:String) async throws -> (AgentMessage,LabMessage) {
+                        let input = try unwrap(first(Composer.self,in:window) { isVisible($0,in:window) },"input")
+                        for n in stride(from:1, through:question.count, by:2) {
+                            setComposer(input,text:String(question.prefix(n)))
+                            try await Task.sleep(for:.milliseconds(80))
+                        }
+                        setComposer(input,text:question)
+                        try await until("source question in draft") { store.composerDraft(for:session) == question }
+                        let previous = store.messages.last?.id
+                        try submitComposer(input)
+                        try await until("source turn ended",seconds:45) {
+                            guard let m=store.messages.last, m.role == .assistant, m.id != previous else { return false }
+                            return m.completionState != .generating && !store.isAgentRunning(in:session)
+                        }
+                        let m = try unwrap(store.messages.last,"assistant reply")
+                        result["text_"+key]=m.text
+                        result["steps_"+key]=m.toolActivities.map { [$0.name,$0.state.rawValue,String($0.textOffset ?? -1),$0.resultSummary ?? ""] }
+                        result["sources_"+key]=m.sources.map { [$0.title,$0.label,$0.itemID ?? ""] }
+                        try write("running")
+                        try await until("visible answer after tool") {
+                            guard let reply=conversation(containing:m.id)?.messages.last else { return false }
+                            return reply.id == m.id.uuidString && reply.displayedRevision == reply.revision && reply.state != .streaming
+                        }
+                        let visible = try unwrap(conversation(containing:m.id)?.messages.last, "visible answer")
+                        result["plain_"+key] = visible.copyableText
+                        result["md_"+key] = visible.copyableMarkdown
+                        try await Task.sleep(for:.milliseconds(550))
+                        try picture("tools-"+key)
+                        try write("running")
+                        return (m,visible)
+                    }
+                    let (m,shown) = try await askSource("跳变处的尖峰有多高？请查讲义第 2 页，列出公式和表格。",key:"read")
+                    let formula = #"R = \frac{h_{max} - h_{0}}{\Delta h}"#
+                    let source = shown.copyableMarkdown, plain = shown.copyableText
+                    try check("source_mid_formula", m.text.contains(formula) && source.contains(formula) &&
+                              plain.contains("尖峰宽度") && plain.contains("相对高度") && plain.hasSuffix("高度却不会降到零。"))
+                    try check("source_evidence",m.sources.contains { $0.itemID == pdf.id } &&
+                              m.toolActivities.contains { $0.name == "weibei_course_read" && $0.state == .completed })
+                    let initial = UIPasteboard.general.changeCount
+                    _ = try await ui("press", "chat-copy-markdown")
+                    try await checkUntil("source_copy","exact markdown after a tool event") {
+                        UIPasteboard.general.changeCount != initial && UIPasteboard.general.string == source
+                    }
+                    let (bad,_) = try await askSource("另一份讲义的链接已经失效了，还能读到第 2 页吗？",key:"error")
+                    try check("failed_read_explained",bad.toolActivities.contains { $0.name == "weibei_course_read" && $0.state == .failed } &&
+                              bad.sources.isEmpty && bad.text.contains("没能读取"))
+                    try await Task.sleep(for:.milliseconds(1200))
+                    try mark("demo-stop")
+                    try await until("recording done") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-done").path) }
+                    try write("diagnostic_passed")
+                    return
                 }
                 if scenario == "excerpt" {
                     let courseID = try await store.openSampleCourse()

@@ -14,7 +14,7 @@ case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknow
 if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=followup; fi
 if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=reading; fi
 if [[ "$SCENARIO" == conversation ]]; then SCENARIO=sample; fi
-if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=excerpt; fi
+if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=sources; fi
 if [[ "$SCENARIO" == toolbar && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=scale; fi
 if [[ "$SCENARIO" == toolbar && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=reading; fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
@@ -213,6 +213,12 @@ if scenario == 'sample':
     if conversation_failure is not None: raise conversation_failure
     assert {'disconnected_course_has_reconnect_not_delete','english_course_menu','no_destructive_action_in_recovery','reconnected_same_note_and_excerpts','menu_restored_after_reconnect'} <= focused['checks'].keys()
     print('启动、双语空白三栏、试读、独立笔记与断开课程的重连检查通过。')
+    sys.exit(0)
+if scenario == 'sources':
+    focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['scenario'] == scenario
+    assert {'source_mid_formula','source_copy','source_evidence','failed_read_explained'} <= focused['checks'].keys()
+    print('工具活动、正文连续性、来源及失败提示实测通过。')
     sys.exit(0)
 if scenario == 'excerpt':
     focused = verify(business_path, 'source', 'diagnostic_passed')
