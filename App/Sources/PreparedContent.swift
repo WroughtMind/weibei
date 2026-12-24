@@ -57,8 +57,7 @@ final class SourceCitationTooltips: NSObject, UIToolTipInteractionDelegate {
     func toolTipInteraction(_ interaction: UIToolTipInteraction, configurationAt point: CGPoint) -> UIToolTipConfiguration? {
         let map = titles()
         guard !map.isEmpty, let root = container(), let owner = interaction.view else { return nil }
-        func hit(_ view: UIView) -> UIToolTipConfiguration? {
-            guard !view.isHidden else { return nil }
+        return root.firstViewResult(skippingHidden: true) { view in
             if let label = view as? TextLabelView {
                 for run in label.layoutRuns(matching: .link) {
                     guard let u = SourceCitationPresentation.url(from: run.attributes[.link]), let title = map[u.absoluteString] else { continue }
@@ -66,9 +65,8 @@ final class SourceCitationTooltips: NSObject, UIToolTipInteractionDelegate {
                     if rect.contains(point) { return UIToolTipConfiguration(toolTip: title, in: rect) }
                 }
             }
-            return view.subviews.lazy.compactMap(hit).first
+            return nil
         }
-        return hit(root)
     }
 }
 
