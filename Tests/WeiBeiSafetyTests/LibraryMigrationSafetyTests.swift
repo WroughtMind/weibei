@@ -248,14 +248,14 @@ final class LibraryMigrationSafetyTests: XCTestCase {
 
     func testMigrateLibrarySaveFailureRestoresOriginal() throws {
         struct InjectedFailure: Error {}
-        let f = try makeFixture("weibei-migration-save-failure") { data, url in
+        let f = try makeFixture("weibei-migration-save-failure", workspaceSnapshotWriter: { data, url in
             let snapshot = try JSONDecoder().decode(PersistedWorkspace.self, from: data)
             if snapshot.courseLibraryRootPath.map({ URL(fileURLWithPath: $0).lastPathComponent == "目标" }) == true {
                 throw InjectedFailure()
             }
             WorkspaceSnapshotRecovery.rotateBackups(primary: url)
             try data.write(to: url, options: .atomic)
-        }
+        })
         let destination = f.base.appendingPathComponent("目标", isDirectory: true)
         let courseID = try f.store.createCourseInLibrary(title: "保留课")
 
