@@ -860,14 +860,27 @@ enum CatalystBusinessCheck {
                 try await checkStep("setup_keeps_question") { try await verifyConnectionOnboarding(store, endpoint: endpoint) }
                 try await clickToolbar("gearshape")
                 try await waitForControl("settings-section-agent")
-                try await run([.press("settings-section-agent")])
-                try await waitForControl("agent-composer-predictions")
-                try picture("agent")
+                var selectedRows = [String: String]()
+                for code in ["interface", "agent", "shortcuts", "about"] {
+                    let row = "settings-section-" + code
+                    try await run([.press(row)])
+                    try await until("selected settings section: " + code) {
+                        UserDefaults.standard.string(forKey: "lastSettingsSection") == code
+                    }
+                    if code == "agent" { try await waitForControl("agent-composer-predictions") }
+                    if code == "about" { try await waitForControl("settings-feedback") }
+                    let item = try await el(row, ready: true)
+                    try require(isReady(item), "selected section should be operable")
+                    selectedRows[code] = item?["selected"] ?? "missing"
+                    try picture(code)
+                }
+                result["selected_rows"] = selectedRows
+                try check("all_settings_sections", selectedRows.count == 4 && store.settingsPresented)
                 try await until("workspace hidden from settings") {
                     first(StableDocumentSplitView.self, in: window)?.accessibilityElementsHidden == true
                 }
                 try check("settings_hide_workspace", store.settingsPresented && settingsMounted(in: [window]))
-                try await run([.press("settings-section-about"), .press("settings-feedback")])
+                try await run([.press("settings-feedback")])
                 try await run([.fill("feedback-title", "Saved draft"), .fill("feedback-body", "Keep my notes about reading a table.")])
                 try await run([.press("feedback-version"), .press("feedback-copy")])
                 let expected = "Saved draft\n\nKeep my notes about reading a table."

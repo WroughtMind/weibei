@@ -129,7 +129,7 @@ final class OnboardingUITests: XCTestCase {
                     // Secure/text field contents must never enter diagnostics.
                     let text = snapshot.elementType == .staticText ? snapshot.value as? String : nil
                     var state = ["id": id, "label": text ?? snapshot.label,
-                                 "enabled": String(snapshot.isEnabled),
+                                 "enabled": String(snapshot.isEnabled), "selected": String(snapshot.isSelected),
                                  "frame": String(describing: snapshot.frame),
                                  "matches": String(snapshots.count)]
                     if snapshot.elementType == .slider,

@@ -189,7 +189,7 @@ ui_result.check_returncode()
 if scenario == 'conversation':
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    required = {'library_recovery', 'chat_opens_without_setup', 'setup_keeps_question', 'settings_hide_workspace', 'clipboard_omits_version', 'feedback_draft_kept', 'about_remembered', 'sources_and_conflict', 'review_retained', 'sources_preserved'}
+    required = {'library_recovery', 'chat_opens_without_setup', 'setup_keeps_question', 'all_settings_sections', 'settings_hide_workspace', 'clipboard_omits_version', 'feedback_draft_kept', 'about_remembered', 'sources_and_conflict', 'review_retained', 'sources_preserved'}
     assert required <= focused['checks'].keys()
     if conversation_failure is not None:
         raise conversation_failure
