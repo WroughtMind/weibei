@@ -271,16 +271,22 @@ final class PDFOCRPageOverlayView: UIView {
 struct SelectablePlainTextReader: UIViewRepresentable {
     @Environment(\.weiBeiTextScale) private var textScale
 
+    @EnvironmentObject private var interaction: WorkspaceInteractionState
+
     private final class ReadingTextView: UITextView {
+        private var laidOutWidth: CGFloat = 0
         var titleScale: CGFloat? { didSet { if oldValue != titleScale { setNeedsLayout() } } }
         override func layoutSubviews() {
             let edge = min(50, (bounds.width * 0.075).rounded())
             let clearance = CatalystPaneToolbarPlacement.documentTop(in: self, titleScale: titleScale)
             let top = max(50, clearance - adjustedContentInset.top)
+            let reflow = laidOutWidth != bounds.width || top != textContainerInset.top
+            laidOutWidth = bounds.width
             if edge > 0, textContainerInset.left != edge || textContainerInset.top != top {
                 textContainerInset = UIEdgeInsets(top: top, left: edge, bottom: textContainerInset.bottom, right: edge)
             }
             super.layoutSubviews()
+            if reflow { (delegate as? Coordinator)?.repositionSelection(in: self) }
         }
     }
 
@@ -329,6 +335,7 @@ struct SelectablePlainTextReader: UIViewRepresentable {
             if NSMaxRange(sel) <= attributed.length { view.selectedRange = sel }
             if let position { Self.restore(position, in: view) }
             else if !sourceChanged { view.setContentOffset(offset, animated: false) }
+            if scaleChanged && !research { c.repositionSelection(in: view) }
         }
         if c.sessionID != search.sessionID { (c.sessionID, c.searchOrigin) = (search.sessionID, nil) }
         let returned = c.returnRequest != search.returnRequest
@@ -413,11 +420,38 @@ struct SelectablePlainTextReader: UIViewRepresentable {
             }
             parent.search.onResults(query, cachedResults, index)
         }
+        private var selectionID: UUID?
+        private var repositionPending = false
+
+        private func anchor(_ rect: CGRect, in view: UITextView) -> SelectionPopoverAnchor? {
+            guard !rect.isNull else { return nil }
+            return SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: rect.midX, y: rect.maxY), in: view, selectionHeight: rect.height)
+        }
+
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !suppressSelection else { return }
+            selectionID = nil
             guard let (txt, rect) = textView.selectedContent else { return parent.onSelectionChange("", nil) }
-            let anchor = rect.isNull ? nil : SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: rect.midX, y: rect.maxY), in: textView, selectionHeight: rect.height)
-            parent.onSelectionChange(txt, anchor)
+            parent.onSelectionChange(txt, anchor(rect, in: textView))
+            selectionID = parent.interaction.selectionContext?.id
+        }
+
+        // Layout may move an unchanged range without a selection callback.
+        // Move only its existing menu, never create a new selection or attachment.
+        func repositionSelection(in view: UITextView) {
+            guard selectionID != nil, view.selectedRange.length > 0, !repositionPending else { return }
+            repositionPending = true
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self else { return }
+                repositionPending = false
+                let state = parent.interaction
+                guard let view, view.window != nil, !view.isHidden, let selectionID,
+                      state.selectionContext?.id == selectionID, state.selectionContext?.source == .document,
+                      state.agentSurface == .selectionFloat, state.selectionAnchor != nil,
+                      !state.keepFloatingSelectionForAnswer, !state.pinnedFloatingAgent,
+                      let (_, rect) = view.selectedContent, let point = anchor(rect, in: view) else { return }
+                state.selectionAnchor = point
+            }
         }
     }
 }

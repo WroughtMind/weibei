@@ -12,6 +12,16 @@ final class SelectionExperienceTests: XCTestCase {
         setenv("WEIBEI_SAFETY_TEST_MODE", "1", 1)
     }
 
+    func testReflowCanChangeSelectionHeightWithoutMovingItsLowerEdge() {
+        let interaction = WorkspaceInteractionState()
+        let end = SelectionPopoverAnchor(x: 170, y: 300, selectionHeight: 22)
+        interaction.selectionAnchor = end
+        var wrapped = end
+        wrapped.selectionHeight = 44
+        interaction.selectionAnchor = wrapped
+        XCTAssertEqual(interaction.selectionAnchor, wrapped)
+    }
+
     func testReaderTabsSwitchAndCloseWithReadingProgress() {
         let (_, store) = makeStore()
         let pdf = makeItem("paper", "Paper", kind: .pdf)

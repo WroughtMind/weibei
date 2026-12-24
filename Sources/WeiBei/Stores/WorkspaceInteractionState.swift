@@ -71,7 +71,9 @@ final class WorkspaceInteractionState: ObservableObject {
         switch (lhs, rhs) {
         case (nil, nil): true
         case let (left?, right?):
-            left.prefersAbove == right.prefersAbove && left.textAnchor == right.textAnchor && abs(left.x - right.x) < epsilon && abs(left.y - right.y) < epsilon
+            left.prefersAbove == right.prefersAbove && left.textAnchor == right.textAnchor
+                && abs(left.x - right.x) < epsilon && abs(left.y - right.y) < epsilon
+                && abs((left.selectionHeight ?? 0) - (right.selectionHeight ?? 0)) < epsilon
         default: false
         }
     }
