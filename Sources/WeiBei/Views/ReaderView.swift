@@ -531,6 +531,9 @@ struct ReaderView: View {
 
     private func readerPresentation(asked: [SelectionAskThread], remarks: [SelectionRemarkRecord]) -> some View {
         readerPane(asked: asked, remarks: remarks)
+#if targetEnvironment(macCatalyst)
+            .environment(\.documentHoverTitleScale, showsFloatingTitle && measuredPaneSize.width >= PaneTitleMetrics.minimumWidth(textScale) ? textScale : nil)
+#endif
             .overlay(alignment: .topLeading) {
                 if let request = visibleSelectionTranslation {
                     ReaderSelectionTranslationAnnotation(request: request) {
@@ -2602,7 +2605,12 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
         config.userContentController = controller
         WeiBeiWebViewConfiguration.installConsoleErrorBridge(on: controller, surface: .reader)
         config.setURLSchemeHandler(context.coordinator.htmlResourceSchemeHandler, forURLScheme: WebReaderResourceSchemeHandler.scheme)
+#if targetEnvironment(macCatalyst)
+        let view = ReadingWebView(frame: .zero, configuration: config)
+        view.titleScale = context.environment.documentHoverTitleScale
+#else
         let view = WKWebView(frame: .zero, configuration: config)
+#endif
         configureReaderWebViewTransparency(view, transparent: true, topScrollEdges: true)
         (context.coordinator.webView, view.navigationDelegate) = (view, context.coordinator)
         return view
@@ -2610,6 +2618,9 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
 
     func updatePlatformView(_ view: WKWebView, context: Context) {
         let c = context.coordinator
+#if targetEnvironment(macCatalyst)
+        (view as? ReadingWebView)?.titleScale = context.environment.documentHoverTitleScale
+#endif
         let styleChanged = c.parent.appearanceMode != appearanceMode || c.parent.customAccent != customAccent || c.parent.adaptsDocumentColors != adaptsDocumentColors
         let languageChanged = c.parent.interfaceLanguage != interfaceLanguage
         (c.parent, c.contentRailTarget, view.isHidden) = (self, contentRailTarget, hidesHostedDocument)

@@ -1,4 +1,5 @@
 import UIKit
+import WebKit
 import SwiftUI
 import PDFKit
 import WeiBeiCore
@@ -16,6 +17,26 @@ private extension UITextView {
     var selectedContent: (text: String, rect: CGRect)? {
         guard let r = selectedTextRange, !r.isEmpty, let txt = text(in: r) else { return nil }
         return (txt, selectionRects(for: r).map(\.rect).reduce(.null) { $0.union($1) })
+    }
+}
+
+// Keep the full viewport and the page's own styles. Let the top margin
+// scroll away naturally, and preserve reading position after leaving the top.
+final class ReadingWebView: WKWebView {
+    var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard window != nil, !bounds.isEmpty else { return }
+        let scroll = scrollView
+        let systemInset = scroll.adjustedContentInset.top - scroll.contentInset.top
+        let top = max(0, CatalystPaneToolbarPlacement.documentTop(in: self, titleScale: titleScale) - systemInset)
+        guard scroll.contentInset.top != top else { return }
+        let atStart = scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1
+        scroll.contentInset.top = top
+        if atStart && !scroll.isDragging && !scroll.isDecelerating {
+            scroll.contentOffset.y = -scroll.adjustedContentInset.top
+        }
     }
 }
 
@@ -210,10 +231,13 @@ struct SelectablePlainTextReader: UIViewRepresentable {
     @Environment(\.weiBeiTextScale) private var textScale
 
     private final class ReadingTextView: UITextView {
+        var titleScale: CGFloat? { didSet { if oldValue != titleScale { setNeedsLayout() } } }
         override func layoutSubviews() {
             let edge = min(50, (bounds.width * 0.075).rounded())
-            if edge > 0, textContainerInset.left != edge {
-                textContainerInset = UIEdgeInsets(top: textContainerInset.top, left: edge, bottom: textContainerInset.bottom, right: edge)
+            let clearance = CatalystPaneToolbarPlacement.documentTop(in: self, titleScale: titleScale)
+            let top = max(50, clearance - adjustedContentInset.top)
+            if edge > 0, textContainerInset.left != edge || textContainerInset.top != top {
+                textContainerInset = UIEdgeInsets(top: top, left: edge, bottom: textContainerInset.bottom, right: edge)
             }
             super.layoutSubviews()
         }
@@ -246,6 +270,7 @@ struct SelectablePlainTextReader: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        (view as? ReadingTextView)?.titleScale = context.environment.documentHoverTitleScale
         if view.isHidden != hidesHostedDocument { view.isHidden = hidesHostedDocument }
         let c = context.coordinator, query = ReaderSearch.cleaned(search.query), customAccent = WeiBeiThemeRuntime.customAccent
         let sourceChanged = !Self.isSameText(c.parent.text, text), research = c.query != query || sourceChanged
