@@ -1443,7 +1443,7 @@ enum CatalystBusinessCheck {
                 try await checkUntil("hit_is_on_screen", "selected text visible after navigating to next hit") {
                     (try? await web.evaluateJavaScript("(() => { const r = window.weiBeiSearchHits?.[1]?.getBoundingClientRect(); return !!r && r.top >= 0 && r.bottom <= innerHeight && scrollY > 0; })()") as? Bool) == true
                 }
-                try picture("search")
+                try await previewPicture("search")
                 store.hideDocumentSearch()
                 store.focus(.notes)
                 try await until("editor keyboard focus") {
@@ -1477,7 +1477,7 @@ enum CatalystBusinessCheck {
                       && !!root.querySelector('.weibei-math-block, .katex, [data-latex], [data-math]') && root.scrollWidth <= root.clientWidth + 1 })()
                     """) as? Bool) == true
                 }
-                try picture("pasted")
+                try await previewPicture("pasted")
                 let saved = try unwrap(store.resolvedLibraryURL(for: note), "missing note file")
                 try check("saved_content_matches_document",try await flushNote(saved, marker: "增加一倍", requireSnapshot: true))
                 let onDisk = try String(contentsOf: saved, encoding: .utf8)
@@ -1570,10 +1570,26 @@ enum CatalystBusinessCheck {
                 }
                 try await until("opened saved A5 note beside the editor") { reader()?.currentPage != nil }
                 let viewer = try unwrap(reader(), "missing saved PDF in reader pane")
-                try picture("opened")
-                viewer.goToLastPage(nil)
-                try await until("end of printed note") { viewer.currentPage == viewer.document?.page(at:doc.pageCount - 1) }
-                try picture("lastpage")
+                try await previewPicture("opened")
+                for n in 1..<doc.pageCount {
+                    _ = try await ui("press", "pdf-next", value: "下一页")
+                    try await until("reader turns to page \(n + 1)") {
+                        guard let shown = viewer.document?.page(at: n), viewer.currentPage == shown else { return false }
+                        let box = viewer.convert(shown.bounds(for: .mediaBox), from: shown)
+                        return !box.isEmpty && viewer.bounds.intersects(box)
+                    }
+                    if n == doc.pageCount - 1 {
+                        let visiblePage = try unwrap(viewer.currentPage, "missing page")
+                        let text = visiblePage.string ?? ""
+                        let target = (text as NSString).range(of: "714")
+                        guard target.location != NSNotFound, let selection = visiblePage.selection(for: target) else { throw Failure("last row absent") }
+                        try await checkUntil("last_cell_on_screen", "last distance cell visible in reader") {
+                            let bounds = viewer.convert(selection.bounds(for: visiblePage), from: visiblePage)
+                            return bounds.width > 0 && bounds.height > 0 && viewer.bounds.contains(bounds)
+                        }
+                    }
+                    try await previewPicture(n == doc.pageCount - 1 ? "lastpage" : "nextpage")
+                }
                 try check("export_keeps_note", store.activeNoteItemID == note.id)
                 try mark("demo-stop")
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }

@@ -27,7 +27,7 @@ save_evidence() {
     touch "$CHECK_SUPPORT/Results/demo-stop"
     for _ in {1..35}; do [[ ! -f "$CHECK_SUPPORT/Results/demo-done" ]] || break; sleep 0.2; done
   fi
-  for asset in demo-clip.mp4 demo-chat.png demo-settings.png demo-stream.png demo-copy.png demo-copiedquestion.png demo-copyfailure.png demo-followup.png demo-panes.png demo-floating.png demo-formula.png demo-question.png demo-restored.png demo-table.png demo-overflow.png demo-reading.png demo-remember.png demo-chat-dark.png demo-settled-night.png demo-theme-reflow.png demo-stop.png demo-note.png demo-bubble.png demo-switch.png demo-released.png demo-scale.png demo-reordered.png demo-longdraft.png demo-shortdraft.png demo-return.png demo-pdfselection.png demo-lesson.png demo-pasted.png demo-search.png demo-export.png demo-lastpage.png; do
+  for asset in demo-clip.mp4 demo-chat.png demo-settings.png demo-stream.png demo-copy.png demo-copiedquestion.png demo-copyfailure.png demo-followup.png demo-panes.png demo-floating.png demo-formula.png demo-question.png demo-restored.png demo-table.png demo-overflow.png demo-reading.png demo-remember.png demo-chat-dark.png demo-settled-night.png demo-theme-reflow.png demo-stop.png demo-note.png demo-bubble.png demo-switch.png demo-released.png demo-scale.png demo-reordered.png demo-longdraft.png demo-shortdraft.png demo-return.png demo-pdfselection.png demo-lesson.png demo-pasted.png demo-search.png demo-export.png demo-opened.png demo-nextpage.png demo-lastpage.png; do
     [[ ! -f "${CHECK_SUPPORT:-$CHECK_DIR}/Results/$asset" ]] || cp "$CHECK_SUPPORT/Results/$asset" "App/Evidence/ci-$asset"
   done
   if [[ -n "${record_pid:-}" ]]; then kill "$record_pid" 2>/dev/null || true; fi
@@ -233,7 +233,7 @@ if scenario == 'followup':
 if scenario == 'business':
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    required = {'cross_run_search','hit_is_on_screen','paste_keeps_formula_table_and_emphasis','saved_math_and_table','a5_table_reaches_last_row','page_headers_repeated','export_keeps_note'}
+    required = {'cross_run_search','hit_is_on_screen','paste_keeps_formula_table_and_emphasis','saved_math_and_table','a5_table_reaches_last_row','page_headers_repeated','last_cell_on_screen','export_keeps_note'}
     assert required <= focused['checks'].keys()
     print('材料查找、笔记粘贴和 PDF 导出客户端操作通过。')
     sys.exit(0)
