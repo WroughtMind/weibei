@@ -1243,6 +1243,18 @@ enum CatalystBusinessCheck {
                     let w = target ?? window
                     w.layoutIfNeeded()
                     try snap(w, "demo-" + name + ".png")
+                    addTime(name)
+                }
+                func addTime(_ name: String) {
+                    if let start = Double((try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8)) ?? "") {
+                        result["time_" + name] = Date().timeIntervalSince1970 - start
+                    }
+                }
+                func previewPicture(_ name: String) async throws {
+                    let response = try await ui("pdf-window", name)
+                    let file = try unwrap(response["image"] as? String, "no PDF screenshot")
+                    try Data(contentsOf: URL(fileURLWithPath:file)).write(to:path.appendingPathComponent("demo-" + name + ".png"))
+                    addTime(name)
                 }
                 func lectureView() async -> WKWebView? {
                     for web in descendants(WKWebView.self, in: window) where web !== ed && isVisible(web, in: window) {
@@ -1344,15 +1356,13 @@ enum CatalystBusinessCheck {
                     (try? await ed.evaluateJavaScript("document.querySelector('.ProseMirror').innerText.includes('已核对全部测量结果')") as? Bool) == true
                 }
                 try check("continue_editing_renamed_note", try await flushNote(renamed, marker: "已核对全部测量结果", requireSnapshot: true))
-                func pdfView() -> PDFView? {
-                    allWindows().compactMap { w in first(PDFView.self, in: w) { $0.document != nil && isVisible($0, in: w) } }.first
-                }
-                func waitPreview(a5: Bool) async throws {
-                    try await until("preview is ready, A5 = \(a5)", seconds: 120) {
-                        guard let viewer = pdfView(), let pdf = viewer.document, let first = pdf.page(at: 0) else { return false }
-                        let width = first.bounds(for: .mediaBox).width
-                        guard a5 ? abs(width - 420) < 3 : abs(width - 595) < 3 else { return false }
-                        return isReady(try await el("note-pdf-save", ready: true))
+                // The preview is in an independent Catalyst sheet, not a pane in the
+                // active UIWindowScene. Observe it with the same driver as the user.
+                func waitPreview() async throws {
+                    try await until("enabled export in the system sheet", seconds: 360) {
+                        let save = try await el("note-pdf-save", ready: true)
+                        if let failure = save?["render_error"] { throw Failure("note PDF: " + failure) }
+                        return isReady(save)
                     }
                 }
                 let noteTitle = try unwrap(first(HoverPassThroughRegion.Probe.self, in: window, where: { $0.accessibilityIdentifier == "NOTE-title-hover" }), "note hover area")
@@ -1360,23 +1370,50 @@ enum CatalystBusinessCheck {
                 try await sendWorkspacePointer(to: CGPoint(x: target.midX, y: target.midY))
                 try await until("revealed note actions") { noteTitle.toolbarVisible == true }
                 try await run([.press("note-pdf-open")])
-                try await waitPreview(a5: false)
+                try await waitPreview()
+                try await previewPicture("a4")
                 try await run([.press("note-pdf-adjust-layout"), .wait("note-pdf-size"),
-                    .press("note-pdf-settings", "页面"), .wait("note-pdf-logo"), .press("paper", "纸张"), .press("paper-size", "A5")])
-                try await waitPreview(a5: true)
-                let viewer = try unwrap(pdfView(), "PDF preview missing")
-                let doc = try unwrap(viewer.document, "PDF document missing")
-                try picture("export", target: viewer.window)
-                let pages = (0..<doc.pageCount).compactMap { doc.page(at: $0)?.string }
+                    .press("note-pdf-settings", "页面"), .wait("note-pdf-logo")])
+                try await previewPicture("page")
+                try await run([.press("paper", "纸张"), .press("paper-size", "A5")])
+                try await waitPreview()
+                try await previewPicture("export")
+                let exports = FileManager.default.temporaryDirectory.appendingPathComponent("weibei-pdf-\(UUID().uuidString)", isDirectory: true)
+                try mkdir(exports)
+                defer { try? FileManager.default.removeItem(at: exports) }
+                try await run([.press("note-pdf-save")])
+                _ = try await ui("save-pdf", "note-pdf", value: exports.path)
+                func outputURL() throws -> URL? {
+                    try FileManager.default.contentsOfDirectory(at: exports, includingPropertiesForKeys: nil).first { $0.pathExtension.lowercased() == "pdf" }
+                }
+                try await until("saved PDF and back to editor") {
+                    guard store.notePDFExportRequest == nil, ed.window != nil, let url = try outputURL() else { return false }
+                    return PDFDocument(url:url) != nil
+                }
+                let file = try unwrap(try outputURL(), "saved PDF missing")
+                let doc = try unwrap(PDFDocument(url: file), "exported file cannot be reopened")
+                let pages = (0..<doc.pageCount).compactMap { doc.page(at:$0)?.string?.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace } }
+                let widths = (0..<doc.pageCount).compactMap { doc.page(at:$0)?.bounds(for:.mediaBox).width }
                 result["pdf_pages"] = pages.count
+                result["pdf_widths"] = widths.map { Double($0) }
                 result["pdf_chars"] = pages.map(\.count)
-                try check("a5_table_reaches_last_row", pages.count >= 2 && pages.joined().contains("714") && pages.joined().contains("最后一组"))
-                try check("page_headers_repeated", pages.filter { $0.contains("340") }.allSatisfy { $0.contains("声速") && $0.contains("距离") })
+                result["page_starts"] = pages.map { String($0.prefix(80)) }
+                result["page_ends"] = pages.map { String($0.suffix(84)) }
+                try check("saved_pages_are_a5", widths.count == doc.pageCount && widths.allSatisfy { abs($0 - NotePDFOptions.Paper.a5.size.width) < 1 })
+                try check("a5_table_reaches_last_row", pages.count == doc.pageCount && pages.count >= 2 && pages.joined().contains("714") && pages.joined().contains("最后一组"))
+                let tables = pages.filter { $0.contains("340") }
+                try check("page_headers_repeated", tables.count > 1 && tables.allSatisfy { $0.contains("声速") && $0.contains("距离") })
+                let reopened = try await importHoverMaterial(file, into: store)
+                store.openContextualItem(reopened.id, kind: .material)
+                func reader() -> ReaderPDFView? {
+                    first(ReaderPDFView.self, in: window) { isVisible($0, in: window) && $0.document?.pageCount == doc.pageCount }
+                }
+                try await until("opened saved A5 note beside the editor") { reader()?.currentPage != nil }
+                let viewer = try unwrap(reader(), "missing saved PDF in reader pane")
+                try picture("opened")
                 viewer.goToLastPage(nil)
-                try await until("end of printed note") { viewer.currentPage == doc.page(at: doc.pageCount - 1) }
-                try picture("lastpage",target: viewer.window)
-                try await run([.press("note-pdf-cancel")])
-                try await until("back to editor") { store.notePDFExportRequest == nil && ed.window != nil }
+                try await until("end of printed note") { viewer.currentPage == viewer.document?.page(at:doc.pageCount - 1) }
+                try picture("lastpage")
                 try check("export_keeps_note", store.activeNoteItemID == note.id)
                 try mark("demo-stop")
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }

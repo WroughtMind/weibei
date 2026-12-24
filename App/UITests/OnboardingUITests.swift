@@ -64,8 +64,11 @@ final class OnboardingUITests: XCTestCase {
             if element.isHittable { return true }
             return dismissPythonLocalNetworkPromptIfPresent() && element.isHittable
         }
+        var openedKeyField = false
         let autoFillMonitor = addUIInterruptionMonitor(withDescription: "Password AutoFill") { _ in
-            // The window can arrive after the immediate post-click check below.
+            // Window sharing also reports a dialog on every pointer event.
+            // Query AutoFill only if this run actually visited a secure field.
+            guard openedKeyField else { return false }
             let autoFill = app.windows["SafariPlatformSupportAutoCompleteWindow"]
             guard autoFill.exists else { return false }
             autoFill.typeKey(.escape, modifierFlags: [])
@@ -95,6 +98,7 @@ final class OnboardingUITests: XCTestCase {
                 continue
             }
             handled = token
+            if action == "fill" && id == "connection-setup-key" { openedKeyField = true }
             let controls = app.descendants(matching: .any)
             let matches: XCUIElementQuery
             if action == "press", id == "paper" {
@@ -137,6 +141,10 @@ final class OnboardingUITests: XCTestCase {
                 let root = try app.snapshot()
                 response["first"] = containsTitle(root, title: "光学/实验记录.txt")
                 response["second"] = containsTitle(root, title: "声学/实验记录.txt")
+            case "pdf-window":
+                let image = channel.appendingPathComponent("pdf-window.png")
+                try app.screenshot().pngRepresentation.write(to: image, options: .atomic)
+                response["image"] = image.path
             case "screenshot":
                 let attachment = XCTAttachment(screenshot: app.screenshot())
                 attachment.name = id
@@ -334,7 +342,7 @@ final class OnboardingUITests: XCTestCase {
                     // Dismiss that window directly before typing, so XCTest's
                     // interruption handling cannot invalidate the target field.
                     let autoFill = app.windows["SafariPlatformSupportAutoCompleteWindow"]
-                    if autoFill.exists {
+                    if openedKeyField && autoFill.exists {
                         autoFill.typeKey(.escape, modifierFlags: [])
                         XCTAssertFalse(autoFill.exists, "Password AutoFill stayed open before text entry")
                     }
