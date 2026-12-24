@@ -107,7 +107,12 @@ enum CatalystBusinessCheck {
     private static func cliOption(_ prefix: String) -> String? { CommandLine.arguments.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) } }
     private static func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
     private static func descendants<T>(_ type: T.Type, in view: UIView) -> [T] { descendants(view).compactMap { $0 as? T } }
-    private static func first<T>(_ type: T.Type, in view: UIView, where pred: (T) -> Bool = { _ in true }) -> T? { descendants(type, in: view).first(where: pred) }
+    private static func first<T>(_ type: T.Type, in view: UIView, where pred: (T) -> Bool = { _ in true }) -> T? {
+        view.firstViewResult { child in
+            guard let value = child as? T, pred(value) else { return nil }
+            return value
+        }
+    }
     private static func byID(_ id: String, in view: UIView) -> UIView? { descendants(view).first { $0.accessibilityIdentifier == id } }
     private static func visiblePanes(in w: UIWindow) -> [PersistentPaneHost.Container] { descendants(PersistentPaneHost.Container.self, in: w).filter { !$0.isHidden && $0.bounds.width > 0 } }
     private static func activeImportSheet(requireContent: Bool = true) -> CatalystIndependentSheetSizingProbe.Probe? {
@@ -907,6 +912,12 @@ enum CatalystBusinessCheck {
             try snap(window, "composer-prediction.png")
             let msgIDs = store.messages.map(\.id)
             try require(composer.isFirstResponder || composer.becomeFirstResponder(), "could not focus the composer to accept the prediction")
+            var visited = Set<ObjectIdentifier>(), repeated = false
+            let focused: UIView? = window.firstViewResult { child in
+                if !visited.insert(ObjectIdentifier(child)).inserted { repeated = true }
+                return child.isFirstResponder ? child : nil
+            }
+            try check("single_pass_to_focused_composer", focused === composer && !repeated)
             composer.insertText("问")
             try await until("typing hides the suggestion") {
                 store.composerDraft(for: store.activeStudySessionID) == "问" && composer.acceptSuggestion == nil
@@ -1857,9 +1868,11 @@ enum CatalystBusinessCheck {
         let source = AgentReplySource(itemID: nil, kind: .material, title: "引用教材", label: "[材料：A]", excerpt: "合成摘录", pageIndex: 6)
         let presentation = AgentReplySourceInlinePresentation(text: "依据 " + source.label + "，继续推导。", sources: [source], language: .chinese), bodySize: CGFloat = 16
         func citationLabel(in view: UIView) -> TextLabelView? {
-            guard !view.isHidden else { return nil }
-            if let l = view as? TextLabelView, l.layoutRuns(matching: .link).contains(where: { SourceCitationPresentation.url(from: $0.attributes[.link]) != nil }) { return l }
-            return view.subviews.lazy.compactMap(citationLabel).first
+            view.firstViewResult(skippingHidden: true) { child in
+                guard let label = child as? TextLabelView,
+                      label.layoutRuns(matching: .link).contains(where: { SourceCitationPresentation.url(from: $0.attributes[.link]) != nil }) else { return nil }
+                return label
+            }
         }
         func verify(owner: UIView, label: TextLabelView? = nil) throws {
             owner.layoutIfNeeded()

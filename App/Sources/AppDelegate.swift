@@ -166,18 +166,20 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         action()
     }
 
+    private static var workspaceWindows: [UIWindow] {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+    }
     private static func anyFirstResponder(matching predicate: (UIView) -> Bool) -> Bool {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).compactMap(firstResponder).contains(where: predicate)
+        workspaceWindows.contains { firstResponder(in: $0).map(predicate) == true }
     }
     private static func focusedComposer() -> AgentComposerTextEditor.ComposerTextView? {
-        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        guard let window = windows.first(where: \.isKeyWindow),
+        guard let window = workspaceWindows.first(where: \.isKeyWindow),
               let editor = firstResponder(in: window) as? AgentComposerTextEditor.ComposerTextView,
               editor.markedTextRange == nil, editor.submitAgentDraft != nil else { return nil }
         return editor
     }
     fileprivate static func firstResponder(in view: UIView) -> UIView? {
-        view.isFirstResponder ? view : view.subviews.lazy.compactMap(firstResponder).first
+        view.firstViewResult { $0.isFirstResponder ? $0 : nil }
     }
 
     func saveWorkspace() {

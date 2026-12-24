@@ -16,6 +16,17 @@ extension UIView {
         return nil
     }
 
+    // Stop on the first match. A recursive lazy.compactMap(...).first can
+    // evaluate the successful subtree twice at every level of the hierarchy.
+    func firstViewResult<Value>(skippingHidden: Bool = false, _ match: (UIView) -> Value?) -> Value? {
+        guard !skippingHidden || !isHidden else { return nil }
+        if let result = match(self) { return result }
+        for child in subviews {
+            if let result = child.firstViewResult(skippingHidden: skippingHidden, match) { return result }
+        }
+        return nil
+    }
+
     func walk(_ body: (UIView) -> Void) {
         body(self)
         subviews.forEach { $0.walk(body) }
