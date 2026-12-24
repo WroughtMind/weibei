@@ -93,6 +93,19 @@ final class ChatMarkdownAuditTests: XCTestCase {
         XCTAssertTrue(MarkdownLiteralRanges.ranges(in: "").isEmpty)
     }
 
+    func testStreamingDisplaysMathAndTablesAsBlocksWithoutHidingLaterParagraphs() {
+        let prose = "先看采样条件。\n\n"
+        for fragment in ["$$", "$$x[n]=\\cos(2\\pi", "$$\nf_{", "\\[\\frac{x}", "| 采样频率 |", "| 频率 | 结果 |\n| --- | :"] {
+            XCTAssertEqual(MarkdownStreamingDisplay.source(prose + fragment), prose, fragment)
+        }
+        for block in ["$$\nf_s > 2f_{\\max}\n$$", "\\[f_{s} \\ge x\\]", "| 频率 | 结果 |\n| --- | --- |",
+                      "| 频率 | 结果 |\n| --- | --- |\n| 2 Hz | 临界 |",
+                      "支付 $5 或 $10。", "|x| = 2", "`$$ f_{`", "~~~text\n$$x", "\\$\\$x", "$$x\n后文照常出现。",
+                      "$$x\n\n下一段仍可读。", "| 未成表格\n说明文字。"] {
+            XCTAssertEqual(MarkdownStreamingDisplay.source(prose + block), prose + block, block)
+        }
+    }
+
     func testIncompleteReferencesReturnOnCompletionAndUnknownReferencesStayLiteral() {
         let memo = AgentMessageMarkdownMemo(), partial = "原话 [学习记录：未结束"
         XCTAssertEqual(memo.outputs(text: partial, sources: [], language: .chinese, streaming: true).display, "原话 ")

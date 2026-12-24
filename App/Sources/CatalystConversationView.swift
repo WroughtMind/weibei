@@ -171,7 +171,7 @@ struct CatalystConversationView: View {
                 let sid = floatingThreadID ?? original.origin?.chatID, compact = floatingThreadID != nil
                 let root = CatalystMessageFooter(
                     streaming: original.completionState == .generating ? workspace.streaming(in: sid) : inertAgentStreamingState,
-                    sessionID: sid, wideTypography: wideTypography, compact: compact,
+                    sessionID: sid, wideTypography: wideTypography, compact: compact, hasBody: !message.blocks.isEmpty,
                     resolveMessage: { [weak self] in self?.latestMessage(id: original.id, compact: compact, sessionID: sid, fallback: original) ?? original },
                     plainText: { [weak message] in message?.copyableText ?? "" },
                     markdown: { [weak message] in message?.copyableMarkdown ?? "" },
@@ -290,14 +290,14 @@ private struct CatalystMessageFooter: View {
     @EnvironmentObject var store: WorkspaceStore
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @ObservedObject var streaming: AgentStreamingState
-    let sessionID: UUID?, wideTypography: Bool, compact: Bool
+    let sessionID: UUID?, wideTypography: Bool, compact: Bool, hasBody: Bool
     let resolveMessage: () -> AgentMessage, plainText: () -> String, markdown: () -> String, onQuote: (String) -> Void, onHeight: (CGSize) -> Void
 
     var body: some View {
         let current = streaming.applyingDisplayText(to: resolveMessage())
         let text = (streaming.isDisplaying(current.id) && !streaming.text.isEmpty) ? streaming.text : current.text
-        let showThinking = current.completionState == .generating && !current.toolActivities.contains { $0.state == .running }
-            && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let pendingBody = current.completionState == .generating && !hasBody
+        let showThinking = pendingBody && !current.toolActivities.contains { $0.state == .running }
         VStack(alignment: .leading, spacing: 8) {
             if current.role == .user {
                 AgentBubble(message: current, isChatWideTypography: wideTypography, compact: compact, onQuote: onQuote)
@@ -305,7 +305,7 @@ private struct CatalystMessageFooter: View {
                 FloatingSelectionMessageBubble(message: current, text: text, isError: true)
             } else {
                 if showThinking { AgentThinkingIndicator(activityText: streaming.activityText, chatWideTypography: wideTypography, compact: compact) }
-                AgentBubble(message: current, isChatWideTypography: wideTypography, showsBody: false, compact: compact,
+                AgentBubble(message: current, liveStreamingText: pendingBody ? "" : nil, isChatWideTypography: wideTypography, showsBody: false, compact: compact,
                             plainText: plainText, markdown: markdown, onQuote: onQuote)
             }
         }
