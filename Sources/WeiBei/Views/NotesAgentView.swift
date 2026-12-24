@@ -1956,7 +1956,6 @@ struct AgentBubble: View {
     var liveStreamingText: String? = nil, liveActivityText: String? = nil
     var isStreaming = false, isChatWideTypography = false, showsBody = true, compact = false
     var plainText: (() -> String)?, markdown: (() -> String)?, onQuote: ((String) -> Void)?
-    @State private var moreSources = false
     private var isFailureMessage: Bool { message.role == .assistant && WorkspaceStore.isAgentFailureMessage(message.text) }
     private var visibleText: String { AgentCitationMarkup.visibleText(liveStreamingText ?? message.text, streaming: message.completionState == .generating) }
 
@@ -2017,8 +2016,9 @@ struct AgentBubble: View {
             }
             if !message.toolActivities.isEmpty {
                 AgentToolActivityGroup(message: message, autoOpen: false)
+            } else if !message.sources.isEmpty {
+                AgentReplySourceTags(sources: message.sources)
             }
-            if !message.sources.isEmpty { sourceTagRow }
             if !legacyCitations.isEmpty { citationTagRow(legacyCitations) }
             ForEach(message.actions) { AgentReplyActionCard(messageID: message.id, action: $0) }
             if message.origin?.courseID != nil, let update = message.memoryUpdate, !update.memoryIDs.isEmpty {
@@ -2032,38 +2032,6 @@ struct AgentBubble: View {
         }
         .animation(reduceMotion ? nil : WeiBeiMotion.visibility(message.memoryUpdate != nil), value: message.memoryUpdate)
         .animation(reduceMotion ? nil : WeiBeiMotion.visibility(message.profileUpdate != nil), value: message.profileUpdate)
-    }
-
-    private var sourceTagRow: some View {
-        HStack(spacing: 6) {
-            if let first = message.sources.first {
-                let short = first.title.count > 18 ? String(first.title.prefix(16)) + "…" : first.title
-                let pos = first.positionLabel(language: store.interfaceLanguage)
-                let label = pos.map { "\(short) · \($0)" } ?? short
-                let detail = [first.title, pos, first.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-                let icon = first.kind == .discussion ? "bubble.left.and.bubble.right" : first.kind == .material ? "doc.text" : first.kind == .note ? "note.text" : "text.quote"
-                AgentTagChip(
-                    icon: icon, label: label, help: detail, accessibilityLabel: store.ui("打开原文：\(label)", "Open source: \(label)"),
-                    style: { h in (h ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk, WeiBeiTheme.paperInset.opacity(h ? 0.58 : 0.40), h ? WeiBeiTheme.accent.opacity(0.28) : WeiBeiTheme.hairline.opacity(0.40)) }
-                ) { activateSource(first) }
-            }
-            if message.sources.count > 1 {
-                let extra = message.sources.count - 1
-                AgentTagChip(
-                    label: "+\(extra)", help: store.ui("查看另外 \(extra) 个来源", "View \(extra) more sources"),
-                    accessibilityLabel: store.ui("展开另外 \(extra) 个来源", "Expand \(extra) more sources"),
-                    style: { _ in (WeiBeiTheme.secondaryInk, WeiBeiTheme.paperInset.opacity(0.48), WeiBeiTheme.hairline.opacity(0.42)) }
-                ) { moreSources.toggle() }
-                    .weiBeiChoicePanel(isPresented: $moreSources, width: 286) {
-                        ScrollView {
-                            AgentReplySourceList(sources: Array(message.sources.dropFirst())) {
-                                moreSources = false
-                                activateSource($0)
-                            }
-                        }.frame(height: min(CGFloat(extra) * 58, 320)).padding(.vertical, 4)
-                    }
-            }
-        }.padding(.top, 2)
     }
 
     private func citationTagRow(_ citations: [AgentCitation]) -> some View {
@@ -2343,6 +2311,49 @@ private enum AgentCitationParser {
     }
 }
 
+struct AgentReplySourceTags: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    @State private var moreSources = false
+    let sources: [AgentReplySource]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let first = sources.first {
+                let pos = first.positionLabel(language: store.interfaceLanguage)
+                let label = pos.map { "\(first.title) · \($0)" } ?? first.title
+                let detail = [first.title, pos, first.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+                let icon = first.kind == .discussion ? "bubble.left.and.bubble.right" : first.kind == .material ? "doc.text" : first.kind == .note ? "note.text" : "text.quote"
+                AgentTagChip(
+                    icon: icon, label: label, help: detail, accessibilityLabel: store.ui("打开原文：\(label)", "Open source: \(label)"),
+                    style: { h in (h ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk, WeiBeiTheme.paperInset.opacity(h ? 0.58 : 0.40), h ? WeiBeiTheme.accent.opacity(0.28) : WeiBeiTheme.hairline.opacity(0.40)) }
+                ) { activateSource(first) }
+                    .accessibilityIdentifier("chat-first-source")
+            }
+            if sources.count > 1 {
+                let extra = sources.count - 1
+                AgentTagChip(
+                    label: "+\(extra)", help: store.ui("查看另外 \(extra) 个来源", "View \(extra) more sources"),
+                    accessibilityLabel: store.ui("展开另外 \(extra) 个来源", "Expand \(extra) more sources"),
+                    style: { _ in (WeiBeiTheme.secondaryInk, WeiBeiTheme.paperInset.opacity(0.48), WeiBeiTheme.hairline.opacity(0.42)) }
+                ) { moreSources.toggle() }
+                    .fixedSize()
+                    .weiBeiChoicePanel(isPresented: $moreSources, width: 286) {
+                        ScrollView {
+                            AgentReplySourceList(sources: Array(sources.dropFirst())) {
+                                moreSources = false
+                                activateSource($0)
+                            }
+                        }.frame(height: min(CGFloat(extra) * 58, 320)).padding(.vertical, 4)
+                    }
+            }
+        }
+    }
+
+    private func activateSource(_ source: AgentReplySource) {
+        withAnimation(WeiBeiMotion.layout) { _ = store.openAgentReplySource(source) }
+    }
+}
+
 private struct AgentTagChip: View {
     var icon: String? = nil
     let label, help: String
@@ -2356,9 +2367,9 @@ private struct AgentTagChip: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 if let icon { Image(systemName: icon).weiBeiText(9.5, weight: .semibold) }
-                Text(label).weiBeiText(10.5, weight: .semibold).lineLimit(1)
+                Text(label).weiBeiText(10.5, weight: .semibold).lineLimit(1).truncationMode(.middle)
             }
-            .foregroundStyle(colors.fg).padding(.horizontal, 8).frame(height: 22)
+            .foregroundStyle(colors.fg).padding(.horizontal, 8).padding(.vertical, 2).frame(minHeight: 22)
             .background(colors.bg, in: shape).overlay { shape.strokeBorder(colors.border, lineWidth: 1) }
         }
         .buttonStyle(.plain).help(help).accessibilityLabel(Text(accessibilityLabel ?? help))
