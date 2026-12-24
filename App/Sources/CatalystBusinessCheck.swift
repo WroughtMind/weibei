@@ -759,7 +759,7 @@ enum CatalystBusinessCheck {
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
-            if scenario == "lookup" {
+            if scenario == "lookup" || scenario == "excerpt" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 store.interfaceLanguage = .chinese
                 store.appearanceStyle = .paperInk
@@ -787,6 +787,86 @@ enum CatalystBusinessCheck {
                     if let time = try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8), let start = Double(time) {
                         result["time_" + name] = Date().timeIntervalSince1970 - start
                     }
+                }
+                if scenario == "excerpt" {
+                    let courseID = try await store.openSampleCourse()
+                    let record = try unwrap(store.selectionRemarkRecords.first { $0.courseID == courseID && $0.documentAnchor?.pdf?.pageIndex == 1 }, "second page excerpt missing")
+                    let anchor = try unwrap(record.documentAnchor?.pdf, "missing page")
+                    let line = try unwrap(anchor.lineRects.first?.cgRect, "missing text range")
+                    let target = "weibei-source://excerpt/" + record.id.uuidString
+                    let original = try unwrap(store.selectedMaterialItem, "missing source PDF")
+                    let note = try unwrap(store.activeNoteItem, "missing sample note")
+                    let chat = try unwrap(store.createStudySession(courseID: courseID)?.id, "sample discussion")
+                    store.paneState.setDocumentPanes(reader: true, agent: true, notes: false)
+                    store.focus(.agent)
+                    store.associateStudySession(chat, with: [courseID])
+                    let message = AgentMessage(role: .assistant, text: "把光滑的曲线加起来，也能画出接近方波的图形。放大跳变处，会看到曲线高出了一小截。\n\n[回到第 2 页的原句](\(target))", source: nil)
+                    store.appendAgentMessage(AgentMessage(role:.user, text:"这段过冲可以在哪一页看到？",source:nil))
+                    store.appendAgentMessage(message)
+                    func pdf() -> ReaderPDFView? {
+                        first(ReaderPDFView.self, in:window) { ($0.document?.pageCount ?? 0) >= 2 && isVisible($0,in:window) }
+                    }
+                    func onOriginal() -> Bool {
+                        guard store.selectedMaterialItem?.id == original.id, store.excerptRevealRequest?.recordID == record.id,
+                              let reader = pdf(), let page = reader.document?.page(at:anchor.pageIndex) else { return false }
+                        let box=reader.convert(line, from:page)
+                        return !box.isEmpty && reader.bounds.insetBy(dx:-1,dy:-1).contains(box)
+                    }
+                    func chatLink() -> CGPoint? {
+                        guard let host=conversation(containing:message.id) else { return nil }
+                        for lbl in descendants(TextLabelView.self, in:host.view) where isVisible(lbl, in: window) {
+                            for run in lbl.layoutRuns(matching:.link) {
+                                guard SourceCitationPresentation.url(from:run.attributes[.link])?.absoluteString.lowercased()==target.lowercased() else { continue }
+                                let p=lbl.convert(CGPoint(x:run.rect.midX,y:lbl.bounds.height-run.rect.midY),to:window)
+                                if window.bounds.contains(p) { return p }
+                            }
+                        }
+                        return nil
+                    }
+                    try await until("chat renders the source link beside the sample PDF") { pdf()?.currentPage != nil && chatLink() != nil }
+                    pdf()?.goToFirstPage(nil)
+                    try await until("PDF starts on the first page") { pdf()?.currentPage == pdf()?.document?.page(at:0) }
+                    try mark("demo-start")
+                    try await until("capturing the actual source clicks") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                    try picture("excerpt-chat")
+                    let chatClick=try unwrap(chatLink(), "native source link moved")
+                    try await sendWorkspacePointer(to:chatClick,click:true)
+                    try await checkUntil("chat_original_source","tap on chat link reveals the marked words on page two") { onOriginal() }
+                    try picture("excerpt-origin")
+                    store.paneState.setDocumentPanes(reader:true,agent:false,notes:true)
+                    try require(store.openCourseNote(note.id,in:courseID),"restore note")
+                    let ed=try await waitEditorReady(store,noteID:note.id)
+                    try await until("notes pane is visible") { isVisible(ed,in:window) }
+                    store.focus(.notes)
+                    store.insertExcerptIntoCurrentNote(record)
+                    let selector = ".weibei-source-reference[data-source-reference='" + target + "']"
+                    let snippet = """
+                      (() => {const el=document.querySelector("\(selector)");if(!el)return null;
+                        el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+                        const rect=el.getClientRects()[0];return rect?[rect.x+rect.width/2,rect.y+rect.height/2,innerWidth,innerHeight]:null})()
+                    """
+                    func noteLink() async -> CGPoint? {
+                        guard let a=try? await ed.evaluateJavaScript(snippet) as? [NSNumber],a.count==4,a[2].doubleValue>0 else { return nil }
+                        let ratio=ed.bounds.width/a[2].doubleValue
+                        let p=CGPoint(x:a[0].doubleValue*ratio,y:a[1].doubleValue*ratio)
+                        return ed.bounds.contains(p) ? ed.convert(p,to:window) : nil
+                    }
+                    try await until("original identifier in note") { await noteLink() != nil }
+                    let file=try unwrap(store.resolvedLibraryURL(for:note),"note file unavailable")
+                    try check("excerpt_saved",try await flushNote(file,marker:target,requireSnapshot:true))
+                    store.excerptRevealRequest=nil
+                    pdf()?.goToFirstPage(nil)
+                    try await until("return to first page before the second click") { pdf()?.currentPage == pdf()?.document?.page(at:0) }
+                    let point=try unwrap(await noteLink(),"note link not on screen")
+                    result["note_click"]=[point.x,point.y]
+                    try picture("excerpt-note")
+                    try await sendWorkspacePointer(to:point,click:true)
+                    try await checkUntil("note_original_source","single click on saved note link reveals the exact marked words") { onOriginal() }
+                    try picture("excerpt-return")
+                    try mark("demo-stop")
+                    try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                    try write("diagnostic_passed")
+                    return exitIfRequested(0)
                 }
                 let local = try await store.createCourseInLibraryAsync(title: "信号与系统")
                 let distant = try await store.createCourseInLibraryAsync(title: "声音的记录")

@@ -14,7 +14,7 @@ case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknow
 if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=followup; fi
 if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=reading; fi
 if [[ "$SCENARIO" == conversation ]]; then SCENARIO=sample; fi
-if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=lookup; fi
+if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=excerpt; fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py
 node --test App/script/floating-label-check.test.mjs App/script/mermaid-measurement-observer.test.mjs App/script/mermaid-mounted-label-geometry.test.mjs
@@ -210,6 +210,12 @@ if scenario == 'sample':
     assert {'library_recovery', 'sample_entry_without_account', 'bilingual_sample_entry', 'read_along_without_account', 'wrote_and_saved_note'} <= focused['checks'].keys()
     if conversation_failure is not None: raise conversation_failure
     print('启动、双语空白三栏、试读与独立笔记保存检查通过。')
+    sys.exit(0)
+if scenario == 'excerpt':
+    focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['scenario'] == scenario
+    assert {'chat_original_source','excerpt_saved','note_original_source'} <= focused['checks'].keys()
+    print('实测聊天、保存的笔记用同一个摘录编号定位 PDF 原句。')
     sys.exit(0)
 if scenario == 'lookup':
     focused = verify(business_path, 'source', 'diagnostic_passed')
