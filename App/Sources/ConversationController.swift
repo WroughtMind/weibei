@@ -1188,6 +1188,15 @@ final class ConversationController: UIViewController, UICollectionViewDataSource
             _ = await store.prepare(unfinished, width: bodyWidth)
             try expect(trimmedCopy(unfinished.blocks[0]) == "**尚未闭合", "停止后没有恢复真实原文排版")
 
+            let equation = "$$x[n]=\\cos(2\\pi"
+            let inFlight = await preparedMessage("先看波形。\n\n" + equation, state: .streaming)
+            try expect(inFlight.blocks.count == 1 && inFlight.copyableText == "先看波形。" && inFlight.copyableMarkdown.hasSuffix(equation),
+                       "未完成的公式污染正文或原文丢失")
+            inFlight.state = .stopped
+            _ = await store.prepare(inFlight, width: bodyWidth)
+            try expect(inFlight.copyableText.contains(equation) && inFlight.copyableMarkdown.hasSuffix(equation),
+                       "中途停止后未恢复已收到的公式原文")
+
             let pending = await preparedMessage("[来源](https://example.", state: .streaming), prevOpen = store.openLink
             var openedPending = false
             store.openLink = { _, _ in openedPending = true }
