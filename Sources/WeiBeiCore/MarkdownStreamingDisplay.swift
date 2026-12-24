@@ -37,6 +37,15 @@ public enum MarkdownStreamingDisplay {
         return prefix + mend(tail)
     }
 
+    /// Preserve all received content on interruption. Only keep a display repair
+    /// that closes inline formatting, never a hidden fragment or a placeholder link.
+    public static func interruptedSource(_ text: String) -> String {
+        let repaired = source(text)
+        guard repaired != text, repaired.hasPrefix(text),
+              repaired.dropFirst(text.count).allSatisfy({ "*_`~".contains($0) }) else { return text }
+        return repaired
+    }
+
     private static func isPendingTableHeader(_ tail: String) -> Bool {
         guard tail.first == "|" else { return false }
         // Once the separator is valid, Markdown returns a Table instead of
