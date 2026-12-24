@@ -1812,7 +1812,14 @@ private struct QuestionText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         let font = UIFont.systemFont(ofSize: size * scale), color = WeiBeiNativePalette.ink(for: appearance)
-        guard view.text != text || view.font != font || view.textColor != color else { return }
+        let storage = view.textStorage
+        // Read the actual run. UITextView's typing color can change before the displayed text.
+        if storage.length > 0, storage.string == text, storage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont == font {
+            if storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor != color {
+                storage.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: storage.length))
+            }
+            return
+        }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = font.pointSize * 0.34
         paragraph.lineBreakMode = .byWordWrapping
@@ -1843,6 +1850,7 @@ private struct QuestionBubble: View {
             Group {
 #if targetEnvironment(macCatalyst)
                 QuestionText(text: text, size: size, appearance: store.appearanceMode)
+                    .transaction { $0.animation = nil }
 #else
                 Text(verbatim: text).weiBeiText(size).lineSpacing(size * 0.34)
                     .foregroundStyle(WeiBeiTheme.ink).textSelection(.enabled)
