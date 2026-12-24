@@ -196,6 +196,9 @@ struct NotePaneView: View {
                     NoteSaveNotice(session: store.noteEditingSession, reviewingConflict: $ui.reviewingConflict)
                         .id(store.activeNoteEditorDocumentID)
                     noteBody
+#if targetEnvironment(macCatalyst)
+                        .environment(\.documentHoverTitleScale, !showsPaneHeader && !railOnly ? titleScale : nil)
+#endif
                 }.opacity(railOnly ? 0 : 1).allowsHitTesting(!railOnly)
                 paneContentRail(label: store.ui("文稿目录", "Draft outline"), items: railItems, activeID: ui.activeRailID, store: store,
                                 railOnly: railOnly, width: geometry.size.width, topInset: showsPaneHeader ? 44 : 34) { item in

@@ -302,6 +302,23 @@ final class MarkdownWebView: WKWebView {
     var pasteImageFromClipboard: (() -> Bool)?, onWindowAttachment: (() -> Void)?
 #if targetEnvironment(macCatalyst)
     var passesVerticalScrollToSuperview = false { didSet { scrollView.isScrollEnabled = !passesVerticalScrollToSuperview } }
+    var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
+    private var appliedDocumentTop: CGFloat = 0
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateDocumentTop()
+    }
+
+    func updateDocumentTop(force: Bool = false) {
+        guard window != nil, !bounds.isEmpty else { return }
+        let top = CatalystPaneToolbarPlacement.documentTop(in: self, titleScale: titleScale)
+        guard top != appliedDocumentTop || (force && top > 0) else { return }
+        appliedDocumentTop = top
+        // Markdown scrolls inside #editor. An outer WKScrollView inset would
+        // create a second vertical scroll area and displace the selection.
+        evaluateJavaScript("document.getElementById('editor')?.style.setProperty('--weibei-document-top','\(top)px')")
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil { onWindowAttachment?() }
@@ -419,6 +436,7 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         configureReaderWebViewTransparency(view, transparent: true, topScrollEdges: true)
 #if targetEnvironment(macCatalyst)
         view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.titleScale = isCompactPreview ? nil : context.environment.documentHoverTitleScale
 #endif
         view.passesVerticalScrollToSuperview = isCompactPreview
         Self.applyWebAppearance(to: view, appearanceMode: appearanceMode)
@@ -458,6 +476,9 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         let c = context.coordinator, old = c.parent
         (c.parent, view.isHidden) = (self, hidesHostedDocument)
         (view as? MarkdownWebView)?.passesVerticalScrollToSuperview = isCompactPreview
+#if targetEnvironment(macCatalyst)
+        (view as? MarkdownWebView)?.titleScale = isCompactPreview ? nil : context.environment.documentHoverTitleScale
+#endif
         Self.applyWebAppearance(to: view, appearanceMode: appearanceMode)
         if !c.isReady, old.streamsMarkdownUpdates, !streamsMarkdownUpdates { c.pendingStreamingCompletion = true }
         else if streamsMarkdownUpdates { c.pendingStreamingCompletion = false }
@@ -736,6 +757,9 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
                 else { webMarkdown = parent.markdown }
             }
             setEditable(parent.isEditable)
+#if targetEnvironment(macCatalyst)
+            (webView as? MarkdownWebView)?.updateDocumentTop(force: true)
+#endif
             syncWebSettings(old: nil, accent: customAccent, reduceMotion: reduceMotion, textScale: textScale, typewriter: notesTypewriterMode)
             syncInteractiveState(forceMarks: true)
             runPendingCommandIfReady()

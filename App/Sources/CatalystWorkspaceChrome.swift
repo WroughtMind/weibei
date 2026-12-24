@@ -240,6 +240,10 @@ struct CatalystFullScreenToolbar: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var documentHoverTitleScale: CGFloat? = nil
+}
+
 struct CatalystPaneToolbarPlacement: ViewModifier {
     static let minimumGap: CGFloat = 12
 
@@ -250,6 +254,13 @@ struct CatalystPaneToolbarPlacement: ViewModifier {
         let toolbar = pane.workspaceToolbarOverlap(fullScreenHeight: pane.fullScreenToolbarHeight)
         let titleBottom = toolbar + minimumGap + PaneTitleMetrics.slipHeight(scale) + PaneTitleMetrics.height(scale)
         return max(view.safeAreaInsets.top, titleBottom - view.convert(view.bounds, to: pane).minY)
+    }
+
+    // Reserve space before the first line only. Never resize or scroll a
+    // document in response to the pointer revealing or hiding its controls.
+    static func documentTop(in view: UIView, titleScale: CGFloat?) -> CGFloat {
+        guard let titleScale, view.window != nil else { return 0 }
+        return contentInset(in: view, titleScale: titleScale) + minimumGap
     }
 
     @State private var overlap: CGFloat = 0
