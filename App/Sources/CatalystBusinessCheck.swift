@@ -1098,8 +1098,10 @@ enum CatalystBusinessCheck {
                 try await run([.press("import-destination"), .press("import-destination-back")])
                 try await waitForControl("import-destination")
                 try check("review_retained", store.confirmedFileImport?.additions == 2)
+                try await waitForControl("import-confirm")
+                result["review_before_return"] = ["key": String(sheet.isKeyWindow), "state": String(describing: store.confirmedFileImport?.stage), "focus": first(UIView.self, in: sheet) { $0.isFirstResponder }.map { String(describing: type(of: $0)) } ?? "none"]
                 _ = try await ui("new-line", "SceneWindow")
-                try await until("two source items available") {
+                try await checkUntil("return_confirms_import_after_destination", "two source items available") {
                     store.confirmedFileImport == nil && activeImportSheet() == nil && store.importedItems.count >= 2
                 }
                 try check("sources_preserved", try sources.allSatisfy { try Data(contentsOf: $0) == Data("本次\($0.deletingLastPathComponent().lastPathComponent)实验的记录和数据".utf8) })
@@ -1112,7 +1114,7 @@ enum CatalystBusinessCheck {
                 try await waitForControl("import-destination")
                 try picture("repeat", in: try unwrap(activeImportSheet()?.window, "second review"))
                 try check("repeat_both_existing", store.confirmedFileImport?.duplicateCount == 2 && store.confirmedFileImport?.additions == 0)
-                _ = try await ui("new-line", "SceneWindow")
+                try await run([.press("import-confirm")])
                 try await until("second review dismissed") { store.confirmedFileImport == nil && activeImportSheet() == nil }
                 try check("repeat_does_not_create_copy", Set(store.importedItems.map(\.id)) == imported)
                 try picture("noextra")

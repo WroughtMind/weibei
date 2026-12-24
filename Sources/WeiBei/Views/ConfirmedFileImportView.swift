@@ -466,6 +466,9 @@ extension WorkspaceStore {
 
 struct ConfirmedFileImportView: View {
     @State private var showsDestinations = false
+#if targetEnvironment(macCatalyst)
+    @FocusState private var reviewFocused: Bool
+#endif
     @EnvironmentObject private var store: WorkspaceStore
     @State private var creatingCourse = false
     @State private var measuredBodyHeight: CGFloat = 0
@@ -555,6 +558,18 @@ struct ConfirmedFileImportView: View {
                 if batch.stage == .reviewing {
                     dialogButton(store.ui("导入", "Import"), primary: true, shortcut: .defaultAction,
                                  disabled: batch.candidates.isEmpty || batch.destinationError != nil) { store.confirmFileImport() }
+                        .accessibilityIdentifier("import-confirm")
+#if targetEnvironment(macCatalyst)
+                        // The destination picker replaces the footer. Restore a local
+                        // Return target when the review controls are mounted again.
+                        .focusable().focused($reviewFocused)
+                        .onAppear { reviewFocused = true }
+                        .onKeyPress(keys: [.return], phases: .down) { key in
+                            guard key.modifiers.isEmpty, !batch.candidates.isEmpty, batch.destinationError == nil else { return .ignored }
+                            store.confirmFileImport()
+                            return .handled
+                        }
+#endif
                 }
             case .importing: dialogButton(store.ui("停止剩余导入", "Stop Remaining")) { store.stopConfirmedFileImport() }
             case .finished:
