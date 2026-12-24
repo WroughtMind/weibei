@@ -645,6 +645,124 @@ enum CatalystBusinessCheck {
 
         do {
             try mkdir(LabMetrics.directory)
+            if scenario == "lookup" {
+                UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
+                store.interfaceLanguage = .chinese
+                store.appearanceStyle = .paperInk
+                store.appearancePreference = .light
+                store.setInterfaceTextScale(.standard)
+                if store.courseLibraryRootURL == nil { store.bootstrapDefaultLibraryIfNeeded() }
+                store.paneState.setDocumentPanes(reader: false, agent: true, notes: false)
+                store.focus(.agent)
+                let mainID = try unwrap(store.createStudySession(courseID: nil)?.id, "missing study session")
+                store.setAgentProviderID(.custom)
+                store.updateAgentBaseURL(endpoint)
+                store.setAgentAuthMethod(.apiKey)
+                store.updateModelName("catalyst-local-check")
+                try require(AgentAccountService.shared.startAPIKeyLogin("catalyst-test-only", provider: .custom, baseURL: endpoint), "fixture credentials")
+                try await until("client connected to local service") { conversation()?.view.window != nil && AgentProviderReadiness.isReadyToChat(for: store) }
+                let window = try unwrap(conversation()?.view.window, "missing chat window")
+                try await until("main composer mounted") { first(Composer.self, in: window) { $0.bounds.height > 0 } != nil }
+                let composer = try unwrap(first(Composer.self, in: window) { $0.bounds.height > 0 }, "missing composer")
+                let path = LabMetrics.directory
+                func mark(_ name: String) throws { try Data().write(to: path.appendingPathComponent(name)) }
+                func picture(_ name: String, in target: UIWindow? = nil) throws {
+                    let target = target ?? window
+                    target.layoutIfNeeded()
+                    try snap(target, "onboarding-" + name + ".png")
+                    if let time = try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8), let start = Double(time) {
+                        result["time_" + name] = Date().timeIntervalSince1970 - start
+                    }
+                }
+                let local = try await store.createCourseInLibraryAsync(title: "信号与系统")
+                let distant = try await store.createCourseInLibraryAsync(title: "声音的记录")
+                store.activeCourseID = local
+                let question = AgentMessage(role: .user, text: "电影里的车轮为什么会倒转？\n这和采样频率有什么关系？", source: nil)
+                let final = AgentMessage(role: .assistant, text: "## 怎么避免看错方向？\n\n把采样频率提高到每秒 60 帧。车轮在相邻两帧间转过的角度变小，就更容易辨认它的方向。", source: nil)
+                let messages: [AgentMessage] = [
+                    question,
+                    .init(role: .assistant, text: "## 先看一根辐条\n\n电影记录的是一张张照片。把一根辐条涂成红色，只对比前后两帧里它的位置。\n\n假设两次曝光之间，红色辐条转过了 **350°**。从下一张照片看，它也可能向后转了 **10°**。\n\n两种解释对得上同一组画面。", source: nil),
+                    .init(role: .user, text: "那它什么时候看起来是静止的？", source: nil),
+                    .init(role: .assistant, text: "## 刚好转过一圈\n\n每秒拍 24 张照片，车轮也恰好每秒转 24 圈。每次曝光，红色辐条都出现在同一个位置。\n\n如果只看电影，你会以为它停住了。", source: nil),
+                    .init(role: .user, text: "如果慢一点，会看到什么？", source: nil),
+                    .init(role: .assistant, text: "每秒转 **23 圈** 的时候，每拍一次就差 1/24 圈才转满一周。连起来看，车轮每秒倒退一整圈。\n\n这也是一段高速运动看起来很慢的原因。", source: nil),
+                    .init(role: .user, text: "怎么拍才更容易分辨方向？", source: nil),
+                    final,
+                    .init(role: .user, text: "能用手机试试吗？", source: nil),
+                    .init(role: .assistant, text: "可以。用慢动作拍一只旋转的纸风车，先看每一帧，再每隔几帧看一次。", source: nil)
+                ]
+                let otherAnswer = AgentMessage(role: .assistant, text: "录音的采样频率决定了可以保留的频率上限。", source: nil)
+                let lesson = StudySession(title: "车轮旋转与帧率", relatedCourseIDs: [local], messageCount: messages.count)
+                let audio = StudySession(title: "复原录音的细节", relatedCourseIDs: [distant], messageCount: 1)
+                for (session, contents) in [(lesson, messages), (audio, [otherAnswer])] {
+                    let url = StudySessionMessageFile.fileURL(sessionID: session.id, in: store.workspaceDirectory)
+                    try mkdir(url.deletingLastPathComponent())
+                    try StudySessionMessageFile.encoder().encode(PersistedStudySessionMessages(sessionID: session.id, messages: contents)).write(to: url, options: .atomic)
+                    store.studySessions.append(session)
+                }
+                let draft = "画面闪烁的原因也一样吗？"
+                setComposer(composer, text: draft)
+                try await until("draft written") { store.composerDraft(for: mainID) == draft }
+                try mark("demo-start")
+                try await until("recording the real search surface") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-running").path) }
+                store.presentAllConversationsSearch()
+                try await until("the palette has focus") { first(UITextField.self, in: window) { $0.isFirstResponder } != nil }
+                try picture("lookup-open")
+                UIPasteboard.general.string = "采样频率"
+                _ = try await ui("select-all-and-paste", "SceneWindow")
+                func matches(scoped: Bool) async throws -> Bool {
+                    let data = try await ui("look-up-course-results", "SceneWindow")
+                    result[scoped ? "current" : "all"] = data
+                    return data["wheel"] as? Bool == true && data["sound"] as? Bool == !scoped && data["query"] as? Bool == true && data["waiting"] as? Bool == false
+                }
+                try await checkUntil("all_chats", "both titles in search results", seconds: 120) { try await matches(scoped: false) }
+                try picture("lookup-both")
+                try check("cold_search", [lesson.id,audio.id].allSatisfy { store.studySession(withID: $0)?.messages.isEmpty == true })
+                try await run([.press("scope", "当前课程")])
+                try await checkUntil("course_only", "only current course matches", seconds: 120) { try await matches(scoped: true) }
+                try picture("lookup-course")
+                _ = try await ui("new-line", "SceneWindow")
+                try await until("returned to the original chat") { !store.commandPalettePresented && store.activeStudySessionID == lesson.id }
+                func visibleHit(_ message: AgentMessage) -> Bool {
+                    guard store.chatSearch?.messageID == message.id, let controller = conversation(containing: message.id),
+                          let section = controller.messages.firstIndex(where: { $0.id == message.id.uuidString }) else { return false }
+                    let cv = controller.collection
+                    for path in cv.indexPathsForVisibleItems where path.section == section {
+                        guard let cell = cv.cellForItem(at: path) as? MessageCell else { continue }
+                        let viewport = cv.bounds.inset(by: .init(top: controller.flow.topInset, left: 0, bottom: 0, right: 0))
+                        if message.role == .user, let field = first(UITextView.self, in: cell, where: { $0.accessibilityIdentifier == "chat-question-text" }) {
+                            let bounds = field.convert(field.bounds, to: cv)
+                            if viewport.minY <= bounds.minY && bounds.maxY <= viewport.maxY && field.text == message.text { return true }
+                        }
+                        if let block = cell.body, let hit = block.firstMatch("采样频率") {
+                            let bounds = block.convert(hit, to: cv)
+                            if viewport.minY <= bounds.minY && bounds.maxY <= viewport.maxY { return true }
+                        }
+                    }
+                    return false
+                }
+                try await checkUntil("go_to_first", "matching question visible in history") { visibleHit(question) }
+                try require(store.chatSearch?.messageIDs == [question.id, final.id], "wrong matched message ids")
+                try picture("lookup-first")
+                let y = conversation()?.collection.contentOffset.y ?? 0
+                try await run([.press("forward", "下一条匹配消息")])
+                try await checkUntil("go_to_next", "the matched sentence of the final answer is visible") { visibleHit(final) }
+                let nextY = conversation()?.collection.contentOffset.y ?? 0
+                result["move"] = Double(nextY - y)
+                try require(nextY > y, "the next search match did not scroll")
+                try picture("lookup-next")
+                try await run([.press("back", "上一条匹配消息")])
+                try await checkUntil("go_back", "the question is visible again") { visibleHit(question) }
+                try picture("lookup-back")
+                try await run([.press("close", "结束查找")])
+                try await until("no active chat search") { store.chatSearch == nil }
+                try check("close_preserves_context", store.activeStudySessionID == lesson.id && store.messages.map(\.id) == messages.map(\.id))
+                try check("draft_still_present", store.composerDraft(for: mainID) == draft && store.studySession(withID: audio.id)?.messages.isEmpty == true)
+                try mark("demo-stop")
+                try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                try write("diagnostic_passed")
+                return exitIfRequested(0)
+            }
             if scenario == "followup" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 store.interfaceLanguage = .chinese

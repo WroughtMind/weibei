@@ -106,6 +106,16 @@ final class OnboardingUITests: XCTestCase {
             currentRequest = action + " " + id + " " + token
             var response: [String: Any] = ["token": token]
             switch action {
+            case "look-up-course-results":
+                func includes(_ node: any XCUIElementSnapshot, _ text: String) -> Bool {
+                    if node.label.contains(text) || (node.value as? String)?.contains(text) == true { return true }
+                    return node.children.contains { includes($0, text) }
+                }
+                let root = try app.snapshot()
+                response["wheel"] = includes(root, "车轮旋转与帧率")
+                response["sound"] = includes(root, "复原录音的细节")
+                response["query"] = includes(root, "采样频率")
+                response["waiting"] = includes(root, "正在搜索") || includes(root, "正在索引")
             case "check-disambiguation":
                 func containsTitle(_ snapshot: any XCUIElementSnapshot, title: String) -> Bool {
                     if snapshot.elementType == .staticText && (snapshot.label.contains(title) || (snapshot.value as? String)?.contains(title) == true) { return true }

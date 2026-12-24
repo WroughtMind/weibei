@@ -13,6 +13,7 @@ case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknow
 # Dedicated follow-up on the Intel lane. ARM retains the document workflow.
 if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=followup; fi
 if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=sample; fi
+if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=lookup; fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py
 node --test App/script/floating-label-check.test.mjs App/script/mermaid-measurement-observer.test.mjs App/script/mermaid-mounted-label-geometry.test.mjs
@@ -201,6 +202,12 @@ if scenario == 'sample':
     assert {'library_recovery', 'sample_entry_without_account', 'bilingual_sample_entry', 'read_along_without_account', 'wrote_and_saved_note'} <= focused['checks'].keys()
     if conversation_failure is not None: raise conversation_failure
     print('启动、双语空白三栏、试读与独立笔记保存检查通过。')
+    sys.exit(0)
+if scenario == 'lookup':
+    focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['scenario'] == scenario
+    assert {'cold_search','all_chats','course_only','go_to_first','go_to_next','go_back','close_preserves_context','draft_still_present'} <= focused['checks'].keys()
+    print('在真实客户端查两门课，按范围切换，打开未加载的讨论并逐次核对屏幕上的匹配原句、关闭和原草稿。')
     sys.exit(0)
 if scenario == 'followup':
     focused = verify(business_path, 'source', 'diagnostic_passed')
