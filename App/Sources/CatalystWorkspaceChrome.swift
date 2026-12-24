@@ -4,7 +4,6 @@ import WeiBeiCore
 
 private extension UIView {
     var nearestViewController: UIViewController? { sequence(first: self as UIResponder, next: { $0.next }).dropFirst().compactMap { $0 as? UIViewController }.first }
-    func ancestor<T: UIView>(of type: T.Type) -> T? { superview.flatMap { sequence(first: $0, next: \.superview).compactMap { $0 as? T }.first } }
     func workspaceToolbarOverlap(fullScreenHeight: CGFloat) -> CGFloat {
         guard let window, let scene = window.windowScene, scene.titlebar?.toolbar != nil else { return 0 }
         let bottom = scene.isFullScreen ? max(window.safeAreaInsets.top, fullScreenHeight) : window.safeAreaInsets.top
