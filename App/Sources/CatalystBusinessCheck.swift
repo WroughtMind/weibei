@@ -778,7 +778,7 @@ enum CatalystBusinessCheck {
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
-            if scenario == "lookup" || scenario == "excerpt" || scenario == "sources" {
+            if scenario == "lookup" || scenario == "excerpt" || scenario == "sources" || scenario == "memory" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 store.interfaceLanguage = .chinese
                 store.appearanceStyle = .paperInk
@@ -806,6 +806,75 @@ enum CatalystBusinessCheck {
                     if let time = try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8), let start = Double(time) {
                         result["time_" + name] = Date().timeIntervalSince1970 - start
                     }
+                }
+                if scenario == "memory" {
+                    let course = try await store.createCourseInLibraryAsync(title: "信号与系统")
+                    let original = AgentMessage(role: .user, text: "相邻两帧里，怎么确认辐条到底转了几圈？", source: nil)
+                    let answer = AgentMessage(role: .assistant, text: "只看这两帧，无法区分相差整圈的转动。要判断圈数，可以增加采样频率，或者先知道转速上限。", source: nil)
+                    var messages = [original, answer]
+                    for i in 1...12 {
+                        messages.append(.init(role:.user, text:"第 \(i) 次实验的相机每秒拍 \(i*10) 帧，时间间隔是多少？",source:nil))
+                        messages.append(.init(role:.assistant, text:"两帧之间相隔 1/\(i*10) 秒。比较这一段时间内辐条转过的角度。",source:nil))
+                    }
+                    let session = StudySession(title:"车轮转动的圈数",relatedCourseIDs:[course],messageCount:messages.count)
+                    let file=StudySessionMessageFile.fileURL(sessionID:session.id,in:store.workspaceDirectory)
+                    try mkdir(file.deletingLastPathComponent())
+                    try StudySessionMessageFile.encoder().encode(PersistedStudySessionMessages(sessionID: session.id,messages: messages)).write(to:file,options:.atomic)
+                    store.studySessions.append(session)
+                    let target = LearningMemoryEntry(kind: .confusion, text:"相邻两帧之间可能藏着整圈，好奇如何确定转动方向。", evidence:"辐条的旋转", origin:.agentInference, sessionID:session.id,messageID:original.id)
+                    let unrelated = LearningMemoryEntry(kind:.confusion,text:"课前先复习声音的传播速度。", evidence:"回声", origin:.userStatement)
+                    store.learningMemoryStates = [.init(scope:.course(course),revision:1,entries:[unrelated,target])]
+                    let location = CourseMemoryLocation(courseID:course,entryID:target.id,search:"整圈")
+                    func scan(_ name:String) async throws -> [String:Any] {
+                        let response = try await ui("memory-labels","SceneWindow")
+                        result["labels_" + name] = response
+                        return response
+                    }
+                    func filtered(_ response:[String:Any]) -> Bool {
+                        response["visible"] as? Bool == true && response["other"] as? Bool == false &&
+                        response["source"] as? Bool == true && response["manual"] as? Bool != true
+                    }
+                    func originalOnScreen() -> Bool {
+                        guard let controller = conversation(containing: original.id),
+                              let section = controller.messages.firstIndex(where: { $0.id == original.id.uuidString }) else { return false }
+                        let cv = controller.collection
+                        for path in cv.indexPathsForVisibleItems where path.section == section {
+                            guard let cell = cv.cellForItem(at:path) as? MessageCell,
+                                  let field = first(UITextView.self,in:cell,where:{ $0.accessibilityIdentifier == "chat-question-text" }) else { continue }
+                            let frame = field.convert(field.bounds,to:cv)
+                            result["original_y"] = [frame.minY-cv.bounds.minY,frame.maxY-cv.bounds.minY,controller.flow.topInset]
+                            return field.text == original.text && frame.minY >= cv.bounds.minY + controller.flow.topInset && frame.maxY <= cv.bounds.maxY
+                        }
+                        return false
+                    }
+                    store.showCourseMemory(location)
+                    try await waitForControl("learning-memory-open-source")
+                    try mark("demo-start")
+                    try await until("capturing course source") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-running").path) }
+                    let initial = try await scan("initial")
+                    try picture("memory-filter")
+                    try check("memory_source_and_filter",filtered(initial))
+                    _ = try await ui("click-control-center","learning-memory-open-source")
+                    try await checkUntil("original_message_visible","original question on screen and return path retained") {
+                        !store.courseWorkspacePresented && store.memoryReturnLocation == location &&
+                        store.activeStudySessionID == session.id && originalOnScreen()
+                    }
+                    try picture("memory-question")
+                    _ = try await ui("click-control-center","course-action",value:"返回学习记忆")
+                    try await waitForControl("learning-memory-open-source")
+                    let again = try await scan("return")
+                    try picture("memory-return")
+                    try check("filter_and_entry_restored",filtered(again) && store.courseMemoryLocation == location && store.memoryReturnLocation == nil)
+                    store.deleteStudySession(session.id)
+                    try await until("sample session removed") { !store.studySessions.contains { $0.id == session.id } }
+                    let missing = try await scan("deleted")
+                    try picture("memory-deleted")
+                    try check("deleted_has_no_source_link",missing["unavailable"] as? Bool == true && missing["link"] as? Bool == false &&
+                              missing["manual"] as? Bool == false && missing["visible"] as? Bool == true)
+                    try mark("demo-stop")
+                    try await until("memory clip saved") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-done").path) }
+                    try write("diagnostic_passed")
+                    return exitIfRequested(0)
                 }
                 if scenario == "sources" {
                     let course = try await store.openSampleCourse()

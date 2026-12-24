@@ -12,7 +12,7 @@ fi
 case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknown diagnostic scenario' >&2; exit 2 ;; esac
 # Dedicated follow-up on the Intel lane. ARM retains the document workflow.
 if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=followup; fi
-if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=reading; fi
+if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=memory; fi
 if [[ "$SCENARIO" == conversation ]]; then SCENARIO=sample; fi
 if [[ "$SCENARIO" == picker && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=sources; fi
 if [[ "$SCENARIO" == toolbar && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=scale; fi
@@ -213,6 +213,12 @@ if scenario == 'sample':
     if conversation_failure is not None: raise conversation_failure
     assert {'disconnected_course_has_reconnect_not_delete','english_course_menu','no_destructive_action_in_recovery','reconnected_same_note_and_excerpts','menu_restored_after_reconnect'} <= focused['checks'].keys()
     print('启动、双语空白三栏、试读、独立笔记与断开课程的重连检查通过。')
+    sys.exit(0)
+if scenario == 'memory':
+    focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['scenario'] == scenario
+    assert {'memory_source_and_filter','original_message_visible','filter_and_entry_restored','deleted_has_no_source_link'} <= focused['checks'].keys()
+    print('在实际界面从筛选后的学习记忆回到首条消息，再回到原筛选，删除示例来源后检查标记。')
     sys.exit(0)
 if scenario == 'sources':
     focused = verify(business_path, 'source', 'diagnostic_passed')

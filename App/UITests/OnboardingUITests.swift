@@ -116,6 +116,19 @@ final class OnboardingUITests: XCTestCase {
             currentRequest = action + " " + id + " " + token
             var response: [String: Any] = ["token": token]
             switch action {
+            case "memory-labels":
+                var texts = [String](), linked = false
+                func read(_ node: any XCUIElementSnapshot) {
+                    texts.append(node.label)
+                    if let value = node.value as? String { texts.append(value) }
+                    if node.identifier == "learning-memory-open-source" { linked = true }
+                    node.children.forEach { read($0) }
+                }
+                read(try app.snapshot())
+                for (key,word) in ["visible":"之间可能藏着整圈", "other":"复习声音的传播速度","source":"车轮转动的圈数", "manual":"用户维护","unavailable":"原对话不可用"] {
+                    response[key] = texts.contains { $0.contains(word) }
+                }
+                response["link"] = linked
             case "look-up-course-results":
                 func includes(_ node: any XCUIElementSnapshot, _ text: String) -> Bool {
                     if node.label.contains(text) || (node.value as? String)?.contains(text) == true { return true }
