@@ -228,9 +228,13 @@ struct CourseWorkspaceView: View {
     }
 
     private func reconnectMessage(_ course: Course) -> String {
-        let location = [store.courseLibraryRootPath, course.sourceRootRelativePath].compactMap { $0 }.joined(separator: "/")
-        return store.ui("课程记录已保留。请接回磁盘或在访达中将原文件夹放回资料库，再点「重新连接」。\n\(location)",
-                        "Your course record is safe. Reconnect the drive or return the original folder to the library in Finder, then choose Reconnect.\n\(location)")
+        // Finder can reveal an available library. Keep the stored path when the
+        // volume itself is unavailable, so it can still be identified.
+        let library = store.courseLibraryRootURL?.lastPathComponent ?? store.courseLibraryRootPath
+        let folder = course.sourceRootRelativePath ?? course.title
+        let location = [library, folder].compactMap { $0 }.joined(separator: " › ")
+        return store.ui("课程记录已保留。请接回磁盘，或把原文件夹放回下方位置，再点「重新连接」。\n\n\(location)",
+                        "Your course record is safe. Reconnect the drive or return the original folder to this location, then choose Reconnect.\n\n\(location)")
     }
 
     private func reconnect(_ course: Course) {
