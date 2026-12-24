@@ -555,6 +555,48 @@ final class ConfirmedFileImportTests: XCTestCase {
         XCTAssertEqual(try directoryContents(f.commonMaterials), ["同名.txt"])
     }
 
+    func testRepeatedImportMatchesRenamedCopyAndChecksItsBytesAgainAtConfirmation() throws {
+        let f = try makeFixture()
+        let a = try f.writeOutside("声学/实验记录.txt", "声波")
+        let b = try f.writeOutside("光学/实验记录.txt", "光波")
+        prepareAndWait([a, b], in: f.store)
+        confirmAndWaitIdle(in: f.store)
+
+        let second = f.commonMaterial("实验记录 2.txt")
+        prepareAndWait([a, b], in: f.store)
+        XCTAssertEqual(f.store.confirmedFileImport?.candidates.map(\.disposition), [.duplicate, .duplicate])
+        XCTAssertEqual(f.store.confirmedFileImport?.candidates.last?.existingCopy?.lastPathComponent, "实验记录 2.txt")
+        confirmAndWaitIdle(in: f.store)
+        XCTAssertEqual(Set(try directoryContents(f.commonMaterials)), ["实验记录.txt", "实验记录 2.txt"])
+
+        prepareAndWait([b], in: f.store)
+        try Data("手工改动".utf8).write(to: second, options: .atomic)
+        confirmAndWaitIdle(in: f.store)
+        XCTAssertEqual(try Data(contentsOf: second), Data("手工改动".utf8))
+        XCTAssertEqual(try Data(contentsOf: f.commonMaterial("实验记录 3.txt")), Data("光波".utf8))
+        XCTAssertEqual(try Data(contentsOf: a), Data("声波".utf8))
+        XCTAssertEqual(try Data(contentsOf: b), Data("光波".utf8))
+    }
+
+    func testNumberedCopiesHandleGapsAndIgnoreSymlinksOrUnrelatedNames() throws {
+        let f = try makeFixture()
+        let source = try f.writeOutside("实验记录.txt", "光波")
+        let original = f.commonMaterial("实验记录.txt")
+        try Data("声波".utf8).write(to: original)
+        try FileManager.default.createSymbolicLink(at: f.commonMaterial("实验记录 2.txt"), withDestinationURL: source)
+        try Data("光波".utf8).write(to: f.commonMaterial("实验记录 001.txt"))
+        let missing = WorkspaceStore.makeConfirmedFileImportPlan(urls: [source], destination: f.commonMaterials, markdownOnly: false)
+        XCTAssertEqual(missing.candidates.first?.disposition, .conflict(suggestedFileName: "实验记录 3.txt"))
+        let later = f.commonMaterial("实验记录 4.txt")
+        try Data("光波".utf8).write(to: later)
+        prepareAndWait([source], in: f.store)
+        XCTAssertEqual(f.store.confirmedFileImport?.candidates.first?.disposition, .duplicate)
+        try FileManager.default.removeItem(at: later)
+        confirmAndWaitIdle(in: f.store)
+        XCTAssertEqual(try Data(contentsOf: f.commonMaterial("实验记录 3.txt")), Data("光波".utf8))
+        XCTAssertEqual(try Data(contentsOf: original), Data("声波".utf8))
+    }
+
     func testDuplicateSourceImportsWhenEarlierSourceDisappearsAfterReview() throws {
         let f = try makeFixture()
         let content = Data("same".utf8)
