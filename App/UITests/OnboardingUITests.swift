@@ -261,6 +261,10 @@ final class OnboardingUITests: XCTestCase {
                     throw DriverFailure(errorDescription: "The system PDF save dialog did not select the requested folder")
                 }
                 confirm.click()
+            case "append-note":
+                app.typeKey(.downArrow, modifierFlags: .command)
+                app.typeKey(.return, modifierFlags: [])
+                app.typeKey("v", modifierFlags: .command)
             case "select-all-and-paste":
                 app.typeKey("a", modifierFlags: .command)
                 app.typeKey("v", modifierFlags: .command)

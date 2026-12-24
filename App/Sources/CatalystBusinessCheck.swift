@@ -770,7 +770,7 @@ enum CatalystBusinessCheck {
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
-            if scenario == "conversation" {
+            if scenario == "conversation" || scenario == "sample" {
                 let path = LabMetrics.directory
                 func mark(_ name: String) throws { try Data().write(to: path.appendingPathComponent(name)) }
                 store.interfaceLanguage = .chinese
@@ -795,6 +795,62 @@ enum CatalystBusinessCheck {
                 try await waitForControl("empty-workspace-entry-doc")
                 try await waitForControl("empty-workspace-entry-notes")
                 try picture("launcher")
+                if scenario == "sample" {
+                    try await run([.press("empty-workspace-entry-doc")])
+                    try await until("reader shows the sample course entry") {
+                        store.showReader && !store.showAgent && !store.showNotes
+                    }
+                    try await waitForControl("open-sample-course")
+                    try picture("empty-reader")
+                    try check("sample_entry_without_account", !store.settingsPresented && !AgentProviderReadiness.isConfigured(for: store) && store.courses.isEmpty)
+                    store.paneState.setDocumentPanes(reader: true, agent: true, notes: true)
+                    try await until("three panes before configuring anything") {
+                        visiblePanes(in: window).count == 3 && first(Composer.self, in: window) { $0.bounds.width > 0 } != nil
+                    }
+                    try await waitForControl("open-sample-course")
+                    try picture("empty-trio")
+                    for (lang, label) in [(WeiBeiInterfaceLanguage.english, "sample course"), (.chinese, "示例课")] {
+                        store.interfaceLanguage = lang
+                        try await until("visible localized sample action") {
+                            let entry = try await el("open-sample-course", ready: true)
+                            return isReady(entry) && entry?["label"]?.contains(label) == true
+                        }
+                        try picture("empty-" + lang.rawValue)
+                    }
+                    try check("bilingual_sample_entry", !store.settingsPresented && visiblePanes(in: window).count == 3)
+                    try await run([.press("open-sample-course")])
+                    try await until("example materials and notebook visible", seconds: 55) {
+                        store.registeredSampleCourse != nil && store.activeNoteItemID != nil &&
+                        store.showNotes && store.showReader && !store.showAgent &&
+                        first(PDFView.self, in: window) { $0.currentPage != nil && isVisible($0, in: window) } != nil
+                    }
+                    let course = try unwrap(store.registeredSampleCourse, "sample not registered")
+                    let note = try unwrap(store.courseNotes(in: course.id).first { $0.id == store.activeNoteItemID }, "no active sample notebook")
+                    let ed = try await waitEditorReady(store, noteID: note.id)
+                    try await until("sample note contents are visible") {
+                        (try? await ed.evaluateJavaScript("document.querySelector('.ProseMirror').innerText.includes('傅里叶')") as? Bool) == true
+                    }
+                    try check("read_along_without_account", !store.settingsPresented && !AgentProviderReadiness.isConfigured(for: store) &&
+                              store.courseMaterials(in: course.id).contains(where: { $0.id == store.selectedItemID }))
+                    try picture("sample")
+                    store.focus(.notes)
+                    try await until("note entry has keyboard focus") {
+                        (try? await ed.evaluateJavaScript("document.hasFocus() && document.activeElement?.isContentEditable === true") as? Bool) == true
+                    }
+                    let sentence = "我的理解：不同频率的正弦波可以叠加出更复杂的波形。"
+                    UIPasteboard.general.string = sentence
+                    _ = try await ui("append-note", "SceneWindow")
+                    try await until("sample contains the added observation") {
+                        (try? await ed.evaluateJavaScript("document.querySelector('.ProseMirror').innerText.includes('不同频率的正弦波')") as? Bool) == true
+                    }
+                    let file = try unwrap(store.resolvedLibraryURL(for: note), "sample notebook not saved")
+                    try check("wrote_and_saved_note", try await flushNote(file, marker: sentence, requireSnapshot: true))
+                    try picture("sample-written")
+                    try mark("demo-stop")
+                    try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
+                    try write("diagnostic_passed")
+                    return exitIfRequested(0)
+                }
                 try await run([.press("empty-workspace-entry-chat")])
                 try await until("opening new chat") {
                     conversation()?.view.window != nil && first(Composer.self, in: window) != nil

@@ -12,6 +12,7 @@ fi
 case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknown diagnostic scenario' >&2; exit 2 ;; esac
 # Dedicated follow-up on the Intel lane. ARM retains the document workflow.
 if [[ "$SCENARIO" == business && "$WEIBEI_TARGET_ARCH" == x86_64 ]]; then SCENARIO=followup; fi
+if [[ "$SCENARIO" == conversation && "$WEIBEI_TARGET_ARCH" == arm64 ]]; then SCENARIO=sample; fi
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"
 python3 App/script/business-server.test.py
 node --test App/script/floating-label-check.test.mjs App/script/mermaid-measurement-observer.test.mjs App/script/mermaid-mounted-label-geometry.test.mjs
@@ -24,7 +25,7 @@ save_evidence() {
     touch "$CHECK_SUPPORT/Results/demo-stop"
     for _ in {1..35}; do [[ ! -f "$CHECK_SUPPORT/Results/demo-done" ]] || break; sleep 0.2; done
   fi
-  for asset in demo-clip.mp4 demo-chat.png demo-settings.png demo-stream.png demo-copy.png demo-copiedquestion.png demo-copyfailure.png demo-followup.png demo-panes.png demo-floating.png demo-formula.png demo-question.png demo-restored.png demo-table.png demo-overflow.png demo-reading.png demo-remember.png demo-chat-dark.png demo-stop.png demo-note.png demo-bubble.png demo-switch.png demo-released.png demo-scale.png demo-reordered.png demo-return.png demo-pdfselection.png demo-lesson.png demo-pasted.png demo-search.png demo-export.png demo-lastpage.png; do
+  for asset in demo-clip.mp4 demo-chat.png demo-settings.png demo-stream.png demo-copy.png demo-copiedquestion.png demo-copyfailure.png demo-followup.png demo-panes.png demo-floating.png demo-formula.png demo-question.png demo-restored.png demo-table.png demo-overflow.png demo-reading.png demo-remember.png demo-chat-dark.png demo-settled-night.png demo-theme-reflow.png demo-stop.png demo-note.png demo-bubble.png demo-switch.png demo-released.png demo-scale.png demo-reordered.png demo-return.png demo-pdfselection.png demo-lesson.png demo-pasted.png demo-search.png demo-export.png demo-lastpage.png; do
     [[ ! -f "${CHECK_SUPPORT:-$CHECK_DIR}/Results/$asset" ]] || cp "$CHECK_SUPPORT/Results/$asset" "App/Evidence/ci-$asset"
   done
   if [[ -n "${record_pid:-}" ]]; then kill "$record_pid" 2>/dev/null || true; fi
@@ -193,6 +194,13 @@ if scenario == 'conversation':
     if conversation_failure is not None:
         raise conversation_failure
     print('首次建立与恢复、连接重试、设置、反馈与同名导入实测通过。')
+    sys.exit(0)
+if scenario == 'sample':
+    focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['scenario'] == scenario
+    assert {'library_recovery', 'sample_entry_without_account', 'bilingual_sample_entry', 'read_along_without_account', 'wrote_and_saved_note'} <= focused['checks'].keys()
+    if conversation_failure is not None: raise conversation_failure
+    print('启动、双语空白三栏、试读与独立笔记保存检查通过。')
     sys.exit(0)
 if scenario == 'followup':
     focused = verify(business_path, 'source', 'diagnostic_passed')
