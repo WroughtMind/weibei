@@ -133,6 +133,49 @@ final class WriteGateSafetyTests: XCTestCase {
         let content = try String(contentsOf: renamedURL, encoding: .utf8)
         XCTAssertTrue(content.contains("# 新标题"), "改名后正文抬头应更新：\(content)")
         XCTAssertTrue(content.contains("正文"))
+
+        let renamed = try XCTUnwrap(f.store.importedItems.first { $0.id == item.id })
+        let membership = try XCTUnwrap(f.store.uniqueCourseOwnedMembershipIndex(itemID: item.id, courseID: courseID))
+        XCTAssertEqual(f.store.courseItemMemberships[membership].courseRelativePath, renamed.storage.relativePath)
+        XCTAssertEqual(f.store.resolvedLibraryURL(for: renamed), renamedURL)
+        f.store.persistNote(content + "\n继续编辑", for: renamed)
+        XCTAssertEqual(try String(contentsOf: renamedURL, encoding: .utf8), content + "\n继续编辑")
+    }
+
+    func testCommonNoteFollowsHeadingAcrossSaveAndReopen() async throws {
+        let f = try makeFixture("weibei-heading-rename")
+        let source = f.base.appendingPathComponent("声音与距离.md")
+        let original = "# 声音与距离\n\n原文"
+        try original.write(to: source, atomically: true, encoding: .utf8)
+        let imported: [StudyItem] = await withCheckedContinuation { continuation in
+            f.store.importFiles([source], selectsFirstImportedItem: false, markdownAsNotes: true) {
+                continuation.resume(returning: $0)
+            }
+        }
+        let note = try XCTUnwrap(imported.first)
+        let before = try XCTUnwrap(f.store.resolvedLibraryURL(for: note))
+        XCTAssertTrue(f.store.openCourseNote(note.id))
+        waitForCourseNoteLoad(f.store, itemID: note.id)
+        XCTAssertEqual(f.store.noteText, original)
+        await f.store.persistNoteAsync(original + "\n第一版", for: note)
+        let changed = "# 距离测量记录\n\n第二版"
+        await f.store.persistNoteAsync(changed, for: note)
+        let renamed = try XCTUnwrap(f.store.importedItems.first { $0.id == note.id })
+        let after = before.deletingLastPathComponent().appendingPathComponent("距离测量记录.md")
+        XCTAssertEqual(f.store.resolvedLibraryURL(for: renamed), after)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: before.path))
+        let latest = changed + "\n第三版"
+        await f.store.persistNoteAsync(latest, for: renamed)
+        let saved = await f.store.persistWorkspaceNow()
+        XCTAssertTrue(saved)
+
+        let reopened = WorkspaceStore(workspaceDirectory: f.base.appendingPathComponent("workspace", isDirectory: true),
+                                      startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        let restored = try XCTUnwrap(reopened.importedItems.first { $0.id == note.id })
+        let restoredURL = try XCTUnwrap(reopened.resolvedLibraryURL(for: restored))
+        XCTAssertEqual(restoredURL, after)
+        XCTAssertEqual(try String(contentsOf: restoredURL, encoding: .utf8), latest)
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), original)
     }
 
     func testRetryRestoredPendingWritesRoutesThroughGate() throws {
