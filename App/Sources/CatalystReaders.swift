@@ -47,7 +47,7 @@ private extension UITextView {
     private var original: CGFloat = 0
     private var applied: CGFloat?
 
-    func update(_ scroll: UIScrollView, titleScale: CGFloat?, leadingPageVisible: Bool = false) {
+    func update(_ scroll: UIScrollView, titleScale: CGFloat?, leadingPageAtEdge: Bool = false) {
         guard scroll.window != nil, !scroll.bounds.isEmpty, titleScale != nil || applied != nil else { return }
         if target !== scroll || scroll.contentInset.top != applied {
             target = scroll
@@ -56,13 +56,18 @@ private extension UITextView {
         let systemInset = scroll.adjustedContentInset.top - scroll.contentInset.top
         let clearance = CatalystPaneToolbarPlacement.documentTop(in: scroll, titleScale: titleScale)
         let top = max(original, clearance - systemInset)
-        guard scroll.contentInset.top != top else { return }
-        let atStart = leadingPageVisible || scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1
-        applied = top
-        scroll.contentInset.top = top
-        if atStart && !scroll.isTracking && !scroll.isDragging && !scroll.isDecelerating && !scroll.isZooming {
-            scroll.contentOffset.y = -scroll.adjustedContentInset.top
+        let changed = scroll.contentInset.top != top
+        let wasAtStart = scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1
+        if changed {
+            applied = top
+            scroll.contentInset.top = top
         }
+        // PDFKit can reset the position to the page edge without changing
+        // the inset. Correct that placement, never an in-progress scroll.
+        guard (changed && wasAtStart) || (leadingPageAtEdge && titleScale != nil),
+              !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating, !scroll.isZooming else { return }
+        let start = -scroll.adjustedContentInset.top
+        if abs(scroll.contentOffset.y - start) > 1 { scroll.contentOffset.y = start }
     }
 }
 
@@ -80,6 +85,8 @@ final class ReaderPDFView: PDFView {
     var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
     private let margin = ReadingTopMargin()
     private var marginUpdateScheduled = false
+    private weak var pageScroll: UIScrollView?
+    private var pagePosition: NSKeyValueObservation?
     var ocrTextHit: ((CGPoint) -> UIView?)?, onOCRInteraction: (() -> Void)?
     var reportCurrentSelection: (() -> Void)?, onUserScroll: (() -> Void)?, handleTapInDocument: (() -> Void)?
     var handleAskUnderlineHover: ((CGPoint) -> Void)?, handleAskUnderlineClick: ((CGPoint) -> Bool)?, onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
@@ -134,11 +141,22 @@ final class ReaderPDFView: PDFView {
             marginUpdateScheduled = false
             guard let scroll = documentView?.ancestor(of: UIScrollView.self), scroll.isDescendant(of: self),
                   let doc = document, doc.pageCount > 0, let currentPage else { return }
-            // PDFKit scrolls to the page boundary on open. The scroll offset
-            // can be positive even though the entire leading edge is visible.
+            if pageScroll !== scroll {
+                pageScroll = scroll
+                // Opening a document can move from the reserved start to the
+                // PDF page after layout. Ignore ordinary scrolling and zoom.
+                pagePosition = scroll.observe(\.contentOffset, options: [.old, .new]) { [weak self] view, change in
+                    guard let from = change.oldValue?.y, let to = change.newValue?.y, from <= 0, to >= 0, to > from else { return }
+                    MainActor.assumeIsolated {
+                        guard !view.isTracking, !view.isDragging, !view.isDecelerating, !view.isZooming else { return }
+                        self?.schedulePageMarginUpdate()
+                    }
+                }
+            }
             let leadingPage = displayMode == .singlePage || doc.index(for: currentPage) == 0
             let pageTop = convert(currentPage.bounds(for: displayBox), from: currentPage).minY
-            margin.update(scroll, titleScale: titleScale, leadingPageVisible: leadingPage && pageTop >= bounds.minY - 1)
+            let atPageEdge = leadingPage && abs(pageTop - bounds.minY) <= 1
+            margin.update(scroll, titleScale: titleScale, leadingPageAtEdge: atPageEdge)
         }
     }
     override func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
