@@ -1114,9 +1114,9 @@ enum CatalystBusinessCheck {
                     result[keyCheck + "_focus"] = bar.isFirstResponder
                     try write("running")
                     do {
-                        try require(bridge.postWorkspaceArrowForCheck(left: true), "left arrow not posted")
+                        _ = try await ui("left-arrow", "SceneWindow")
                         try await until("left arrow moves selected surface", seconds: 4) { item.contentOffset.x < end - 1 }
-                        try require(bridge.postWorkspaceArrowForCheck(left: false), "right arrow not posted")
+                        _ = try await ui("right-arrow", "SceneWindow")
                         try await until("right arrow restores last term or column", seconds: 4) { item.contentOffset.x >= end - 1 }
                         try check(keyCheck, true)
                     } catch {
@@ -1271,7 +1271,7 @@ enum CatalystBusinessCheck {
                 let composer = try unwrap(first(Composer.self, in: window), "missing input")
                 let question = "电影里的车轮为什么会倒转？请用采样解释一下。"
                 setComposer(composer, text: question)
-                try await until("compose") { store.pendingComposerDraft == question }
+                try await until("compose") { store.agentDraft == question }
                 try submitComposer(composer)
                 try await until("lesson answer") {
                     !store.isAgentRunningInActiveChat && store.messages.last?.text.contains("这就是混叠") == true
