@@ -2220,13 +2220,23 @@ final class WorkspaceStore: ObservableObject {
     }
     func openSelectedSourceReference() { if let text = selectionContext?.text { openSourceReference(text) } }
 
+    // Message-local citations have already been resolved by the renderer.
+    // An unresolved ID must never participate in fuzzy document-title matching.
+    @discardableResult func openSourceReference(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "weibei-source", url.host?.lowercased() == "excerpt" else {
+            return reportMissingCourseDocument()
+        }
+        guard url.pathComponents.count == 2, let id = UUID(uuidString: url.lastPathComponent),
+              let record = selectionRemarkRecords.first(where: { $0.id == id }) else {
+            return reportMissingCourseDocument(.selection)
+        }
+        return openExcerptSource(record)
+    }
+
     @discardableResult func openSourceReference(_ rawReference: String, itemID: String? = nil) -> Bool {
-        if let url = URL(string: rawReference), url.scheme == "weibei-source", url.host == "excerpt" {
-            guard let id = UUID(uuidString: url.lastPathComponent),
-                  let record = selectionRemarkRecords.first(where: { $0.id == id }) else {
-                return reportMissingCourseDocument(.selection)
-            }
-            return openExcerptSource(record)
+        if itemID == nil, let url = URL(string: rawReference), let scheme = url.scheme?.lowercased(),
+           scheme == "weibei-source" || scheme == "weibei-source-group" {
+            return openSourceReference(url)
         }
         let ref = SourceReferenceTitle.parse(rawReference)
         let matches = itemID.map { id in [item(withID: id)].compactMap { $0 } } ?? sourceReferenceMatches(rawReference)
