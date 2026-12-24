@@ -13,7 +13,7 @@ case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknow
 # Dispatch each isolated acceptance recording once, using its original runner input.
 case "$WEIBEI_TARGET_ARCH/$SCENARIO" in
   x86_64/conversation) SCENARIO=sample ;;
-  x86_64/business) SCENARIO=followup ;;
+  x86_64/business) SCENARIO=reading ;;
   x86_64/picker) SCENARIO=sources ;;
   x86_64/toolbar) SCENARIO=picker ;;
   arm64/conversation) SCENARIO=memory ;;
@@ -204,7 +204,7 @@ if scenario == 'conversation':
 if scenario == 'reading':
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    required={'windowed_top_and_steady', 'windowed_picker_esc','fullscreen_top_and_steady', 'fullscreen_picker_esc'}
+    required={'windowed_top_and_steady', 'windowed_picker_esc','fullscreen_top_and_steady', 'fullscreen_picker_esc', 'scrolled_hover_stays', 'scroll_back_to_start'}
     assert required <= focused['checks'].keys(), focused
     print('窗口、全屏的 PDF 首行、浮动纸签、列表单击与 Esc 归位均通过。')
     sys.exit(0)

@@ -707,6 +707,18 @@ enum CatalystBusinessCheck {
                 try await until("PDF reader and two open documents") { current()?.currentPage != nil && store.readerTabMaterials.count >= 2 }
                 let host = try unwrap(current()?.window, "missing PDF window")
                 let scene = try unwrap(host.windowScene, "missing PDF scene")
+                var placementEvents = [[String: CGFloat]]()
+                let readerStart = CACurrentMediaTime()
+                let tracking = current()?.documentView?.ancestor(of: UIScrollView.self)?.observe(\.contentOffset) { [weak pdf=current()] s, _ in
+                    MainActor.assumeIsolated {
+                        if let pdf, let page = pdf.document?.page(at: 0), placementEvents.count < 50 {
+                            let origin = pdf.convert(page.bounds(for:pdf.displayBox),from:page).minY
+                            placementEvents.append(["ms":(CACurrentMediaTime() - readerStart) * 1000,"scroll":s.contentOffset.y,
+                                                    "inset":s.adjustedContentInset.top,"page":origin])
+                        }
+                    }
+                }
+                defer { tracking?.invalidate() }
                 func picture(_ name:String) throws {
                     try snap(host,"onboarding-" + name + ".png")
                     if let start = Double((try? String(contentsOf:path.appendingPathComponent("demo-running"), encoding:.utf8)) ?? "") {
@@ -742,6 +754,8 @@ enum CatalystBusinessCheck {
                         "in_tree":scroll?.isDescendant(of:pdf) == true ? CGFloat(1) : CGFloat(0)]
                     result[name + "_layout"] = placement
                     result[name + "_mode"] = pdf.displayMode.rawValue
+                    result["first_page_placements"] = placementEvents
+                    try write("running")
                     try picture("pdf-" + name)
                     try check(name + "_top_and_steady", now.minY >= active.maxY && now.maxY < host.bounds.height && abs(now.minY - before.minY) < 1)
                     _ = try await ui("click-control-center","contextual-material-list-button")
@@ -759,12 +773,16 @@ enum CatalystBusinessCheck {
                         try await until("page settles") { scroll?.isDecelerating == false && scroll?.isDragging == false }
                         try picture("pdf-scroll")
                         let scrolled = lineBox().minY
+                        result["after_wheel"] = scrolled
+                        try write("running")
                         try await sendWorkspacePointer(to: point)
                         try await until("reveal title after scrolling") { heading()?.toolbarVisible == true }
                         try check("scrolled_hover_stays", abs(lineBox().minY - scrolled) < 1)
                         try await sendWorkspacePointer(to:CGPoint(x:host.bounds.midX,y:host.bounds.midY))
                         _ = try await ui("pdf-wheel-up","SceneWindow")
                         try await checkUntil("scroll_back_to_start","return to exact first line") { abs(lineBox().minY - before.minY) < 1 }
+                        result["after_scroll_up"] = lineBox().minY
+                        try picture("pdf-top-restored")
                     }
                 }
                 try Data().write(to:path.appendingPathComponent("demo-start"))
