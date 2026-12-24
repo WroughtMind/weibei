@@ -135,6 +135,10 @@ extension WorkspaceStore {
             if wasActiveNotebook { noteText = retitledMarkdown(notesByItemID[oldID] ?? sourceMarkdown, from: oldTitle, to: newTitle) }
             if let cached = notesByItemID[oldID] { setNoteDraft(retitledMarkdown(cached, from: oldTitle, to: newTitle), for: oldID) }
             noteBackingContentDigestsByItemID[oldID] = Self.noteContentDigest(at: newURL) ?? expectedOutputDigest
+            if movedFile, case .common = oldItem.storage {
+                let entries = courseItemMemberships.filter { $0.itemID == oldID }
+                await repairSharedLinks(sharedLinkRepairs(entries, from: oldURL, to: newURL))
+            }
             courseDocumentSearchIndex.synchronize(allItems)
             _ = await persistWorkspaceNow()
         } catch {
@@ -191,25 +195,26 @@ extension WorkspaceStore {
         return url
     }
 
-    func synchronizeNoteFileNameWithHeading(itemID: String, markdown: String, currentURL: URL) {
+    private func synchronizeNoteFileNameWithHeading(itemID: String, markdown: String, currentURL: URL) -> URL? {
         guard let index = importedItems.firstIndex(where: { $0.id == itemID }), importedItems[index].isNotebookNote,
-              importedItems[index].customDisplayTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false else { return }
+              importedItems[index].customDisplayTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false else { return nil }
         let stem = currentURL.deletingPathExtension().lastPathComponent
-        guard let heading = NoteTabDisplayTitle.bodyStrictHeading(from: markdown) else { return }
+        guard let heading = NoteTabDisplayTitle.bodyStrictHeading(from: markdown) else { return nil }
         guard heading != stem, headingSyncedNoteStemByItemID[itemID] == stem else {
             headingSyncedNoteStemByItemID[itemID] = stem
-            return
+            return nil
         }
         let newURL = renamedNotebookURL(in: currentURL.deletingLastPathComponent(), title: heading, currentURL: currentURL)
-        guard newURL.path != currentURL.path else { return }
+        guard newURL.path != currentURL.path else { return nil }
         do { try FileManager.default.moveItem(at: currentURL, to: newURL) } catch {
             WeiBeiLog.noteRepair.error("code=note_heading_rename_failed source=\(currentURL.path, privacy: .private) target=\(newURL.path, privacy: .private) reason=\(error.localizedDescription, privacy: .private)")
             showImportantOperationError(ui("无法按正文抬头重命名“\(currentURL.lastPathComponent)”。正文已保留，请重试。", "Could not rename \(currentURL.lastPathComponent) to match its heading. The text was preserved; please retry."))
-            return
+            return nil
         }
         recordRenamedNote(at: index, to: newURL)
         headingSyncedNoteStemByItemID[itemID] = importedItems[index].title
         courseDocumentSearchIndex.schedule([importedItems[index]])
+        return newURL
     }
 
     private func recordRenamedNote(at index: Int, to url: URL) {
@@ -584,14 +589,17 @@ extension WorkspaceStore {
         return (url, isCourseOwned)
     }
 
-    private func finishSuccessfulNoteWrite(itemID: String, markdown: String, url: URL, isCourseOwned: Bool) {
+    private func finishSuccessfulNoteWrite(itemID: String, markdown: String, url: URL, isCourseOwned: Bool) -> [CourseProjectFileWorker.SharedLinkRepair] {
         if isCourseOwned {
             refreshCourseOwnedNoteMetadataAfterWrite(itemID: itemID, markdown: markdown, url: url)
             lastCourseNoteWriteRanOnMainThread = true
-        } else if let current = importedItems.first(where: { $0.id == itemID }) {
-            courseDocumentSearchIndex.schedule([refreshImportedFileTracking(itemID: itemID, url: url) ?? current])
-            synchronizeNoteFileNameWithHeading(itemID: itemID, markdown: markdown, currentURL: url)
+        } else if let renamed = synchronizeNoteFileNameWithHeading(itemID: itemID, markdown: markdown, currentURL: url) {
+            let entries = courseItemMemberships.filter { $0.itemID == itemID }
+            return sharedLinkRepairs(entries, from: url, to: renamed)
+        } else if let current = refreshImportedFileTracking(itemID: itemID, url: url) ?? item(withID: itemID) {
+            courseDocumentSearchIndex.schedule([current])
         }
+        return []
     }
 
     func persistNote(_ markdown: String, for item: StudyItem) {
@@ -604,7 +612,13 @@ extension WorkspaceStore {
             save()
             return
         }
-        if writeNoteMarkdownTriple(markdown, itemID: item.id, url: target.url) { finishSuccessfulNoteWrite(itemID: item.id, markdown: markdown, url: target.url, isCourseOwned: target.isCourseOwned) }
+        if writeNoteMarkdownTriple(markdown, itemID: item.id, url: target.url) {
+            let repairs = finishSuccessfulNoteWrite(itemID: item.id, markdown: markdown, url: target.url, isCourseOwned: target.isCourseOwned)
+            // The synchronous close/flush path must not spin a nested run loop waiting for MainActor.
+            for repair in repairs {
+                acceptSharedLinkRepair(repair, result: Result { try CourseProjectFileWorker.repairSharedLink(repair) })
+            }
+        }
         save()
     }
 
@@ -618,7 +632,10 @@ extension WorkspaceStore {
             save()
             return
         }
-        if await writeNoteMarkdownTripleAsync(markdown, itemID: item.id, url: target.url) { finishSuccessfulNoteWrite(itemID: item.id, markdown: markdown, url: target.url, isCourseOwned: target.isCourseOwned) }
+        if await writeNoteMarkdownTripleAsync(markdown, itemID: item.id, url: target.url) {
+            let repairs = finishSuccessfulNoteWrite(itemID: item.id, markdown: markdown, url: target.url, isCourseOwned: target.isCourseOwned)
+            if !repairs.isEmpty { await repairSharedLinks(repairs) }
+        }
         save()
     }
 }
