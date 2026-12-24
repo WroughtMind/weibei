@@ -1651,8 +1651,13 @@ enum CatalystBusinessCheck {
             try await until("note and conversation viewports extend under the native toolbar") {
                 guard let w = noteEditor.window, let chat = conversation(), chat.collection.window === w else { return false }
                 let noteOK = near(rect(noteEditor, in: w).minY, 0) && noteEditor.scrollView.contentInsetAdjustmentBehavior == .never
+                guard let title = first(HoverPassThroughRegion.Probe.self, in: w, where: {
+                    $0.accessibilityIdentifier == "CHAT-title-hover" && !$0.bounds.isEmpty
+                }) else { return false }
+                // The viewport reaches the top. Content starts below the actual hover title.
+                let contentTop = rect(chat.view, in: w).minY + chat.flow.topInset
                 let chatOK = chatExtendsUnderToolbar(chat, in: w) && chat.collection.contentInsetAdjustmentBehavior == .never
-                    && near(chat.flow.topInset, chat.view.safeAreaInsets.top) && chat.collection.contentInset.top == 0
+                    && near(contentTop, rect(title, in: w).maxY) && chat.collection.contentInset.top == 0
                 let panes = visiblePanes(in: w), fadeOK = panes.count == 3 && panes.allSatisfy { paneFadeValid($0, in: w, expectedBottom: w.safeAreaInsets.top) }
                 if #available(iOS 26.0, *) {
                     guard let reader = byID("persistent-pane-reader", in: w), let text = first(UITextView.self, in: reader),
@@ -2802,12 +2807,19 @@ enum CatalystBusinessCheck {
             workspace.setInterfaceTextScale(orig.0)
             (workspace.appearancePreference, workspace.appearanceStyle) = (orig.1, orig.2)
         }
+        let question = try unwrap(workspace.messages.last { $0.role == .user }, "missing question for theme change")
+        await controller.revealMessage(question.id)
         for (sc, pr, sy) in [(s, orig.1, orig.2), (s, p, orig.2), (s, p, st), orig] {
             workspace.setInterfaceTextScale(sc)
             (workspace.appearancePreference, workspace.appearanceStyle) = (pr, sy)
             try await until("conversation applies changed typography and appearance") {
-                controller.store.theme == .weiBei(fontSize: 15 * sc.multiplier, appearance: workspace.appearanceMode)
+                guard let w = controller.view.window, questionFits(question.text, in: w),
+                      let field = first(UITextView.self, in: controller.view, where: {
+                          $0.accessibilityIdentifier == "chat-question-text" && $0.text == question.text
+                      }), field.textStorage.length > 0 else { return false }
+                return controller.store.theme == .weiBei(fontSize: 15 * sc.multiplier, appearance: workspace.appearanceMode)
                     && controller.messages.allSatisfy { $0.preparedTheme == controller.store.themeRevision }
+                    && field.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == WeiBeiNativePalette.ink(for: workspace.appearanceMode)
             }
         }
     }
