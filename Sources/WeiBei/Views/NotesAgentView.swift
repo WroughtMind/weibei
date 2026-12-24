@@ -2513,8 +2513,8 @@ private struct AgentMessageMarkdownText: View {
     private func openLink(_ url: URL) {
         if let source = sourcePresentation.source(for: url) { onActivateSource(source) }
         else if !sourcePresentation.additionalSources(for: url).isEmpty { expandedSourceURL = url.absoluteString }
-        else if url.scheme == "weibei-note" { store.openOrCreateWikiNote(title: String(url.absoluteString.dropFirst(12)).removingPercentEncoding ?? url.path) }
-        else if url.scheme == "weibei-source" { store.openSourceReference(String(url.absoluteString.dropFirst(14)).removingPercentEncoding ?? url.path) }
+        else if url.scheme == "weibei-note" { store.openOrCreateWikiNote(title: String(url.absoluteString.dropFirst("weibei-note:".count)).removingPercentEncoding ?? url.path) }
+        else if url.scheme == "weibei-source" || url.scheme == "weibei-source-group" { store.openSourceReference(url) }
         else if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { UIApplication.shared.open(url, options: [:], completionHandler: nil) }
         else {
             let handler = MarkdownImageSchemeHandler()

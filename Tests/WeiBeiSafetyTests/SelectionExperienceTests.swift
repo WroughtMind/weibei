@@ -766,7 +766,20 @@ final class SelectionExperienceTests: XCTestCase {
         let reference = "weibei-source://excerpt/\(record.id.uuidString)"
         XCTAssertTrue(store.openSourceReference(reference))
         XCTAssertEqual(store.excerptRevealRequest?.recordID, record.id)
+
+        // A link tapped in chat carries a URL. The same link in a note arrives as text.
+        let other = makeItem("unrelated", "excerpt", kind: .markdown)
+        store.importedItems.append(other)
+        store.select(itemID: other.id)
+        store.excerptRevealRequest = nil
+        XCTAssertTrue(store.openSourceReference(try XCTUnwrap(URL(string: reference))))
+        XCTAssertEqual(store.selectedMaterialItem?.id, item.id)
+        XCTAssertEqual(store.excerptRevealRequest?.recordID, record.id)
         XCTAssertFalse(store.openSourceReference("weibei-source://excerpt/\(UUID().uuidString)"))
+        XCTAssertFalse(store.openSourceReference("weibei-source://missing/excerpt"))
+        XCTAssertFalse(store.openSourceReference("weibei-source-group://excerpt"))
+        XCTAssertEqual(store.selectedMaterialItem?.id, item.id)
+        XCTAssertNil(store.sourceChoices)
         let json = selectionRemarkMarksJSON([record], activeID: record.id, revealRequest: request)
         let marks = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
         XCTAssertEqual(marks.first?["reveal"] as? String, request.id.uuidString)

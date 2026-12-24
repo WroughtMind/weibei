@@ -215,10 +215,10 @@ struct CatalystConversationView: View {
                     self?.presentCitation?(extras, point)
                     return
                 }
-                let payload = url.scheme.map { String(url.absoluteString.dropFirst($0.count + 1)).removingPercentEncoding ?? url.path } ?? url.path
                 switch url.scheme?.lowercased() {
-                case "weibei-note": workspace.openOrCreateWikiNote(title: payload)
-                case "weibei-source": workspace.openSourceReference(payload)
+                case "weibei-note":
+                    workspace.openOrCreateWikiNote(title: String(url.absoluteString.dropFirst("weibei-note:".count)).removingPercentEncoding ?? url.path)
+                case "weibei-source", "weibei-source-group": workspace.openSourceReference(url)
                 case _ where url.isFileURL: _ = CatalystDesktopWindow.shared.open(url)
                 case "https", "http", "mailto": UIApplication.shared.open(url)
                 default: break
