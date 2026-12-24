@@ -1,7 +1,7 @@
 import SwiftUI
 import WeiBeiCore
 
-/// 浮窗直接编辑该选区会话的草稿；主对话沿用本地编辑状态。
+/// 主栏与浮窗分别读写各自会话的草稿。
 struct ComposerView: View {
     @EnvironmentObject private var store: WorkspaceStore
     @Environment(\.weiBeiTextScale) private var textScale
@@ -33,7 +33,8 @@ struct ComposerView: View {
 
     var body: some View {
         let suggestion = visibleDraft.isEmpty ? store.composerSuggestion(in: sessionID) : nil
-        let textHeight = max(ui.editorHeight, suggestion == nil ? 0 : ui.previewHeight, fontSize + 3)
+        // Collapse on the send itself, before the native editor's next layout report.
+        let textHeight = max(visibleDraft.isEmpty ? 0 : ui.editorHeight, suggestion == nil ? 0 : ui.previewHeight, (fontSize + 3) * textScale)
         let isMultiline = textHeight > (fontSize * textScale) * 1.65
         let corner: CGFloat = isFloating ? WeiBeiMetric.controlRadius : ((attachedHeader != nil || isMultiline) ? 16 : 22)
         let (btnH, reservedH) = (sendButtonSize * textScale, sendButtonSize * textScale + verticalPadding * 2)
