@@ -826,9 +826,24 @@ enum CatalystBusinessCheck {
                 }
                 try await checkUntil("all_chats", "both titles in search results", seconds: 120) { try await matches(scoped: false) }
                 try picture("lookup-both")
+                func highlight() async throws -> String {
+                    let data = try await ui("look-up-course-results", "SceneWindow")
+                    return data["highlight"] as? String ?? ""
+                }
+                let initial = try await highlight()
+                _ = try await ui("down-arrow", "SceneWindow")
+                let down = try await highlight()
+                try picture("lookup-down")
+                _ = try await ui("up-arrow", "SceneWindow")
+                let up = try await highlight()
+                result["arrows"] = [initial, down, up]
+                try picture("lookup-up")
                 try check("cold_search", [lesson.id,audio.id].allSatisfy { store.studySession(withID: $0)?.messages.isEmpty == true })
                 try await run([.press("scope", "当前课程")])
                 try await checkUntil("course_only", "only current course matches", seconds: 120) { try await matches(scoped: true) }
+                try await checkUntil("filter_keeps_keyboard_focus", "query field kept keyboard focus") {
+                    first(UITextField.self, in: window) { $0.isFirstResponder && $0.text == "采样频率" } != nil
+                }
                 try picture("lookup-course")
                 _ = try await ui("new-line", "SceneWindow")
                 try await until("returned to the original chat") { !store.commandPalettePresented && store.activeStudySessionID == lesson.id }
@@ -867,6 +882,13 @@ enum CatalystBusinessCheck {
                 try await until("no active chat search") { store.chatSearch == nil }
                 try check("close_preserves_context", store.activeStudySessionID == lesson.id && store.messages.map(\.id) == messages.map(\.id))
                 try check("draft_still_present", store.composerDraft(for: mainID) == draft && store.studySession(withID: audio.id)?.messages.isEmpty == true)
+                store.presentAllConversationsSearch()
+                try await until("find before escape") { first(UITextField.self, in: window) { $0.isFirstResponder } != nil }
+                _ = try await ui("escape-key", "SceneWindow")
+                try await checkUntil("esc_keeps_chat", "escape dismisses the palette and keeps the active session") {
+                    !store.commandPalettePresented && store.activeStudySessionID == lesson.id
+                }
+                try check("arrow_selection", Set([initial,down]) == Set(["wheel","sound"]) && up == initial)
                 try mark("demo-stop")
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
                 try write("diagnostic_passed")

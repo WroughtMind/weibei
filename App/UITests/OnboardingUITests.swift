@@ -116,6 +116,15 @@ final class OnboardingUITests: XCTestCase {
                     return node.children.contains { includes($0, text) }
                 }
                 let root = try app.snapshot()
+                func selection(_ node: any XCUIElementSnapshot) -> String? {
+                    if node.isSelected {
+                        if includes(node, "车轮旋转与帧率") { return "wheel" }
+                        if includes(node, "复原录音的细节") { return "sound" }
+                    }
+                    for child in node.children { if let selected = selection(child) { return selected } }
+                    return nil
+                }
+                response["highlight"] = selection(root) ?? ""
                 response["wheel"] = includes(root, "车轮旋转与帧率")
                 response["sound"] = includes(root, "复原录音的细节")
                 response["query"] = includes(root, "采样频率")
@@ -296,6 +305,10 @@ final class OnboardingUITests: XCTestCase {
                 let box = detail(snapshot) ?? .zero
                 response["height"] = Double(box.height)
                 response["visible"] = !box.isEmpty && snapshot.frame.insetBy(dx: -1, dy: -1).contains(box)
+            case "up-arrow":
+                app.typeKey(.upArrow, modifierFlags: [])
+            case "down-arrow":
+                app.typeKey(.downArrow, modifierFlags: [])
             case "left-arrow":
                 app.typeKey(.leftArrow, modifierFlags: [])
             case "right-arrow":
