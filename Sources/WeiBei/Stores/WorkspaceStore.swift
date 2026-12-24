@@ -391,7 +391,7 @@ final class WorkspaceStore: ObservableObject {
     var selfCheckAgentResponder: ((StudyAgentRequest) async throws -> StudyAgentReply)?, usesBackgroundWorkspacePersistenceForSelfCheck = false
     private var capturesAgentRequestForSelfCheck = false, selfCheckCapturedAgentRequest: StudyAgentRequest?
 #endif
-    var lastWork: WorkspaceResumePoint?, pendingComposerDraft: String?, recoveredInterruptedAgentReply = false
+    var lastWork: WorkspaceResumePoint?, recoveredInterruptedAgentReply = false
     /// Session-local identity of the one reusable, newly created empty Chat.
     private var freshlyCreatedEmptyStudySessionID: UUID?, agentContextRevision: UInt64 = 0, lastAgentReplyContextRevision: UInt64?
     var coursePortableStateRevisions: [UUID: UInt64] = [:], coursePortableStateDigests: [UUID: String] = [:], dirtyPortableCourseIDs = Set<UUID>(), blockedPortableCourseIDs = Set<UUID>(), oversizedPortableCourseIDs = Set<UUID>(), persistedWorkspaceCourseIDs = Set<UUID>(), needsPortableCourseStateBootstrap = false
@@ -515,7 +515,7 @@ final class WorkspaceStore: ObservableObject {
                 captureLastWork()
             }
             readerTabIDs.removeAll()
-            (selectedItemID, activeNotebookItemID, activeStudySessionID, activeCourseID, noteText, messages, agentDraft, pendingComposerDraft) = (nil, nil, nil, nil, "", [], "", nil)
+            (selectedItemID, activeNotebookItemID, activeStudySessionID, activeCourseID, noteText, messages, agentDraft) = (nil, nil, nil, nil, "", [], "")
             (blankNoteDraftMaterialID, pendingBlankNoteText, readerSearch, showLibrary, showReader, showAgent, showNotes, showDocumentSearch) = (nil, "", "", false, false, false, false, false)
             (threePaneOrder, agentSurface, selectionContext, selectionAttachments) = (WorkspacePaneRole.defaultThreePaneOrder, .hidden, nil, [])
         }
@@ -934,10 +934,9 @@ final class WorkspaceStore: ObservableObject {
         let reply = session.messages.last { $0.role == .assistant }
         (lastFailedAgentQuestion, lastAgentFailureKind) = (reply?.retryQuestion, reply?.failureKind)
     }
-    private func saveActiveAgentDraft() { if let activeStudySessionID { sessionDrafts.textBySession[activeStudySessionID] = pendingComposerDraft ?? agentDraft } }
+    private func saveActiveAgentDraft() { if let activeStudySessionID { sessionDrafts.textBySession[activeStudySessionID] = agentDraft } }
     func restoreAgentDraft(for sessionID: UUID) {
         agentDraft = sessionDrafts.textBySession[sessionID] ?? studySession(withID: sessionID)?.draft ?? ""
-        pendingComposerDraft = agentDraft.isEmpty ? nil : agentDraft
     }
 
     var agentReplyActionIDsInFlight = Set<UUID>()
@@ -4559,7 +4558,7 @@ final class WorkspaceStore: ObservableObject {
         let resumePoints = sanitizedCourseResumePoints(), unlinkedMemberships = courseItemMemberships.filter { $0.courseRelativePath == nil }
         let sessions = studySessions.filter { $0.id != freshlyCreatedEmptyStudySessionID || hasConversationContent($0) }.map { session -> StudySession in
             var persisted = sessionMessagePersistence.annotatingMessageCount(session)
-            persisted.draft = session.id == activeStudySessionID ? pendingComposerDraft ?? agentDraft : sessionDrafts.textBySession[session.id] ?? session.draft
+            persisted.draft = session.id == activeStudySessionID ? agentDraft : sessionDrafts.textBySession[session.id] ?? session.draft
             return persisted
         }
         let nonSelectionSessions = sessions.filter { !selectionAskThreadIDs.contains($0.id) }

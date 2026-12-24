@@ -689,13 +689,13 @@ struct AgentPaneView: View {
                                     contentWidth: contentWidth, markdownWidth: markdownWidth, railTurnStartIDs: railSnapshot?.startIDs ?? [])
 #endif
                         VStack(alignment: .leading, spacing: 8) {
-                            if hasContext || !store.messages.isEmpty || !(store.pendingComposerDraft ?? store.agentDraft).isEmpty {
+                            if hasContext || !store.messages.isEmpty || !store.agentDraft.isEmpty {
                                 AgentUnconfiguredHint(store: store)
                             }
                             ComposerView(
                                 prompt: store.agentInputPrompt, focused: $draftFocused, fontSize: AgentChatLayoutMetrics.composerFontSize, lineLimit: nil,
                                 height: composerHeight, sendButtonSize: 32, trailingPadding: 44, sendTrailing: 6,
-                                horizontalPadding: 16, verticalPadding: 6, focusTrigger: ui.composerFocusTrigger,
+                                horizontalPadding: 16, verticalPadding: 6, focusTrigger: ui.composerFocusTrigger, sessionID: store.activeStudySessionID,
                                 attachedHeader: hasContext ? AnyView(ComposerContextStrip(sessionID: store.activeStudySessionID, includesSelections: true, placement: .insideComposer)) : nil
                             ) { sessionID in
                                 if !store.agentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { paneState.dockInitialAgentComposer() }
