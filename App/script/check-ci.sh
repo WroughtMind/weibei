@@ -243,7 +243,7 @@ if scenario == 'lookup':
 if scenario == 'followup':
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    assert {'focus_scan_once','return_inserts_newline','command_return_sends','memory_text_fully_expanded','profile_text_fully_expanded','sources_and_conflict','sources_preserved','repeat_both_existing','repeat_does_not_create_copy'} <= focused['checks'].keys()
+    assert {'focus_scan_once','return_inserts_newline','command_return_sends','memory_text_fully_expanded','profile_text_fully_expanded','sources_and_conflict','sources_preserved','repeat_both_existing','repeat_does_not_create_copy','return_confirms_import_after_destination','new_course_title_accepts_keys','course_title_keeps_return'} <= focused['checks'].keys()
     print('客户端回车、发送、记忆和掌握程度展开、同名导入和二次去重操作通过。')
     sys.exit(0)
 if scenario == 'business':

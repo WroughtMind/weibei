@@ -169,6 +169,53 @@ final class OnboardingUITests: XCTestCase {
                 let root = try app.snapshot()
                 response["first"] = containsTitle(root, title: "光学/实验记录.txt")
                 response["second"] = containsTitle(root, title: "声学/实验记录.txt")
+            case "course-title":
+                // The Catalyst field is hosted by the sheet's native window.
+                // Use the same key path users have and observe its visible action.
+                if id == "input" {
+                    for key in ["o", "p", "t", "i", "c", "s"] { app.typeKey(key, modifierFlags: []) }
+                } else if id == "clear" {
+                    app.typeKey("a", modifierFlags: .command)
+                    app.typeKey(.delete, modifierFlags: [])
+                }
+                let root = try app.snapshot()
+                var present = false, active = false, typed = false
+                func scan(_ node: any XCUIElementSnapshot) {
+                    let text = [node.title, node.label, node.value as? String ?? ""]
+                    if node.elementType == .button && text.contains("创建课程") && !node.frame.isEmpty {
+                        present = true
+                        if node.isEnabled { active = true }
+                    }
+                    if text.contains("optics") { typed = true }
+                    node.children.forEach { scan($0) }
+                }
+                scan(root)
+                response["present"] = present
+                response["active"] = active
+                response["typed"] = typed
+            case "accept-reconnect":
+                let window = app.windows.matching(identifier:"SceneWindow").firstMatch
+                let bounds = window.frame
+                var targets = [CGRect](), alertText = [String]()
+                func mounted(_ node: any XCUIElementSnapshot) {
+                    guard node.elementType != .touchBar else { return }
+                    let text = [node.title, node.label, node.value as? String ?? ""]
+                    if node.elementType == .staticText { alertText.append(contentsOf: text) }
+                    if node.elementType == .button && node.isEnabled && text.contains("重新连接") && !node.frame.isEmpty &&
+                        bounds.contains(CGPoint(x:node.frame.midX, y:node.frame.midY)) { targets.append(node.frame) }
+                    node.children.forEach { mounted($0) }
+                }
+                mounted(try app.snapshot())
+                func distance(_ r:CGRect) -> CGFloat { hypot(r.midX - bounds.midX, r.midY - bounds.midY) }
+                guard let hit = targets.min(by: { distance($0) < distance($1) }) else {
+                    throw DriverFailure(errorDescription:"Missing visible reconnect button")
+                }
+                response["short_location"] = alertText.contains { $0.contains(" › ") && !$0.contains("/Users/") }
+                response["x"] = hit.midX - bounds.minX
+                response["y"] = hit.midY - bounds.minY
+                let target = window.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:hit.midX - bounds.minX,dy:hit.midY - bounds.minY))
+                target.hover()
+                target.press(forDuration:0.08)
             case "inspect-course-actions":
                 let other = try XCTUnwrap(request["value"])
                 func present(_ text: String) -> Bool {
@@ -252,7 +299,6 @@ final class OnboardingUITests: XCTestCase {
                     throw DriverFailure(errorDescription: "Could not move the system pointer onto " + id)
                 }
                 coordinate.hover()
-                response["accessibility_hittable"] = element.isHittable
                 coordinate.press(forDuration: 0.08)
             case "hover-window-point", "click-window-point", "drag-window-point":
                 let values = (request["value"] ?? "").split(separator: ",").compactMap { Double($0) }

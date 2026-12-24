@@ -1302,16 +1302,28 @@ enum CatalystBusinessCheck {
                 store.prepareConfirmedFileImport(sources)
                 try await waitForControl("import-destination")
                 try await run([.press("import-destination"), .press("import-create-course")])
-                func titleField() -> UITextField? {
-                    allWindows().compactMap { window in
-                        first(UITextField.self, in: window) { $0.isFirstResponder && isVisible($0, in: window) }
-                    }.first
+                func creationState(_ command: String) async throws -> [String:Any] { try await ui("course-title",command) }
+                try await until("empty title prevents course creation") {
+                    let state = try await creationState("inspect")
+                    return state["present"] as? Bool == true && state["active"] as? Bool == false
                 }
-                try await until("new-course field accepts input") { titleField() != nil }
-                let input = try unwrap(titleField(), "no title field")
-                try picture("course-title", in: try unwrap(input.window, "course dialog missing"))
+                _ = try await creationState("input")
+                try await checkUntil("new_course_title_accepts_keys","course title receives typing") {
+                    let state = try await creationState("inspect")
+                    result["course_input"] = state
+                    return state["present"] as? Bool == true && state["active"] as? Bool == true
+                }
+                let snapshot = try await ui("pdf-window","title")
+                let fileName = try unwrap(snapshot["image"] as? String,"new-course title screenshot missing")
+                try Data(contentsOf: URL(fileURLWithPath:fileName)).write(to:path.appendingPathComponent("onboarding-course-title.png"))
+                _ = try await creationState("clear")
+                try await until("clearing the title disables create") {
+                    let state = try await creationState("inspect")
+                    return state["present"] as? Bool == true && state["active"] as? Bool == false
+                }
                 _ = try await ui("new-line", "SceneWindow")
-                try check("course_title_keeps_return", input.window != nil && (input.text ?? "").isEmpty &&
+                let remains = try await creationState("inspect")
+                try check("course_title_keeps_return", remains["present"] as? Bool == true && remains["active"] as? Bool == false &&
                           store.confirmedFileImport?.stage == .reviewing && Set(store.importedItems.map(\.id)) == imported)
                 try mark("demo-stop")
                 try await until("screen recording finalized") { FileManager.default.fileExists(atPath: path.appendingPathComponent("demo-done").path) }
@@ -1433,14 +1445,17 @@ enum CatalystBusinessCheck {
                     try await checkUntil("no_destructive_action_in_recovery", "only recover, reveal and cancel") {
                         try await courseMenu("重新连接", excludes: "删除“\(course.title)”")
                     }
-                    try picture("reconnect-confirm")
+                    let screen = try await ui("pdf-window","reconnect-confirm")
+                    let modalURL = try unwrap(screen["image"] as? String,"reconnect dialog screenshot missing")
+                    try Data(contentsOf: URL(fileURLWithPath:modalURL)).write(to:path.appendingPathComponent("onboarding-reconnect-confirm.png"))
                     try fm.moveItem(at: offline, to: realFolder)
                     var confirmed = false
                     let confirmation = store.$transientNoteFeedback.sink { notice in
                         if case .message(let text, _) = notice, text.contains("已重新连接") && text.contains(course.title) { confirmed = true }
                     }
                     defer { confirmation.cancel() }
-                    _ = try await ui("press", "course-action", value: "重新连接")
+                    result["alert_click"] = try await ui("accept-reconnect","SceneWindow")
+                    try write("running")
                     try await until("the reconnect action completes", seconds: 60) { confirmed }
                     try picture("reconnect-completed")
                     try write("running")
