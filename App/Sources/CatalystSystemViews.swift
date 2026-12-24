@@ -22,18 +22,6 @@ struct AccessibilityFrameProbe: UIViewRepresentable {
     func sizeThatFits(_ p: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? { CGSize(width: p.width ?? uiView.bounds.width, height: p.height ?? uiView.bounds.height) }
 }
 
-struct PaletteKeyboardBridge: View {
-    var onKey: (UInt16) -> Bool
-    var body: some View {
-        HStack(spacing: 0) {
-            Button("") { _ = onKey(126) }.keyboardShortcut(.upArrow, modifiers: [])
-            Button("") { _ = onKey(125) }.keyboardShortcut(.downArrow, modifiers: [])
-            Button("") { _ = onKey(36) }.keyboardShortcut(.return, modifiers: [])
-            Button("") { _ = onKey(53) }.keyboardShortcut(.escape, modifiers: [])
-        }.buttonStyle(.plain).frame(width: 0, height: 0).accessibilityHidden(true)
-    }
-}
-
 final class CatalystKeyResponderView: UIView {
     var onMove: ((Int) -> Void)?, onKey: ((UIKey) -> Void)?, lastFocusRequest = 0, autoFocus = false
     private var pendingFocus = false

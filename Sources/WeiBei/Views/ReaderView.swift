@@ -546,11 +546,10 @@ struct ReaderView: View {
                 if store.materialPickerPresented {
                     ContextualContentPicker(kind: .material).overlay(alignment: .topTrailing) {
                         Button(store.ui("返回当前文稿", "Back to current document")) {
-                            store.materialPickerPresented = false
-                            store.focus(.reader)
+                            store.closeContextualBrowser(.material)
                         }
                         .buttonStyle(.plain).weiBeiText(11.5).foregroundStyle(WeiBeiTheme.secondaryInk)
-                        .keyboardShortcut(.cancelAction).padding(.horizontal, 16).padding(.top, 4)
+                        .padding(.horizontal, 16).padding(.top, 4)
                     }
                 }
             }

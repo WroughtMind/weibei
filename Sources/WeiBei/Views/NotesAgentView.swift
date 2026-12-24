@@ -231,10 +231,9 @@ struct NotePaneView: View {
             if store.notePickerPresented {
                 ContextualContentPicker(kind: .note).overlay(alignment: .topTrailing) {
                     Button(store.ui("返回当前笔记", "Back to current note")) {
-                        store.notePickerPresented = false
-                        store.focus(.notes)
+                        store.closeContextualBrowser(.note)
                     }
-                    .buttonStyle(.plain).weiBeiText(11.5).foregroundStyle(WeiBeiTheme.secondaryInk).keyboardShortcut(.cancelAction).padding(.horizontal, 16).padding(.top, 4)
+                    .buttonStyle(.plain).weiBeiText(11.5).foregroundStyle(WeiBeiTheme.secondaryInk).padding(.horizontal, 16).padding(.top, 4)
                 }
             }
         }

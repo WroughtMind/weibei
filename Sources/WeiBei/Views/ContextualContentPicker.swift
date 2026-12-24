@@ -82,7 +82,10 @@ struct ContextualContentPicker: View {
                             WeiBeiSearchField(text: $search, prompt: store.ui("搜索名称、文件名或标签", "Search titles, filenames or tags"),
                                               isFocused: $ui.searchFocused, fontSize: 12, focusRequest: ui.focusRequest,
                                               focusesOnAppear: isNote && store.notePickerPresented, drawsChrome: false, chromeHeight: 28, prominentPlaceholder: glass,
-                                              onEscape: { if !search.isEmpty { clearSearchAndRefocus() } })
+                                              onEscape: {
+                                                  if search.isEmpty { store.closeContextualBrowser(kind) }
+                                                  else { clearSearchAndRefocus() }
+                                              })
                             if !search.isEmpty {
                                 Button(action: clearSearchAndRefocus) { Image(systemName: "xmark.circle.fill").weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk) }
                                     .buttonStyle(.plain).accessibilityLabel(store.ui("清除搜索", "Clear search"))
