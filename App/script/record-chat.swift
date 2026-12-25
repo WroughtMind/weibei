@@ -32,7 +32,8 @@ final class Recording: NSObject, SCRecordingOutputDelegate {
         // the system adds a window-sharing dialog that XCTest mistakes for a modal over each click.
         let filter = SCContentFilter(display: display, including: [owner], exceptingWindows: [])
         let cfg = SCStreamConfiguration()
-        cfg.sourceRect = window.frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+        let fullScreen = ProcessInfo.processInfo.environment["WEIBEI_ACCEPTANCE_SCENARIO"] == "reading"
+        cfg.sourceRect = (fullScreen ? display.frame : window.frame).offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
         cfg.width = Int(cfg.sourceRect.width)/2*2
         cfg.height = Int(cfg.sourceRect.height)/2*2
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: 24)

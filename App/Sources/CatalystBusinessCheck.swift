@@ -785,11 +785,11 @@ enum CatalystBusinessCheck {
                         try picture("pdf-top-restored")
                     }
                 }
-                try Data().write(to:path.appendingPathComponent("demo-start"))
-                try await until("recording active") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-running").path) }
                 try await pdfPositions("windowed")
                 result["fullscreen"] = try await enterWorkspaceFullScreen(scene)
                 try await until("workspace toolbar in full screen") { fullScreenHover(in:host) != nil }
+                try Data().write(to:path.appendingPathComponent("demo-start"))
+                try await until("recording active") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-running").path) }
                 try await pdfPositions("fullscreen")
                 try Data().write(to:path.appendingPathComponent("demo-stop"))
                 try await until("saved PDF recording") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-done").path) }
