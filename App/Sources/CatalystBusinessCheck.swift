@@ -2332,16 +2332,22 @@ enum CatalystBusinessCheck {
                 let pending = "每秒 24 帧意味着什么？"
                 setComposer(composer, text: pending)
                 try await until("draft before selecting text") { store.agentDraft == pending }
+                try require(reader.becomeFirstResponder(), "the reading pane cannot take focus")
                 reader.selectedRange = sample
                 func checkPosition(_ stage: String) async throws {
                     try await checkUntil("menu_follows_" + stage, "menu stays with the selected line") {
+                        window.layoutIfNeeded()
+                        let surfaces = descendants(ConversationSelectionPanelProbe.PanelView.self, in: window).filter { isVisible($0, in: window) }
+                        result["geometry_" + stage] = ["surfaces": surfaces.count, "selected": reader.selectedRange.length,
+                            "anchored": store.selectionAnchor != nil, "isFocused": reader.isFirstResponder, "draft": store.agentDraft == pending,
+                            "range": NSStringFromRange(reader.selectedRange)] as [String: Any]
                         guard let range = reader.selectedTextRange, !range.isEmpty,
-                              let frame = ConversationSelectionPanelProbe.PanelView.rectangles(in: window).first,
-                              let anchor = store.selectionAnchor else { return false }
+                              let surface = surfaces.first, let anchor = store.selectionAnchor else { return false }
+                        let frame = rect(surface, in:window)
                         let box = reader.selectionRects(for: range).map(\.rect).reduce(CGRect.null) { $0.union($1) }
                         let text = reader.convert(box, to: window)
                         let target = SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: box.midX, y: box.maxY), in: reader)
-                        result["panel_" + stage] = ["x":frame.minX, "y":frame.minY, "w":frame.width, "h":frame.height, "menu_x":frame.midX, "selection_x":text.midX, "text_min":text.minY, "text_max":text.maxY, "anchor_y":anchor.y]
+                        result["panel_" + stage] = ["x":frame.minX, "y":frame.minY, "w":frame.width, "h":frame.height, "menu_x":frame.midX, "selection_x":text.midX, "text_min":text.minY, "text_max":text.maxY, "anchor_y":anchor.y, "target":target?.y ?? -1000]
                         return !text.isEmpty && !frame.intersects(text) && abs((target?.y ?? -1000) - anchor.y) < 1 &&
                             abs(text.midX - frame.midX) < 2 && frame.minY >= text.maxY && window.bounds.contains(frame) &&
                             store.agentDraft == pending && reader.selectedRange == sample
