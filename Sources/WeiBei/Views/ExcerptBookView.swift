@@ -106,7 +106,6 @@ private struct ExcerptBookRow: View {
             if ui.editing { ExcerptRemarkEditor(record: record) { ui.editing = false } }
             else if !record.remarkText.isEmpty {
                 Text(record.remarkText).weiBeiText(13.5).lineSpacing(5).foregroundStyle(WeiBeiTheme.secondaryInk).textSelection(.enabled)
-                    .padding(.leading, 13).overlay(alignment: .leading) { Rectangle().fill(WeiBeiTheme.accent.opacity(0.55)).frame(width: 1) }
             }
             if let page = record.documentAnchor?.pdf?.pageIndex {
                 Button(store.ui("第 \(page + 1) 页", "Page \(page + 1)")) { store.openExcerptSource(record) }.buttonStyle(.plain).weiBeiText(10.5).foregroundStyle(WeiBeiTheme.tertiaryInk).disabled(missingSource)

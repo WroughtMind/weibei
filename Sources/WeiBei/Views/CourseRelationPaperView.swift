@@ -134,7 +134,7 @@ struct CourseRelationPaperView: View {
     private func courseScopeRow(title: String, detail: String, accent: Color, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Capsule().fill(accent).frame(width: 3, height: selected ? 28 : 18).opacity(selected ? 1 : 0.55)
+                Circle().fill(accent).frame(width: 6, height: 6).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).weiBeiText(12.5, weight: selected ? .semibold : .medium).foregroundStyle(WeiBeiTheme.ink).lineLimit(1)
                     Text(detail).weiBeiText(10.5).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(1)
