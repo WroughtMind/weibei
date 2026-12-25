@@ -1592,16 +1592,26 @@ enum CatalystBusinessCheck {
         try await until("main quote appears above its composer without changing either draft") {
             store.conversationQuotes(in: mainID).map(\.text) == ["主会话引用片段"] && mainComposer.isFirstResponder && draftsIntact() && workspaceVisible()
         }
-        func selectVisibleParagraph(in controller: ConversationController) throws -> String {
+        func selectVisibleParagraph(in controller: ConversationController, containing marker: String? = nil) throws -> String {
             controller.collection.layoutIfNeeded()
             let visible = controller.collection.bounds.insetBy(dx: 0, dy: 8)
             let bodies = controller.collection.indexPathsForVisibleItems.sorted().compactMap { (controller.collection.cellForItem(at: $0) as? MessageCell)?.body }
-            guard let body = bodies.first(where: { $0.record?.preparedText != nil && $0.label.attributedText.length > 0 && visible.contains(rect($0.label, in: controller.collection)) }),
-                  let block = body.record else { throw Failure("capsule quote has no visible paragraph") }
+            // Inline math uses the live Markdown label so it can reflow with the panel.
+            // A cached layout is not a prerequisite for selecting visible text.
+            guard let body = bodies.first(where: { body in
+                guard let block = body.record, case .markdown = block.kind,
+                      block.imageSources.isEmpty, block.node.attachmentText == nil,
+                      body.label.attributedText.length > 0, isVisible(body.label, in: window),
+                      visible.contains(rect(body.label, in: controller.collection)) else { return false }
+                switch block.node {
+                case .heading, .paragraph: return marker.map { body.label.attributedText.string.contains($0) } ?? true
+                default: return false
+                }
+            }), let block = body.record else { throw Failure("no fully visible text to quote in " + (controller.isFloatingConversation ? "floating panel" : "main conversation")) }
             let range = NSRange(location: 0, length: body.label.attributedText.length), excerpt = body.copyText(range: range)
             controller.selection.select(from: .init(blockID: block.id, character: 0), to: .init(blockID: block.id, character: NSMaxRange(range)))
             controller.updateSelectionActions()
-            try require(!excerpt.isEmpty && !controller.selectionActions.isHidden, "capsule quote is not visible")
+            try require(!excerpt.isEmpty && controller.selection.text() == excerpt && !controller.selectionActions.isHidden, "visible selection and quote text differ")
             return excerpt
         }
         func isReachable(_ button: UIButton) -> Bool {
@@ -1710,11 +1720,14 @@ enum CatalystBusinessCheck {
         }
         let wholeQuote = try unwrap(store.conversationQuotes(in: threadID).last, "floating footer quote is missing")
         try await waitForControl("conversation-quote-\(wholeQuote.id.uuidString)")
-        let floatingExcerpt = try selectVisibleParagraph(in: floatingConv)
+        await floatingConv.revealMessage(richReply.id, matching: floatingBodyMarker)
+        let floatingExcerpt = try selectVisibleParagraph(in: floatingConv, containing: floatingBodyMarker)
+        try require(floatingExcerpt.contains("$x+1$") && !floatingExcerpt.contains("\u{FFFC}"), "floating selection lost the inline formula")
         try require(capsuleReachable(floatingConv), "selection capsule button is covered or outside its hit surface")
         try await verifyHover("conversation-selection-quote", button: floatingConv.selectionActions.quoteButton,
                               shot: "selection-capsule-floating.png", "floating quote shows pointer hover feedback")
         let floatingPill = try await attachCapsuleQuote(in: floatingConv, session: threadID, excerpt: floatingExcerpt, shot: "selection-quote-floating.png") { floatingComposer()?.isFirstResponder == true }
+        try require(floatingPill.messageID == richReply.id && floatingPill.text == floatingExcerpt, "floating quote changed the selected message or formula")
         try await run([.press("conversation-quote-remove-\(floatingPill.id.uuidString)")])
         try await until("removing a floating quote preserves both drafts and main quotes") {
             !hasQuote(threadID) { $0.id == floatingPill.id } && hasQuote(mainID) { $0.id == mainQuote.id } && draftsIntact()
