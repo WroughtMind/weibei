@@ -12,10 +12,9 @@ fi
 case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknown diagnostic scenario' >&2; exit 2 ;; esac
 # Dispatch each isolated acceptance recording once, using its original runner input.
 case "$WEIBEI_TARGET_ARCH/$SCENARIO" in
-  x86_64/conversation) SCENARIO=sample ;;
-  x86_64/business) SCENARIO=reading ;;
+  x86_64/conversation) SCENARIO=memory ;;
   x86_64/picker) SCENARIO=sources ;;
-  x86_64/toolbar) SCENARIO=picker ;;
+  x86_64/toolbar) SCENARIO=scale ;;
   arm64/conversation) SCENARIO=memory ;;
   arm64/toolbar) SCENARIO=scale ;;
 esac
