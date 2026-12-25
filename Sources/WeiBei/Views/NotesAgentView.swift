@@ -636,7 +636,7 @@ struct AgentPaneView: View {
     var showsPaneHeader = true, reorderRole: WorkspacePaneRole? = nil
     @FocusState private var draftFocused: Bool
     @State private var ui = (
-        composerFocusTrigger: 0, trayHeight: CGFloat(0), transitionSeq: 0, visibleLimit: AgentHistoryRevealPolicy.pageSize,
+        composerFocusTrigger: 0, trayHeight: CGFloat(0), hoverTitleHeight: CGFloat(0), transitionSeq: 0, visibleLimit: AgentHistoryRevealPolicy.pageSize,
         activeRailID: nil as String?, followsLatest: true, widthMotionActive: false,
         showsJumpToLatest: false, revealingHistory: false, historyHovered: false,
         measuredWidth: CGFloat(0), lastReadableWidth: CGFloat(360), heldWidth: nil as CGFloat?,
@@ -672,7 +672,9 @@ struct AgentPaneView: View {
             let trayHeight = max(composerHeight + 16, ui.trayHeight)
             let availableHeight = paneGeo.size.height - headerHeight
             let initialOffset: CGFloat = paneState.centersInitialAgentComposer && store.messages.isEmpty ? -max(availableHeight - trayHeight, 0) * 0.45 : 0
-            let titleRoom = showsPaneHeader ? 0 : PaneTitleMetrics.slipHeight(textScale) + PaneTitleMetrics.height(textScale) + paneGeo.safeAreaInsets.top
+            // The title still owns this area while hidden. Keep return and search buttons below its hit region.
+            let estimatedTitleHeight = PaneTitleMetrics.slipHeight(textScale) + PaneTitleMetrics.height(textScale) + paneGeo.safeAreaInsets.top
+            let titleRoom = showsPaneHeader || railOnly ? 0 : (ui.hoverTitleHeight > 0 ? ui.hoverTitleHeight : estimatedTitleHeight)
             let draftLines = AgentChatLayoutMetrics.draftLines(availableHeight: availableHeight - titleRoom - 16, scale: textScale)
             let hasContext = store.hasSelectionAttachments || !store.conversationQuotes(in: store.activeStudySessionID).isEmpty
 
@@ -684,20 +686,8 @@ struct AgentPaneView: View {
                                              subtitle: store.agentConversationSubtitle, appearanceMode: store.appearanceMode,
                                              reorderRole: reorderRole, availableWidth: liveWidth < 300 ? 299 : (liveWidth < 420 ? 419 : 960)) { sessionMenu }
                         }
-                        if let location = store.memoryReturnLocation {
-                            HStack {
-                                Button { store.showCourseMemory(location) } label: {
-                                    Label(store.ui("返回学习记忆", "Back to study memory"), systemImage: "chevron.backward")
-                                }
-                                .buttonStyle(WeiBeiTextActionButtonStyle())
-                                Spacer()
-                                Button { store.memoryReturnLocation = nil } label: { Image(systemName: "xmark") }
-                                    .buttonStyle(WeiBeiIconButtonStyle(active: false, size: 24))
-                                    .accessibilityLabel(store.ui("关闭返回提示", "Dismiss return link"))
-                            }.padding(.horizontal, 12)
-                        }
-                        if let match = store.chatSearch, match.sessionID == store.activeStudySessionID, match.messageID != nil {
-                            chatMatchBar(match)
+                        if store.memoryReturnLocation != nil || activeChatMatch != nil {
+                            conversationNavigation.padding(.top, titleRoom)
                         }
 #if targetEnvironment(macCatalyst)
                         CatalystConversationView(wideTypography: comfy, bodyWidth: railOnly ? markdownWidth : contentWidth,
@@ -765,6 +755,7 @@ struct AgentPaneView: View {
 #if targetEnvironment(macCatalyst)
                             .modifier(CatalystPaneToolbarPlacement())
 #endif
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { ui.hoverTitleHeight = $0 }
                     }
                 }
                 .onChange(of: store.messages.map(\.id)) { oldIDs, newIDs in
@@ -807,6 +798,29 @@ struct AgentPaneView: View {
             if usesWideChatLayout, ui.measuredWidth < 700 { ui.measuredWidth = max(ui.measuredWidth, 1100) }
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("stable-document-slot-agent").accessibilityLabel(Text(store.ui("对话窗格", "Chat pane")))
+    }
+
+    private var activeChatMatch: ChatSearch? {
+        guard let match = store.chatSearch, match.sessionID == store.activeStudySessionID, match.messageID != nil else { return nil }
+        return match
+    }
+
+    private var conversationNavigation: some View {
+        VStack(spacing: 0) {
+            if let location = store.memoryReturnLocation {
+                HStack {
+                    Button { store.showCourseMemory(location) } label: {
+                        Label(store.ui("返回学习记忆", "Back to study memory"), systemImage: "chevron.backward")
+                    }
+                    .buttonStyle(WeiBeiTextActionButtonStyle()).accessibilityIdentifier("chat-memory-return")
+                    Spacer()
+                    Button { store.memoryReturnLocation = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(WeiBeiIconButtonStyle(active: false, size: 24))
+                        .accessibilityLabel(store.ui("关闭返回提示", "Dismiss return link"))
+                }.padding(.horizontal, 12)
+            }
+            if let match = activeChatMatch { chatMatchBar(match) }
+        }
     }
 
     private func chatMatchBar(_ match: ChatSearch) -> some View {
