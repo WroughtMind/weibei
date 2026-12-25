@@ -266,7 +266,6 @@ extension WorkspaceStore {
                 }
                 throw error
             }
-            if let originalScope { courseSecurityScopeStopper(originalScope) }
             if transfer.wasCopied {
                 libraryMigrationProgress = .cleaning
                 if !(await courseProjectFileWorker.retireOriginalLibrary(transfer)) {
@@ -274,6 +273,8 @@ extension WorkspaceStore {
                                                    "The new library is active. The original changed or could not be moved to Trash. Keep and review \(libraryRoot.path)."))
                 }
             }
+            // The final comparison and Trash operation still need access to the original folder.
+            if let originalScope { courseSecurityScopeStopper(originalScope) }
             libraryMigrationInFlight = false
             await flushPendingNotePersistenceAsync(flushWorkspace: false)
             WeiBeiLog.workspace.notice("library_migration_completed")
