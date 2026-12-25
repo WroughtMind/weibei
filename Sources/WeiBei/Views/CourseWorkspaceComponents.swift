@@ -362,12 +362,6 @@ struct CourseWorkspaceRow: View {
             }
             .padding(.horizontal, 14).frame(minHeight: 58).contentShape(Rectangle())
             .background(selected ? WeiBeiTheme.paperInset.opacity(0.38) : prominence == .linked ? WeiBeiTheme.accentSoft.opacity(0.28) : hovering ? WeiBeiTheme.paperInset.opacity(0.18) : .clear)
-            .overlay(alignment: .leading) {
-                if emphasized {
-                    Capsule().fill(prominence == .linked && !selected ? WeiBeiTheme.accent.opacity(0.55) : WeiBeiTheme.secondaryInk.opacity(0.42))
-                        .frame(width: 2, height: 24).padding(.leading, 3)
-                }
-            }
             .opacity(dimmed ? 0.72 : 1)
         }
         .buttonStyle(.plain).onHover { hovering = $0 }.animation(WeiBeiMotion.hover, value: hovering).accessibilityAddTraits(selected ? .isSelected : [])

@@ -64,7 +64,6 @@ struct ReaderPDFBilingualPage: View {
                         selectableText(paragraph.text, in: paragraph)
                         if let translation = translations[paragraph.id] {
                             selectableText(translation, in: paragraph, isTranslation: true).padding(.leading, 12)
-                                .overlay(alignment: .leading) { Rectangle().fill(WeiBeiTheme.accent.opacity(0.45)).frame(width: 2) }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).id(paragraph.id)
                 }
