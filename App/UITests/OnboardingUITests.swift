@@ -105,6 +105,8 @@ final class OnboardingUITests: XCTestCase {
                 matches = controls.matching(NSPredicate(format: "(label == %@ OR label == %@) AND elementType != %d", "纸张", "A4", XCUIElement.ElementType.staticText.rawValue))
             } else if action == "press", id == "paper-size" {
                 matches = controls.matching(NSPredicate(format: "label == %@ OR title == %@", "A5", "A5"))
+            } else if action == "click-control-center", id == "course-entry", let title = request["value"] {
+                matches = app.buttons.matching(NSPredicate(format:"label CONTAINS %@ OR title CONTAINS %@",title,title))
             } else if (action == "press" || action == "click-control-center"), id == "course-action", let title = request["value"] {
                 matches = controls.matching(NSPredicate(format: "label == %@ OR title == %@ OR value == %@", title, title, title))
             } else if action == "press", let label = request["value"] {
@@ -129,6 +131,17 @@ final class OnboardingUITests: XCTestCase {
                 response["page"] = tag.label.contains("第 2 页")
                 response["once"] = tags.count == 1 && !detail.label.contains("魏碑导览")
                 response["same_line"] = tag.frame.maxX <= detail.frame.minX && abs(tag.frame.midY - detail.frame.midY) <= 2
+            case "study-surface":
+                let root = try app.snapshot()
+                var lines = [String]()
+                func readPanel(_ node:any XCUIElementSnapshot) {
+                    if !node.frame.isEmpty { lines += [node.title,node.label,node.value as? String ?? ""] }
+                    node.children.forEach { readPanel($0) }
+                }
+                readPanel(root)
+                for (match,word) in ["first":"方波边缘的过冲","second":"傅里叶的想法","quote":"Gibbs Phenomenon","remark":"观察方波跳变处的过冲"] {
+                    response[match] = lines.contains { $0.contains(word) }
+                }
             case "memory-labels":
                 var texts = [String](), linked = false
                 func read(_ node: any XCUIElementSnapshot) {

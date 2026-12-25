@@ -796,7 +796,7 @@ enum CatalystBusinessCheck {
                 try write("diagnostic_passed")
                 return exitIfRequested(0)
             }
-            if scenario == "lookup" || scenario == "excerpt" || scenario == "sources" || scenario == "memory" {
+            if scenario == "lookup" || scenario == "excerpt" || scenario == "sources" || scenario == "memory" || scenario == "styles" {
                 UserDefaults.standard.set(true, forKey: "weibei.libraryPlacementConfirmed")
                 store.interfaceLanguage = .chinese
                 store.appearanceStyle = .paperInk
@@ -824,6 +824,58 @@ enum CatalystBusinessCheck {
                     if let time = try? String(contentsOf: path.appendingPathComponent("demo-running"), encoding: .utf8), let start = Double(time) {
                         result["time_" + name] = Date().timeIntervalSince1970 - start
                     }
+                }
+                if scenario == "styles" {
+                    let course = try await store.openSampleCourse()
+                    let original = try unwrap(store.selectedMaterialItem, "sample material missing")
+                    let note = try unwrap(store.activeNoteItem, "sample note missing")
+                    let excerpts = store.excerpts(in:course)
+                    let excerpt = try unwrap(excerpts.first { $0.documentAnchor?.pdf?.pageIndex == 1 }, "sample excerpt missing")
+                    let wave = StudySession(title:"方波边缘的过冲",relatedCourseIDs:[course],messageCount:2)
+                    let scale = StudySession(title:"傅里叶的想法",relatedCourseIDs:[course],messageCount:2)
+                    for (session,ask,answer) in [(wave,"为什么波峰超过了方波？","在跳变附近，各个频率的分量相加，会越过原来的高度。"),
+                                                (scale,"怎样把复杂的波形拆开？","先看变化最慢的一项，再逐步加上频率更高的正弦波。")] {
+                        let content = [AgentMessage(role:.user,text:ask,source:nil), AgentMessage(role:.assistant,text:answer,source:nil)]
+                        let url = StudySessionMessageFile.fileURL(sessionID:session.id,in:store.workspaceDirectory)
+                        try mkdir(url.deletingLastPathComponent())
+                        try StudySessionMessageFile.encoder().encode(PersistedStudySessionMessages(sessionID:session.id,messages:content)).write(to:url,options:.atomic)
+                        store.studySessions.append(session)
+                    }
+                    try await until("open sample book") { first(ReaderPDFView.self,in:window){ $0.document != nil && isVisible($0,in:window) } != nil }
+                    try mark("demo-start")
+                    try await until("record sample course interactions") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-running").path) }
+                    store.presentCourseWorkspace(.sessions,selecting:scale.id.uuidString,courseID:course)
+                    try await checkUntil("course_rows","both course conversations are visible",seconds:60) {
+                        let state = try await ui("study-surface","SceneWindow")
+                        result["course_frame"] = state
+                        return state["first"] as? Bool == true && state["second"] as? Bool == true
+                    }
+                    try picture("course-conversations")
+                    _ = try await ui("click-control-center","course-entry",value:wave.title)
+                    try await checkUntil("open_other_course_chat","one click continues the selected course conversation",seconds:45) {
+                        !store.courseWorkspacePresented && store.activeStudySessionID == wave.id && store.messages.first?.text == "为什么波峰超过了方波？"
+                    }
+                    try await until("chat ready for reading") { store.messages.last.flatMap { conversation(containing:$0.id) }?.collection.window === window }
+                    try picture("course-continued")
+                    store.openExcerptBook(courseID:course,at:excerpt.id)
+                    try await checkUntil("excerpt_text_and_remark","actual excerpt and remark in the sheet",seconds:60) {
+                        let state = try await ui("study-surface","SceneWindow")
+                        result["excerpt_frame"] = state
+                        return state["quote"] as? Bool == true && state["remark"] as? Bool == true
+                    }
+                    try picture("course-excerpts")
+                    let screen = try await ui("pdf-window","excerpts")
+                    let source = try unwrap(screen["image"] as? String,"missing window")
+                    try Data(contentsOf:URL(fileURLWithPath:source)).write(to:path.appendingPathComponent("onboarding-course-sheet.png"))
+                    _ = try await ui("escape-key","SceneWindow")
+                    try await checkUntil("close_keeps_context","closing the book restores the same workspace") {
+                        !store.excerptBookPresented && store.activeStudySessionID == wave.id && store.selectedMaterialItem?.id == original.id && store.activeNoteItem?.id == note.id && store.excerpts(in:course).map(\.id) == excerpts.map(\.id)
+                    }
+                    try picture("course-closed")
+                    try mark("demo-stop")
+                    try await until("finish actual recording"){ FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-done").path) }
+                    try write("diagnostic_passed")
+                    return exitIfRequested(0)
                 }
                 if scenario == "memory" {
                     let course = try await store.createCourseInLibraryAsync(title: "信号与系统")

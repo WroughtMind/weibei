@@ -14,7 +14,7 @@ case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknow
 case "$WEIBEI_TARGET_ARCH/$SCENARIO" in
   x86_64/conversation) SCENARIO=memory ;;
   x86_64/business) SCENARIO=lookup ;;
-  x86_64/picker) SCENARIO=sources ;;
+  x86_64/picker) SCENARIO=styles ;;
   x86_64/toolbar) SCENARIO=scale ;;
   arm64/conversation) SCENARIO=memory ;;
   arm64/business) SCENARIO=reading ;;
@@ -217,6 +217,12 @@ if scenario == 'sample':
     if conversation_failure is not None: raise conversation_failure
     assert {'disconnected_course_has_reconnect_not_delete','english_course_menu','no_destructive_action_in_recovery','reconnected_same_note_and_excerpts','menu_restored_after_reconnect'} <= focused['checks'].keys()
     print('启动、双语空白三栏、试读、独立笔记与断开课程的重连检查通过。')
+    sys.exit(0)
+if scenario == 'styles':
+    focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['scenario'] == scenario
+    assert {'course_rows','open_other_course_chat','excerpt_text_and_remark','close_keeps_context'} <= focused['checks'].keys()
+    print('在课程中点击另一条对话、查看摘抄与批注、Esc 关闭后核对文稿与笔记。')
     sys.exit(0)
 if scenario == 'memory':
     focused = verify(business_path, 'source', 'diagnostic_passed')
