@@ -878,7 +878,12 @@ enum CatalystBusinessCheck {
                         store.activeStudySessionID == session.id && originalOnScreen()
                     }
                     try picture("memory-question")
-                    _ = try await ui("click-control-center","course-action",value:"返回学习记忆")
+                    let targetClick = try await ui("click-control-center","chat-memory-return")
+                    let titleBottom = first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "CHAT-title-hover" }.map { rect($0,in:window).maxY } ?? window.safeAreaInsets.top
+                    let clickY = (targetClick["window_y"] as? NSNumber)?.doubleValue ?? -1
+                    result["memory_return_click"] = ["title":Double(titleBottom),"center":clickY]
+                    try check("memory_return_clear_of_title", clickY > Double(titleBottom))
+                    try await checkUntil("return_opens_memory","one physical click restores the course") { store.courseWorkspacePresented && store.courseMemoryLocation == location }
                     try await waitForControl("learning-memory-open-source")
                     let again = try await scan("return")
                     try picture("memory-return")
@@ -1153,13 +1158,17 @@ enum CatalystBusinessCheck {
                 try require(store.chatSearch?.messageIDs == [question.id, final.id], "wrong matched message ids")
                 try picture("lookup-first")
                 let y = conversation()?.collection.contentOffset.y ?? 0
-                try await run([.press("forward", "下一条匹配消息")])
+                let matchTitle = first(HoverPassThroughRegion.Probe.self, in: window) { $0.accessibilityIdentifier == "CHAT-title-hover" }.map { rect($0,in:window).maxY } ?? window.safeAreaInsets.top
+                let matchClick = try await ui("click-control-center","course-action",value:"下一条匹配消息")
+                let matchY = (matchClick["window_y"] as? NSNumber)?.doubleValue ?? -1
+                result["match_navigation_click"] = ["title":Double(matchTitle),"center":matchY]
+                try check("match_clear_of_title",matchY > Double(matchTitle))
                 try await checkUntil("go_to_next", "the matched sentence of the final answer is visible") { visibleHit(final) }
                 let nextY = conversation()?.collection.contentOffset.y ?? 0
                 result["move"] = Double(nextY - y)
                 try require(nextY > y, "the next search match did not scroll")
                 try picture("lookup-next")
-                try await run([.press("back", "上一条匹配消息")])
+                _ = try await ui("click-control-center","course-action",value:"上一条匹配消息")
                 try await checkUntil("go_back", "the question is visible again") { visibleHit(question) }
                 try picture("lookup-back")
                 try await run([.press("close", "结束查找")])

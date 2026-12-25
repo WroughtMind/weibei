@@ -13,6 +13,7 @@ case "$SCENARIO" in all|conversation|business|picker|toolbar) ;; *) echo 'unknow
 # Dispatch each isolated acceptance recording once, using its original runner input.
 case "$WEIBEI_TARGET_ARCH/$SCENARIO" in
   x86_64/conversation) SCENARIO=memory ;;
+  x86_64/business) SCENARIO=lookup ;;
   x86_64/picker) SCENARIO=sources ;;
   x86_64/toolbar) SCENARIO=scale ;;
   arm64/conversation) SCENARIO=memory ;;
@@ -220,7 +221,7 @@ if scenario == 'sample':
 if scenario == 'memory':
     focused = verify(business_path, 'source', 'diagnostic_passed')
     assert focused['scenario'] == scenario
-    assert {'memory_source_and_filter','original_message_visible','filter_and_entry_restored','deleted_has_no_source_link'} <= focused['checks'].keys()
+    assert {'memory_source_and_filter','original_message_visible','memory_return_clear_of_title','return_opens_memory','filter_and_entry_restored','deleted_has_no_source_link'} <= focused['checks'].keys()
     print('在实际界面从筛选后的学习记忆回到首条消息，再回到原筛选，删除示例来源后检查标记。')
     sys.exit(0)
 if scenario == 'sources':
@@ -239,6 +240,7 @@ if scenario == 'excerpt':
     sys.exit(0)
 if scenario == 'lookup':
     focused = verify(business_path, 'source', 'diagnostic_passed')
+    assert focused['checks']['match_clear_of_title'] == 'passed'
     assert focused['scenario'] == scenario
     assert {'cold_search','all_chats','course_only','go_to_first','go_to_next','go_back','close_preserves_context','draft_still_present'} <= focused['checks'].keys()
     print('在真实客户端查两门课，按范围切换，打开未加载的讨论并逐次核对屏幕上的匹配原句、关闭和原草稿。')
