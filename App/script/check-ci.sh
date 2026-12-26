@@ -18,7 +18,7 @@ case "$WEIBEI_TARGET_ARCH/$SCENARIO" in
   x86_64/toolbar) SCENARIO=scale ;;
   arm64/conversation) SCENARIO=memory ;;
   arm64/business) SCENARIO=reading ;;
-  arm64/picker) SCENARIO=sources ;;
+  arm64/picker) SCENARIO=styles ;;
   arm64/toolbar) SCENARIO=scale ;;
 esac
 export WEIBEI_ACCEPTANCE_SCENARIO="$SCENARIO"

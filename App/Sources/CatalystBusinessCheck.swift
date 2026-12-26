@@ -841,9 +841,10 @@ enum CatalystBusinessCheck {
                         try StudySessionMessageFile.encoder().encode(PersistedStudySessionMessages(sessionID:session.id,messages:content)).write(to:url,options:.atomic)
                         store.studySessions.append(session)
                     }
-                    try await until("open sample book") { first(ReaderPDFView.self,in:window){ $0.document != nil && isVisible($0,in:window) } != nil }
+                    let editor = try await waitEditorReady(store, noteID:note.id,seconds:90)
+                    try await until("open sample book",seconds:60) { editor.window === window && first(ReaderPDFView.self,in:window){ $0.document != nil && isVisible($0,in:window) } != nil }
                     try mark("demo-start")
-                    try await until("record sample course interactions") { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-running").path) }
+                    try await until("record sample course interactions",seconds:90) { FileManager.default.fileExists(atPath:path.appendingPathComponent("demo-running").path) }
                     store.presentCourseWorkspace(.sessions,selecting:scale.id.uuidString,courseID:course)
                     try await checkUntil("course_rows","both course conversations are visible",seconds:60) {
                         let state = try await ui("study-surface","SceneWindow")
