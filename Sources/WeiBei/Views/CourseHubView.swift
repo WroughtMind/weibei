@@ -20,6 +20,7 @@ struct CourseHubView: View {
     @State private var isSearching = false
     @State private var searchAvailability: CourseDocumentIndexAvailability = .ready
     @State private var searchRetryToken = 0
+    @State private var currentCourseOnly = false
     @State private var courseEntryPresentation: CourseProjectEntryPresentation?
 
     private var courseID: UUID? { store.courseWorkspaceCourseID }
@@ -29,7 +30,7 @@ struct CourseHubView: View {
         courseID.map { store.sessionsTouchingCourse($0).sorted { $0.updatedAt > $1.updatedAt } } ?? []
     }
     private var cleanedSearch: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var searchTaskID: String { "\(courseID?.uuidString ?? "")|\(cleanedSearch)|\(searchRetryToken)" }
+    private var searchTaskID: String { "\(courseID?.uuidString ?? "")|\(currentCourseOnly)|\(cleanedSearch)|\(searchRetryToken)" }
 
     private var continueReading: (item: StudyItem, location: StudyLocation?)? {
         guard let courseID else { return nil }
@@ -225,6 +226,13 @@ struct CourseHubView: View {
                     Text(store.ui("\(searchResults.count) 项", "\(searchResults.count) results")).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
                 }
                 Spacer(minLength: 0)
+                if !cleanedSearch.isEmpty {
+                    ForEach([true, false], id: \.self) { scoped in
+                        Button(scoped ? store.ui("本课", "This course") : store.ui("全部", "All")) { currentCourseOnly = scoped }
+                            .buttonStyle(WeiBeiTextActionButtonStyle(active: currentCourseOnly == scoped))
+                            .accessibilityAddTraits(currentCourseOnly == scoped ? .isSelected : [])
+                    }
+                }
             }
             .padding(.bottom, 12)
             CourseHairline()
@@ -306,12 +314,12 @@ struct CourseHubView: View {
             }
             .frame(minHeight: 62)
         } else {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 if searchAvailability != .ready {
                     HStack(spacing: 10) {
                         Text(searchAvailability == .indexing
                             ? store.ui("课程资料仍在建立搜索索引，结果可能尚未完整。", "Course materials are still being indexed, so results may be incomplete.")
-                            : store.ui("部分课程资料无法读取或建立搜索索引，请检查课程文件夹后重试。", "Some course materials could not be read or indexed. Check the course folder and retry."))
+                            : store.ui("部分资料或对话无法搜索，当前只显示能读取的结果。", "Some materials or chats could not be searched. Showing available results."))
                             .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
                         Spacer(minLength: 8)
                         Button(store.ui("重试", "Retry")) { searchRetryToken += 1 }.buttonStyle(WeiBeiTextActionButtonStyle())
@@ -319,7 +327,7 @@ struct CourseHubView: View {
                     .frame(minHeight: 62)
                     if !searchResults.isEmpty { CourseHairline() }
                 } else if searchResults.isEmpty {
-                    Text(store.ui("没有找到与“\(cleanedSearch)”相关的内容，已搜索全部课程。", "Nothing matched “\(cleanedSearch)” — all courses were searched."))
+                    Text(store.ui("没有找到与“\(cleanedSearch)”相关的内容。", "Nothing matched “\(cleanedSearch)”."))
                         .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
                 }
                 ForEach(searchResults) { hit in
@@ -387,7 +395,10 @@ struct CourseHubView: View {
         guard let courseID, !query.isEmpty else { return }
         let span = WeiBeiPerf.begin("course.search_to_next_main_queue_proxy")
         isSearching = true
-        let outcome = await store.searchAllCourses(currentCourseID: courseID, query: query)
+        let outcome = await store.searchAllCourses(currentCourseID: courseID, query: query, currentOnly: currentCourseOnly) { partial in
+            guard !Task.isCancelled, request == searchTaskID, store.courseWorkspaceCourseID == courseID else { return }
+            (searchResults, searchAvailability, isSearching) = (partial.hits, partial.availability, false)
+        }
         guard !Task.isCancelled, request == searchTaskID, store.courseWorkspaceCourseID == courseID else {
             return WeiBeiPerf.end(span, extra: "outcome=superseded scope=global")
         }

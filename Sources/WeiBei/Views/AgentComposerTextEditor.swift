@@ -123,7 +123,7 @@ struct AgentComposerTextEditor: NSViewRepresentable {
                textView.string.isEmpty, !textView.hasMarkedText(), parent.acceptSuggestion?() == true { return true }
             let isReturn = commandSelector == #selector(NSResponder.insertNewline(_:))
                 || commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))
-            guard isReturn, !textView.hasMarkedText(), NSApp.currentEvent?.modifierFlags.contains(.shift) != true else { return false }
+            guard isReturn, !parent.submitsAgentDraft, !textView.hasMarkedText(), NSApp.currentEvent?.modifierFlags.contains(.shift) != true else { return false }
             parent.submit()
             return true
         }

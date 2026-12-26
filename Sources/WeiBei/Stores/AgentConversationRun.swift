@@ -26,14 +26,15 @@ final class AgentConversationRun {
 
     init(chatID: UUID?) { self.chatID = chatID }
 
-    lazy var pump = AgentStreamingDisplayPump(hooks: .init(
-        append: { [weak self] text in self?.streaming.text.append(text) },
-        replace: { [weak self] text in self?.streaming.text = text },
+    lazy var pump = AgentStreamingDisplayPump(
+        publish: { [weak self] text in
+            if self?.streaming.text != text { self?.streaming.text = text }
+        },
         didDrain: { [weak self] in
             self?.streaming.finishDisplaying()
             self?.latestAgentStreamingText = ""
         }
-    ))
+    )
 }
 
 enum AgentConversationExecution { @TaskLocal static var run: AgentConversationRun? }

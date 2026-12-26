@@ -39,7 +39,15 @@ struct ThreePaneReorderDrag: Equatable { var role: WorkspacePaneRole, translatio
 enum CourseHomeSearchResultKind: String, Sendable { case material, note, chat }
 struct CourseHomeSearchResult: Identifiable, Sendable {
     let id: String, kind: CourseHomeSearchResultKind, itemID: String?, sessionID: UUID?, title: String, detail: String, matchedText: String?
+    var matchedMessageIDs: [UUID] = []
 }
+struct CourseMemoryLocation: Equatable {
+    let courseID: UUID
+    let entryID: UUID?
+    var showsProfile = false
+    var search = ""
+}
+
 enum CourseWorkspaceDestination: String, CaseIterable, Sendable { case hub, relations, materials, notes, sessions, memory }
 enum CourseOwnedFileRole: String, Codable, Sendable {
     case material, note
@@ -128,7 +136,7 @@ enum ContentSourceRemovalError: LocalizedError {
 @MainActor
 final class WorkspaceStore: ObservableObject {
     @Published var importedItems: [StudyItem] = [] { didSet { (itemIndexByIDCache, courseMaterialsCache, courseNotebookItemsCache, courseItemsByCourseIDCache) = (nil, nil, nil, nil) } }
-    @Published private var readerTabIDs: [String] = []
+    @Published var readerTabIDs: [String] = []
     @Published var selectedItemID: String? {
         willSet { if selectedItemID != newValue { commitCurrentReaderLocation() } }
         didSet {
@@ -141,6 +149,7 @@ final class WorkspaceStore: ObservableObject {
     @Published var courses: [Course] = [] { didSet { courseIndexByIDCache = nil } }
     var courseLibraryRootPath: String?, courseLibraryRootIdentity: ImportedFileIdentity?, courseLibraryRootBookmarkData: Data?, courseLibraryRootURL: URL?, courseLibraryUnavailableReason: String?, fileMissingSinceByItemID: [String: Date] = [:]
     @Published var libraryMigrationInFlight = false
+    @Published var libraryMigrationProgress: LibraryMigrationProgress?
     @Published var libraryLocationPickerPresented = false
     @Published var libraryPlacementInFlight = false
     @Published var courseItemMemberships: [CourseItemMembership] = [] { didSet { (courseMembershipIndex, membershipIndicesByCourseItemCache) = (CourseItemMemberships(values: courseItemMemberships), nil) } }
@@ -150,7 +159,7 @@ final class WorkspaceStore: ObservableObject {
     @Published var noteEditorRecoveryConflictsByItemID: [String: NoteEditorRecoveryConflict] = [:]
     var noteEditorConflictProbeDocumentID: String?, latestNoteEditorSnapshot: (documentID: String, digest: String, baseDigest: String, revision: UInt64)?, noteEditorRecoveryRequestIDs: [String: UUID] = [:], noteEditorSnapshotPersistenceTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     let noteRecoveryStore = NoteRecoveryStore()
-    lazy var noteEditingSession = NoteEditingSession(documentID: "") { [weak self] in self?.acceptNoteEditorSnapshot($0) }
+    lazy var noteEditingSession = NoteEditingSession(documentID: "", onSnapshotAccepted: { [weak self] in self?.acceptNoteEditorSnapshot($0) })
     @Published private var reasoningEfforts = loadReasoningEfforts() {
         didSet { UserDefaults.standard.set(reasoningEfforts, forKey: "agentReasoningEfforts") }
     }
@@ -204,9 +213,15 @@ final class WorkspaceStore: ObservableObject {
     @Published var learningMemoryStates: [ScopedLearningMemoryState] = []
     @Published var studySessions: [StudySession] = [] { didSet { (studySessionIndexByIDCache, orderedStudySessionsCache) = (nil, nil) } }
     let sessionMessagePersistence: StudySessionMessagePersistence
+    @Published var chatSearch: ChatSearch?
+    @Published var conversationRevealMessageID: UUID?
+    @Published var memoryReturnLocation: CourseMemoryLocation?
+    @Published var courseMemoryLocation: CourseMemoryLocation?
     @Published var activeStudySessionID: UUID? {
         didSet {
             if oldValue != activeStudySessionID {
+                (chatSearch, conversationRevealMessageID) = (nil, nil)
+                memoryReturnLocation = nil
                 discardComposerPrediction(in: oldValue)
                 clearAutomaticSelectionAttachment()
             }
@@ -230,9 +245,20 @@ final class WorkspaceStore: ObservableObject {
     var focusedPane: PaneFocus { get { paneState.focusedPane } set { if paneState.focusedPane != newValue { paneState.focusedPane = newValue } } }
     var focusRequest: Int { get { paneState.focusRequest } set { if paneState.focusRequest != newValue { paneState.focusRequest = newValue } } }
     @Published var showDailyInspiration = true
-    @Published var commandPalettePresented = false { didSet { if !commandPalettePresented { (commandPaletteChatsOnly, commandPaletteQuery) = (false, "") } } }
+    var focusedComposerID: UUID?
+    private(set) var paletteComposerID: UUID?
+    @Published var commandPalettePresented = false {
+        willSet { if newValue && !commandPalettePresented { paletteComposerID = focusedComposerID ?? activeStudySessionID } }
+        didSet {
+            if !commandPalettePresented {
+                (commandPaletteChatsOnly, commandPaletteQuery, paletteComposerID) = (false, "", nil)
+                sourceChoices = nil
+            }
+        }
+    }
     @Published var commandPaletteChatsOnly = false
     @Published var commandPaletteQuery = ""
+    var sourceChoices: (reference: String, ids: [String])?
     var librarySearch = ""
     @Published private(set) var readerSourceHighlight = ""
     @Published private(set) var readerSourceHighlightPageIndex: Int?
@@ -306,13 +332,12 @@ final class WorkspaceStore: ObservableObject {
         }
     }
     @Published private var unresolvedContentCommands: [TrackedNoteEditorCommand] = []
-    @Published var transientNoteStatus: String?
-    @Published var transientNoteStatusRevealURL: URL?
+    @Published var transientNoteFeedback: TransientNoteFeedback?
     @Published private var noteSelectionTransitionState = NoteSelectionTransitionState.idle
     private var noteSelectionWatchdogTask: Task<Void, Never>?, rejectedCommandSelfHealTask: Task<Void, Never>?, pendingSelectionSelfHealTask: Task<Void, Never>?, pendingNoteSelection: PendingNoteSelection?, pendingNoteSelectionRiskTask: Task<Void, Never>?
     private var rejectedCommandSelfHealAttempts = 0, pendingSelectionSelfHealAttempts = 0
     private static let selfHealAttemptLimit = 3
-    var pendingDeletionUndo: PendingDeletionUndo?, noteSelectionWatchdogSeconds: TimeInterval = 8, noteSelectionSelfHealDelaySeconds: TimeInterval = 0.8, allowsUnsavedRelaunch = false, transientNoteStatusGeneration = 0, transientNoteStatusTask: Task<Void, Never>?
+    var noteSelectionWatchdogSeconds: TimeInterval = 8, noteSelectionSelfHealDelaySeconds: TimeInterval = 0.8, allowsUnsavedRelaunch = false, transientNoteStatusGeneration = 0, transientNoteStatusTask: Task<Void, Never>?
     let userOperationRisks = UserOperationRiskCenter(), courseSidebarTags = CourseSidebarTagState(), sessionDrafts = AgentSessionDrafts(), courseProjectFileWorker = CourseProjectFileWorker()
     @Published var importantOperationError: String?
     @Published var importantOperationNotice: ImportantOperationNotice?
@@ -334,7 +359,8 @@ final class WorkspaceStore: ObservableObject {
     @Published var adaptImportedDocumentColors = true
     @Published var interfaceLanguage: WeiBeiInterfaceLanguage = .preferred
     @Published var interfaceTextScale: WeiBeiTypography.TextScale = .standard
-    enum ConnectionSetupStep { case credentials, model }
+    enum ConnectionSetupStep { case credentials, model, translation }
+    var feedbackDraft = FeedbackDraft()
     private(set) var settingsConnectionSetup: ConnectionSetupStep?
     @Published var settingsPresented = false {
         didSet { if !settingsPresented { settingsConnectionSetup = nil } }
@@ -365,7 +391,7 @@ final class WorkspaceStore: ObservableObject {
     var selfCheckAgentResponder: ((StudyAgentRequest) async throws -> StudyAgentReply)?, usesBackgroundWorkspacePersistenceForSelfCheck = false
     private var capturesAgentRequestForSelfCheck = false, selfCheckCapturedAgentRequest: StudyAgentRequest?
 #endif
-    var lastWork: WorkspaceResumePoint?, pendingComposerDraft: String?, recoveredInterruptedAgentReply = false
+    var lastWork: WorkspaceResumePoint?, recoveredInterruptedAgentReply = false
     /// Session-local identity of the one reusable, newly created empty Chat.
     private var freshlyCreatedEmptyStudySessionID: UUID?, agentContextRevision: UInt64 = 0, lastAgentReplyContextRevision: UInt64?
     var coursePortableStateRevisions: [UUID: UInt64] = [:], coursePortableStateDigests: [UUID: String] = [:], dirtyPortableCourseIDs = Set<UUID>(), blockedPortableCourseIDs = Set<UUID>(), oversizedPortableCourseIDs = Set<UUID>(), persistedWorkspaceCourseIDs = Set<UUID>(), needsPortableCourseStateBootstrap = false
@@ -381,6 +407,7 @@ final class WorkspaceStore: ObservableObject {
     private var noteSourceRelationIndex = NoteSourceRelationIndex(links: []), courseWorkspaceReturnFocus: PaneFocus?, workspacePersistenceRemovingCourseID: UUID?, workspaceRemovalCommitObserved = false
     var courseMembershipIndex = CourseItemMemberships(), activeCourseSecurityScopes: [String: URL] = [:], activeCourseRemovalTokens: [UUID: UUID] = [:], activeCourseRemovalTransactionID: UUID?, pendingCourseTrashReceiptCleanups: [CourseTrashReceiptCleanup] = [], activeCourseFileMutationCounts: [UUID: Int] = [:], activeItemFileMutationIDs = Set<String>()
     var courseReconciliationWaiters: [CheckedContinuation<Void, Never>] = []
+    var pendingCourseRecovery: Task<Void, Never>?
     var resolvedCourseRootURLs: [UUID: URL] = [:], courseRootUnavailableReasons: [UUID: String] = [:], courseReconciliationTask: Task<Void, Never>?, courseReconciliationInFlight = false, lastCourseReconciliationLookupCount = 0
 
     // Lazy O(1) lookup caches — invalidated on array writes; never @Published.
@@ -450,7 +477,7 @@ final class WorkspaceStore: ObservableObject {
         notebookMarkdownWriter: @escaping (String, URL) throws -> Void = WorkspaceStore.writeNotebookMarkdown,
         noteBackupRootURL: URL? = nil, notebookFileMover: @escaping (URL, URL) throws -> Void = WorkspaceStore.moveNotebookFile,
         courseFileSourceRemover: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
-        contentSourceTrashMover: @escaping @Sendable (URL) throws -> URL = WorkspaceStore.defaultTrashMover,
+        contentSourceTrashMover: @escaping @Sendable (URL) throws -> URL = { try WorkspaceStore.defaultTrashMover($0) },
         workspaceSnapshotWriter: @escaping @Sendable (Data, URL) throws -> Void = { try WorkspaceStore.writeWorkspaceSnapshot($0, to: $1) },
         coursePortableStateWriter: @escaping (Data, URL, ImportedFileIdentity, Data?, () throws -> Void) throws -> Void = CourseProjectFileWorker.writePortableState,
         selectionAskThreadDefaults: UserDefaults = .standard, startsAtBlankEntries: Bool = false, startsCourseFileMaintenance: Bool = true
@@ -482,9 +509,13 @@ final class WorkspaceStore: ObservableObject {
         WeiBeiThemeRuntime.mode = appearanceMode
         let (resolvedBookmarks, migratedIdentities) = (resolvePersistedImportedFileBookmarks(), migrateLegacyImportedItemIdentities())
         if !startsAtBlankEntries { noteText = noteText(for: activeNoteItem) } else {
-            captureLastWork()
+            // The saved point also knows which pane had focus and which unsent draft belonged to it.
+            if lastWork == nil {
+                if let activeStudySessionID { restoreAgentDraft(for: activeStudySessionID) }
+                captureLastWork()
+            }
             readerTabIDs.removeAll()
-            (selectedItemID, activeNotebookItemID, activeStudySessionID, activeCourseID, noteText, messages, agentDraft, pendingComposerDraft) = (nil, nil, nil, nil, "", [], "", nil)
+            (selectedItemID, activeNotebookItemID, activeStudySessionID, activeCourseID, noteText, messages, agentDraft) = (nil, nil, nil, nil, "", [], "")
             (blankNoteDraftMaterialID, pendingBlankNoteText, readerSearch, showLibrary, showReader, showAgent, showNotes, showDocumentSearch) = (nil, "", "", false, false, false, false, false)
             (threePaneOrder, agentSurface, selectionContext, selectionAttachments) = (WorkspacePaneRole.defaultThreePaneOrder, .hidden, nil, [])
         }
@@ -551,7 +582,7 @@ final class WorkspaceStore: ObservableObject {
     private func itemIndex(withID itemID: String) -> Int? { Self.cachedIndex(for: itemID, in: importedItems, cache: &itemIndexByIDCache, keyPath: \.id) }
     private func courseIndex(withID courseID: UUID) -> Int? { Self.cachedIndex(for: courseID, in: courses, cache: &courseIndexByIDCache, keyPath: \.id) }
     private func studySessionIndex(withID sessionID: UUID) -> Int? { Self.cachedIndex(for: sessionID, in: studySessions, cache: &studySessionIndexByIDCache, keyPath: \.id) }
-    private func studySession(withID sessionID: UUID) -> StudySession? { studySessionIndex(withID: sessionID).map { studySessions[$0] } }
+    func studySession(withID sessionID: UUID) -> StudySession? { studySessionIndex(withID: sessionID).map { studySessions[$0] } }
     private var selectionAskThreadIDs: Set<UUID> {
         if let cache = selectionAskThreadIDsCache { return cache }
         let ids = Set(selectionAskThreads.map(\.id))
@@ -723,6 +754,16 @@ final class WorkspaceStore: ObservableObject {
         return ordered
     }
     var historicalStudySessions: [StudySession] { orderedStudySessions.filter(\.hasChatHistory) }
+    // Unsent work is available in the chat switcher, but is not conversation history.
+    var switchableStudySessions: [StudySession] { orderedStudySessions.filter(hasConversationContent) }
+    func hasConversationContent(_ session: StudySession) -> Bool {
+        session.hasChatHistory || !session.composerQuotes.isEmpty || !composerDraft(for: session.id).isEmpty
+    }
+    private var reusableBlankSession: StudySession? {
+        guard let id = freshlyCreatedEmptyStudySessionID, id == activeStudySessionID,
+              let session = studySession(withID: id), !hasConversationContent(session) else { return nil }
+        return session
+    }
     func studySessions(in courseID: UUID) -> [StudySession] { historicalStudySessions.filter { $0.relatedCourseIDs.contains(courseID) } }
     func learningMemoryKindLabel(_ kind: LearningMemoryKind) -> String {
         switch kind {
@@ -751,26 +792,22 @@ final class WorkspaceStore: ObservableObject {
         let session = StudySession(title: title)
         studySessions.append(session)
         sessionMessagePersistence.markLoaded(session.id)
-        (activeStudySessionID, freshlyCreatedEmptyStudySessionID, messages) = (session.id, session.id, [])
-        restoreAgentReplyState(from: session)
+        freshlyCreatedEmptyStudySessionID = session.id
+        switchActiveStudySession(to: session)
         return session
     }
     @discardableResult func createStudySession(courseID: UUID?) -> StudySession? {
-        if let blankID = freshlyCreatedEmptyStudySessionID, let session = studySession(withID: blankID), session.messages.isEmpty, session.composerQuotes.isEmpty {
-            (activeStudySessionID, messages, agentDraft, pendingComposerDraft, sessionDrafts.textBySession[session.id]) = (session.id, [], "", nil, "")
-            return session
-        }
+        if let session = reusableBlankSession { return session }
         saveActiveAgentDraft()
         syncActiveStudySession()
         let session = createBlankStudySession(title: ui("新对话", "New Chat"))
-        (agentDraft, pendingComposerDraft, lastAgentReplyContextRevision) = ("", nil, nil)
         invalidateAgentContext()
         save()
         return session
     }
-    private func switchActiveStudySession(to session: StudySession, restoreDraft: Bool = true) {
+    private func switchActiveStudySession(to session: StudySession) {
         (activeStudySessionID, messages) = (session.id, session.messages)
-        if restoreDraft { restoreAgentDraft(for: session.id) }
+        restoreAgentDraft(for: session.id)
         restoreAgentReplyState(from: session)
     }
     @discardableResult func activateStudySession(_ id: UUID, expectedCourseID: UUID?, expectedScopeNeedsReview: Bool) -> Bool {
@@ -781,8 +818,7 @@ final class WorkspaceStore: ObservableObject {
         }
         saveActiveAgentDraft()
         syncActiveStudySession()
-        if let blankID = freshlyCreatedEmptyStudySessionID, blankID != id,
-           studySession(withID: blankID)?.messages.isEmpty == true, conversationQuotes(in: blankID).isEmpty {
+        if let blankID = reusableBlankSession?.id {
             studySessions.removeAll { $0.id == blankID }
             sessionDrafts.textBySession.removeValue(forKey: blankID)
         }
@@ -848,7 +884,7 @@ final class WorkspaceStore: ObservableObject {
     }
     func ensureActiveStudySession(preferFresh: Bool = false) {
         if !preferFresh, let session = loadStudySessionForActivation(activeStudySessionID) ?? loadStudySessionForActivation(orderedStudySessions.first?.id) {
-            return switchActiveStudySession(to: session, restoreDraft: false)
+            return switchActiveStudySession(to: session)
         }
         _ = createBlankStudySession(title: ui("新对话", "New chat"))
     }
@@ -898,10 +934,9 @@ final class WorkspaceStore: ObservableObject {
         let reply = session.messages.last { $0.role == .assistant }
         (lastFailedAgentQuestion, lastAgentFailureKind) = (reply?.retryQuestion, reply?.failureKind)
     }
-    private func saveActiveAgentDraft() { if let activeStudySessionID { sessionDrafts.textBySession[activeStudySessionID] = pendingComposerDraft ?? agentDraft } }
+    private func saveActiveAgentDraft() { if let activeStudySessionID { sessionDrafts.textBySession[activeStudySessionID] = agentDraft } }
     func restoreAgentDraft(for sessionID: UUID) {
         agentDraft = sessionDrafts.textBySession[sessionID] ?? studySession(withID: sessionID)?.draft ?? ""
-        pendingComposerDraft = agentDraft.isEmpty ? nil : agentDraft
     }
 
     var agentReplyActionIDsInFlight = Set<UUID>()
@@ -1145,7 +1180,20 @@ final class WorkspaceStore: ObservableObject {
         if saved { invalidateAgentContext() }
     }
     private func item(_ itemID: String, belongsTo courseID: UUID?) -> Bool { item(withID: itemID) != nil && (courseID.map { courseMembershipIndex.courseIDs(for: itemID).contains($0) } ?? true) }
+    private func agentEditorDraft(for id: String) async throws -> NoteEditorSnapshotReadyEvent? {
+        guard activeNoteItemID == id, noteEditingSession.documentID == id, noteEditingSession.dirty else { return nil }
+        let snapshot = try await noteEditingSession.snapshot(persists: false)
+        guard snapshot.documentID == id else { throw CancellationError() }
+        return snapshot
+    }
+
     private func agentActionNoteMarkdown(_ item: StudyItem) async throws -> String {
+        if activeNoteItemID == item.id, noteEditingSession.documentID == item.id {
+            guard await freshActiveNoteEditorSnapshot(), !noteEditingSession.dirty,
+                  activeNoteItemID == item.id, noteEditorRecoveryConflictsByItemID[item.id] == nil else {
+                throw AgentConversationTargetError(message: ui("笔记仍在编辑或有未解决的冲突，已保留建议。请保存后重试。", "The note has pending edits or a conflict. Save it, then retry the saved proposal."))
+            }
+        }
         if !item.editsBackingMarkdownFile, let pending = notesByItemID[item.id] { return pending }
         if let cached = activeNoteItemID == item.id ? noteText : (notesByItemID[item.id] ?? loadedCourseNoteTextByItemID[item.id]) { return cached }
         return item.editsBackingMarkdownFile ? try await readNoteBackingMarkdown(item) : defaultNote(for: item)
@@ -1643,7 +1691,18 @@ final class WorkspaceStore: ObservableObject {
         applyNoteSourceRelationUpdate(touching: noteItemIDs.union([sourceItemID])) { $0.replaceNotes(for: sourceItemID, noteItemIDs: noteItemIDs.intersection(validNoteIDs).subtracting([sourceItemID])) }
     }
 
+    func showCourseMemory(_ location: CourseMemoryLocation) {
+        guard course(withID: location.courseID) != nil else {
+            showTransientNoteStatus(ui("原来的课程已不可用。", "The original course is unavailable."))
+            return
+        }
+        memoryReturnLocation = nil
+        presentCourseWorkspace(.memory, courseID: location.courseID)
+        courseMemoryLocation = location
+    }
+
     func presentCourseWorkspace(_ destination: CourseWorkspaceDestination = .hub, selecting itemID: String? = nil, courseID: UUID? = nil) {
+        courseMemoryLocation = nil
         if destination == .hub {
             if let span = courseHomePerformanceNavigationSpan { WeiBeiPerf.end(span, extra: "outcome=superseded") }
             courseHomePerformanceNavigationSpan = WeiBeiPerf.begin("navigation.course_home_to_next_main_queue_proxy")
@@ -1980,6 +2039,17 @@ final class WorkspaceStore: ObservableObject {
             openDocumentPane(.notes)
         }
     }
+    func closeContextualBrowser(_ kind: ContextualContentKind) {
+        if kind == .material {
+            guard materialPickerPresented else { return }
+            materialPickerPresented = false
+            focus(.reader)
+        } else {
+            guard notePickerPresented else { return }
+            notePickerPresented = false
+            focus(.notes)
+        }
+    }
     private func toggleDocumentPane(_ role: WorkspacePaneRole) {
         recordNavigationPoint()
         clearUnpinnedFloatingSelection()
@@ -2138,18 +2208,46 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func recordReaderPageNavigationPoint() { if selectedMaterialItem?.kind == .pdf { recordNavigationPoint() } }
-    var canOpenSelectedSourceReference: Bool { selectionContext?.isNoteSelection == true && sourceReferenceItem(from: selectionContext?.text) != nil }
-    func openExcerptSource(_ record: SelectionRemarkRecord) {
-        guard let id = record.itemID, let item = item(withID: id) else { return }
+    var canOpenSelectedSourceReference: Bool { selectionContext?.isNoteSelection == true && !sourceReferenceMatches(selectionContext?.text).isEmpty }
+    @discardableResult func openExcerptSource(_ record: SelectionRemarkRecord) -> Bool {
+        guard let id = record.itemID, let item = item(withID: id), fileMissingSinceByItemID[id] == nil else {
+            return reportMissingCourseDocument(.selection)
+        }
         excerptBookPresented = false
         openContextualItem(id, kind: item.isNotebookNote ? .note : .material)
         excerptRevealRequest = ExcerptRevealRequest(recordID: record.id)
+        return true
     }
     func openSelectedSourceReference() { if let text = selectionContext?.text { openSourceReference(text) } }
 
+    // Message-local citations have already been resolved by the renderer.
+    // An unresolved ID must never participate in fuzzy document-title matching.
+    @discardableResult func openSourceReference(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "weibei-source", url.host?.lowercased() == "excerpt" else {
+            return reportMissingCourseDocument()
+        }
+        guard url.pathComponents.count == 2, let id = UUID(uuidString: url.lastPathComponent),
+              let record = selectionRemarkRecords.first(where: { $0.id == id }) else {
+            return reportMissingCourseDocument(.selection)
+        }
+        return openExcerptSource(record)
+    }
+
     @discardableResult func openSourceReference(_ rawReference: String, itemID: String? = nil) -> Bool {
-        guard let item = itemID != nil ? itemID.flatMap(item(withID:)) : sourceReferenceItem(from: rawReference) else { return false }
+        if itemID == nil, let url = URL(string: rawReference), let scheme = url.scheme?.lowercased(),
+           scheme == "weibei-source" || scheme == "weibei-source-group" {
+            return openSourceReference(url)
+        }
         let ref = SourceReferenceTitle.parse(rawReference)
+        let matches = itemID.map { id in [item(withID: id)].compactMap { $0 } } ?? sourceReferenceMatches(rawReference)
+        guard let item = matches.first, fileMissingSinceByItemID[item.id] == nil || matches.count > 1 else {
+            return reportMissingCourseDocument()
+        }
+        if matches.count > 1 {
+            sourceChoices = (rawReference, matches.map(\.id))
+            (commandPaletteChatsOnly, commandPaletteQuery, commandPalettePresented) = (false, ref.title, true)
+            return false
+        }
         select(itemID: item.id)
         if item.isNotebookNote {
             revealDocumentPane(.notes, clearSelection: false)
@@ -2163,19 +2261,34 @@ final class WorkspaceStore: ObservableObject {
 
     func presentAllConversationsSearch() { (commandPaletteChatsOnly, commandPaletteQuery, commandPalettePresented) = (true, "", true) }
 
-    @discardableResult func openAgentReplySource(_ source: AgentReplySource) -> Bool {
-        if let discussionID = source.discussionID {
-            if selectionAskThreadIDs.contains(discussionID) {
-                openSelectionAskThread(discussionID, revealMessageID: source.messageID)
-                return selectionChatError == nil ? true : reportMissingCourseDocument()
+    @discardableResult func openDiscussionSource(_ discussionID: UUID, messageID: UUID?) -> Bool {
+        if selectionAskThreadIDs.contains(discussionID) {
+            openSelectionAskThread(discussionID, revealMessageID: messageID)
+            guard selectionChatError == nil else { return reportMissingCourseDocument(.discussion) }
+            if let messageID, !conversationMessages(in: discussionID).contains(where: { $0.id == messageID }) {
+                selectionChatRevealMessageID = nil
+                return reportMissingCourseDocument(.discussion)
             }
-            guard activateStudySession(discussionID, expectedCourseID: nil, expectedScopeNeedsReview: false) else { return reportMissingCourseDocument() }
-            if let messageID = source.messageID { NotificationCenter.default.post(name: .weiBeiScrollAgentToMessage, object: messageID) }
             return true
         }
+        guard activateStudySession(discussionID, expectedCourseID: nil, expectedScopeNeedsReview: false) else { return reportMissingCourseDocument(.discussion) }
+        if let messageID {
+            guard messages.contains(where: { $0.id == messageID }) else { return reportMissingCourseDocument(.discussion) }
+            chatSearch = nil
+            conversationRevealMessageID = messageID
+        }
+        revealDocumentPane(.agent, clearSelection: false)
+        return true
+    }
+
+    @discardableResult func openAgentReplySource(_ source: AgentReplySource) -> Bool {
+        if let discussionID = source.discussionID {
+            return openDiscussionSource(discussionID, messageID: source.messageID)
+        }
         guard let itemID = source.itemID, let item = item(withID: itemID),
-              source.courseID.map({ course(withID: $0) != nil && courseMembershipIndex.courseIDs(for: itemID).contains($0) }) ?? true,
-              item.isSample || item.isNotebookNote || item.urlPath != nil else { return reportMissingCourseDocument() }
+              fileMissingSinceByItemID[itemID] == nil,
+              source.courseID.map({ course(withID: $0) != nil && courseIDs(for: itemID).contains($0) }) ?? true,
+              item.isSample || item.isNotebookNote || item.urlPath != nil else { return reportMissingCourseDocument(source.kind) }
         let chatID = activeStudySessionID
         if let courseID = source.courseID { activateCourse(courseID) }
         if item.isNotebookNote {
@@ -2198,21 +2311,14 @@ final class WorkspaceStore: ObservableObject {
         return activeStudySessionID == chatID
     }
 
-    @discardableResult func openAgentCitation(kind: String, value: String) -> Bool {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        if openSourceReference("来源：\(trimmed)") || openSourceReference(trimmed) { return true }
-        guard let item = resolveStudyItem(matchingCitationTitle: trimmed) else { return reportMissingCourseDocument() }
-        if item.isNotebookNote || kind == "note" {
-            select(itemID: item.id)
-            revealDocumentPane(.notes, clearSelection: false)
-            return true
+    @discardableResult private func reportMissingCourseDocument(_ kind: AgentReplySourceKind = .material) -> Bool {
+        let message = switch kind {
+        case .discussion: ui("找不到原讨论或这条消息，可能已经删除。", "The discussion or message could not be found. It may have been deleted.")
+        case .note: ui("找不到原笔记，请检查它是否移出了课程。", "The note could not be found. Check whether it was moved out of this course.")
+        case .selection: ui("这段选区的来源已不可用。", "The source of this selection is unavailable.")
+        case .material: ui("找不到原文稿，请检查课程和文件位置。", "The document could not be found. Check the course and file location.")
         }
-        return openCourseMaterial(item.id) ? true : reportMissingCourseDocument()
-    }
-
-    @discardableResult private func reportMissingCourseDocument() -> Bool {
-        showTransientNoteStatus(ui("这份文稿已不在课程里", "This document is no longer in the course."))
+        showTransientNoteStatus(message)
         return false
     }
     var normalizedThreePaneOrder: [WorkspacePaneRole] { WorkspacePaneRole.normalized(threePaneOrder) }
@@ -2427,12 +2533,16 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func importFilesFromPanel() { presentImportPanel() }
-    @discardableResult func retryWorkspaceSave() -> Bool {
-        (try? waitForCourseFileOperation {
-            _ = self.restorePortableCourseStates()
-            guard self.blockedPortableCourseIDs.isEmpty, await self.reconcileCourseFilesNow(persistsChanges: false) else { return false }
-            return await self.persistWorkspaceNow()
-        }) ?? false
+    @discardableResult func retryWorkspaceSave() async -> Bool {
+        // Rereading a healthy course replaces edits that are still waiting to be saved.
+        // Only a conflict or an unreadable file requires a fresh copy from the folder.
+        let blocked = blockedPortableCourseIDs.subtracting(oversizedPortableCourseIDs)
+        if !blocked.isEmpty {
+            restorePortableCourseStates(only: blocked)
+            guard blockedPortableCourseIDs.isDisjoint(with: blocked) else { return false }
+        }
+        guard await reconcileCourseFilesNow(persistsChanges: false) else { return false }
+        return await flushPendingWorkspaceSaveAsync()
     }
     func importCourseMaterialsFromPanel() { importCourseMaterialsFromPanel(courseID: activeCourseID) }
     func importCourseMaterialsFromPanel(courseID: UUID?) { presentImportPanel(assigningToCourseID: courseID, panelTitle: ui("选择课程资料或文件夹", "Choose course materials or a folder")) }
@@ -2478,7 +2588,7 @@ final class WorkspaceStore: ObservableObject {
                 let progress = CourseFileOperationProgress(completed: offset + 1, total: expandedURLs.count, currentFileName: rawURL.lastPathComponent)
                 await MainActor.run { [weak self] in self?.courseFileOperationProgress = progress }
             }
-            await MainActor.run { [weak self] in
+            await MainActor.run { [weak self, copied, failures] in
                 guard let self else { return completion([]) }
                 self.courseFileOperationProgress = nil
                 let selectedItems = self.applyImportedCommonFiles(copied, selectsFirstImportedItem: selectsFirstImportedItem, reclassifiesExistingMarkdown: reclassifiesExistingMarkdown)
@@ -2685,29 +2795,30 @@ final class WorkspaceStore: ObservableObject {
     }
     private static func hasMeaningfulSelectionCharacter(_ text: String) -> Bool { text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.punctuationCharacters.contains($0) && !CharacterSet.controlCharacters.contains($0) } }
 
-    private func sourceReferenceItem(from rawReference: String?) -> StudyItem? {
-        let ref = SourceReferenceTitle.parse(rawReference ?? "")
-        guard !ref.title.isEmpty else { return nil }
+    private func sourceReferenceMatches(_ raw: String?) -> [StudyItem] {
+        let ref = SourceReferenceTitle.parse(raw ?? "")
+        let needle = normalizeCitationTitle(ref.title)
+        guard !needle.isEmpty else { return [] }
+        func matches(_ item: StudyItem, test: (String) -> Bool) -> Bool {
+            test(displayTitle(for: item)) || test(displaySubtitle(for: item))
+        }
         if let ordinal = ref.courseItemOrdinal {
-            let index = ordinal - 1
-            guard importedItems.indices.contains(index) else { return nil }
-            let item = importedItems[index], (title, subtitle) = (displayTitle(for: item), displaySubtitle(for: item))
-            return (title == ref.title || subtitle == ref.title || titlesLooselyMatch(title, ref.title) || titlesLooselyMatch(subtitle, ref.title)) ? item : nil
+            guard importedItems.indices.contains(ordinal - 1) else { return [] }
+            let item = importedItems[ordinal - 1]
+            return matches(item) { titlesLooselyMatch($0, ref.title) } ? [item] : []
         }
-        let matches = importedItems.filter { displayTitle(for: $0) == ref.title || displaySubtitle(for: $0) == ref.title }
-        return matches.isEmpty ? resolveStudyItem(matchingCitationTitle: ref.title) : (matches.count == 1 ? matches[0] : nil)
-    }
-    private func resolveStudyItem(matchingCitationTitle rawTitle: String) -> StudyItem? {
-        let needle = normalizeCitationTitle(rawTitle)
-        guard !needle.isEmpty else { return nil }
-        func pick(_ matches: [StudyItem]) -> StudyItem? { matches.isEmpty ? nil : (matches.count == 1 ? matches[0] : (matches.first(where: \.isCourseMaterial) ?? matches[0])) }
-        if let match = pick(importedItems.filter { normalizeCitationTitle(displayTitle(for: $0)) == needle || normalizeCitationTitle(displaySubtitle(for: $0)) == needle }) { return match }
-        if let match = pick(importedItems.filter { titlesLooselyMatch(displayTitle(for: $0), rawTitle) || titlesLooselyMatch(displaySubtitle(for: $0), rawTitle) }) { return match }
-        let contained = importedItems.filter {
-            let (t, s) = (normalizeCitationTitle(displayTitle(for: $0)), normalizeCitationTitle(displaySubtitle(for: $0)))
-            return t.contains(needle) || needle.contains(t) || s.contains(needle) || (!s.isEmpty && needle.contains(s))
+        let exact = importedItems.filter { matches($0) { $0 == ref.title } }
+        if !exact.isEmpty { return exact }
+        let normalized = importedItems.filter { matches($0) { normalizeCitationTitle($0) == needle } }
+        if !normalized.isEmpty { return normalized }
+        let loose = importedItems.filter { matches($0) { titlesLooselyMatch($0, ref.title) } }
+        if !loose.isEmpty { return loose }
+        return importedItems.filter { item in
+            matches(item) {
+                let title = normalizeCitationTitle($0)
+                return !title.isEmpty && (title.contains(needle) || needle.contains(title))
+            }
         }
-        return contained.count <= 1 ? contained.first : contained.min { abs(normalizeCitationTitle(displayTitle(for: $0)).count - needle.count) < abs(normalizeCitationTitle(displayTitle(for: $1)).count - needle.count) }
     }
     private func titlesLooselyMatch(_ lhs: String, _ rhs: String) -> Bool {
         let (a, b) = (normalizeCitationTitle(lhs), normalizeCitationTitle(rhs))
@@ -3116,10 +3227,10 @@ final class WorkspaceStore: ObservableObject {
     }
 #endif
 
-    private func makeAgentHostToolHandler(target: AgentConversationTarget, focusItemIDs: Set<String>, conflictMemoryOverrides: [String: String] = [:]) -> StudyAgentHostToolHandler {
+    private func makeAgentHostToolHandler(target: AgentConversationTarget, focusItemIDs: Set<String>) -> StudyAgentHostToolHandler {
         let (preferredCourseID, capturedItemIDs) = (target.courseID?.uuidString.lowercased(), Set(importedItems.map(\.id)))
-        var capturedConflictMemory = conflictMemoryOverrides
-        for itemID in noteEditorRecoveryConflictsByItemID.keys where capturedConflictMemory[itemID] == nil {
+        var capturedConflictMemory = [String: String]()
+        for itemID in noteEditorRecoveryConflictsByItemID.keys {
             if let note = item(withID: itemID), let text = agentToolNoteText(for: note) { capturedConflictMemory[itemID] = text }
         }
         let links = noteSourceLinks.filter { capturedItemIDs.contains($0.noteItemID) && capturedItemIDs.contains($0.sourceItemID) }
@@ -3131,6 +3242,15 @@ final class WorkspaceStore: ObservableObject {
                 return try await self.executeDiscussionTool(request, target: target, focusItemIDs: focusItemIDs)
             default: break
             }
+            // Read the live draft only when a tool actually targets it. Never serialize
+            // an unrelated editor before a conversation or during a library search.
+            let draft: NoteEditorSnapshotReadyEvent?
+            switch request {
+            case .courseRead(let id, _, _, _, _), .workspaceSearch(_, .material, .some(let id), _, _):
+                draft = capturedItemIDs.contains(id) ? try await self?.agentEditorDraft(for: id) : nil
+            default: draft = nil
+            }
+            try Task.checkCancellation()
             let currentSources: [AgentHostToolSource] = if case .webOpen = request { [] } else {
                 await MainActor.run { [weak self] () -> [AgentHostToolSource] in
                     guard let self else { return [] }
@@ -3146,7 +3266,13 @@ final class WorkspaceStore: ObservableObject {
                     }
                     return self.makeAgentProjectAccessSnapshot(target: target, onlyItemIDs: filterItemIDs, onlyCourseID: filterCourseID).sources.map { raw in
                         var source = raw
-                        if self.noteEditorRecoveryConflictsByItemID[source.item.id] != nil, let markdown = capturedConflictMemory[source.item.id] { source.memoryText = markdown }
+                        if let draft, draft.documentID == source.item.id {
+                            source.memoryText = draft.markdown
+                            source.projectItem.sourceRevision = CourseDocumentSearchIndex.sourceRevision(forMarkdown: draft.markdown)
+                            source.subtitle += self.ui(" · 编辑中的草稿", " · Current editor draft")
+                        } else if self.noteEditorRecoveryConflictsByItemID[source.item.id] != nil, let markdown = capturedConflictMemory[source.item.id] {
+                            source.memoryText = markdown
+                        }
                         return source
                     }.sorted { l, r in
                         let (lFocus, rFocus) = (focusItemIDs.contains(l.item.id), focusItemIDs.contains(r.item.id))
@@ -3465,32 +3591,35 @@ final class WorkspaceStore: ObservableObject {
         return result.status == .saved
     }
 
-    func updateLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope, kind: LearningMemoryKind, text rawText: String) -> Bool {
+    func updateLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope, kind: LearningMemoryKind, text rawText: String) async -> Bool {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let loc = learningMemoryLocation(memoryID, in: scope) else { return false }
         let entry = learningMemoryStates[loc.stateIndex].entries[loc.entryIndex]
-        guard entry.kind != kind || entry.text != text else { return workspaceSaveError == nil || retryWorkspaceSave() }
+        guard entry.kind != kind || entry.text != text else { return workspaceSaveError == nil ? true : await retryWorkspaceSave() }
         mutateLearningMemoryEntry(at: loc) { e, _ in (e.kind, e.text, e.evidence, e.origin, e.sessionID, e.messageID) = (kind, text, "[用户：界面修改]", .userStatement, nil, nil) }
-        return flushPendingWorkspaceSave()
+        return await flushPendingWorkspaceSaveAsync()
     }
 
     func resolveLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) { setLearningMemoryStatus(memoryID, in: scope, status: .resolved, resolutionEvidence: "[用户：界面确认]") }
     func restoreLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) { setLearningMemoryStatus(memoryID, in: scope, status: .active, resolutionEvidence: nil) }
 
-    @discardableResult func deleteLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) -> Bool {
+    @discardableResult func deleteLearningMemory(_ memoryID: UUID, in scope: LearningMemoryScope) async -> Bool {
         guard let loc = learningMemoryLocation(memoryID, in: scope) else { return false }
         let (previousState, previousContextRevision) = (learningMemoryStates[loc.stateIndex], agentContextRevision)
         learningMemoryStates[loc.stateIndex].entries.remove(at: loc.entryIndex)
         learningMemoryStates[loc.stateIndex].revision &+= 1
         let deletedState = learningMemoryStates[loc.stateIndex]
         invalidateAgentContext()
-        guard flushPendingWorkspaceSave() else {
-            var rollbackApplied = false
-            if learningMemoryStates[loc.stateIndex] == deletedState {
-                (learningMemoryStates[loc.stateIndex], rollbackApplied) = (previousState, true)
+        guard await flushPendingWorkspaceSaveAsync() else {
+            // The course may have moved or been edited while waiting for disk.
+            let rollbackIndex = learningMemoryStates.firstIndex(of: deletedState)
+            if let rollbackIndex {
+                learningMemoryStates[rollbackIndex] = previousState
                 if agentContextRevision == previousContextRevision &+ 1 { agentContextRevision = previousContextRevision }
             }
-            if !(rollbackApplied && flushPendingWorkspaceSave()) {
+            let rollbackApplied = rollbackIndex != nil
+            let verified = rollbackApplied ? await flushPendingWorkspaceSaveAsync() : false
+            if !verified {
                 WeiBeiLog.workspace.error("code=learning_memory_delete_rollback_unverified scope=\(String(describing: scope), privacy: .private) memory=\(memoryID.uuidString, privacy: .private) rollback_applied=\(rollbackApplied, privacy: .public)")
             }
             return false
@@ -3589,15 +3718,14 @@ final class WorkspaceStore: ObservableObject {
     func applyLastAgentAnswerToNote() { if let c = lastAgentAnswerContentForCurrentNote() { dispatchNoteCommand(.insertMarkdown, markdown: "\n\n\(noteBlockForAgentAnswer(c))") } }
     func replaceSelectionWithLastAgentAnswer() { if selectionContext?.isReplaceableNoteSelection == true, let c = lastAgentAnswerContentForCurrentNote() { dispatchNoteCommand(.replaceSelection, markdown: c) } }
     func applyAgentPatchToEditor() { if let c = lastAgentAnswerContentForCurrentNote() { dispatchNoteCommand(.applyAgentPatch, markdown: "\n\(noteBlockForAgentAnswer(c))") } }
-    /// A1: 回车与 ⌘↩ 只负责发送；「当前对话正在回答或正在停止」时直接返回，停止只走 `cancelAgentRequest(in:)`。
+    /// 发送和停止分开。回车换行，发送快捷键由当前编辑器处理，停止只走 `cancelAgentRequest(in:)`。
     func submitAgentDraft(targetCourseID: UUID? = nil, sessionID: UUID? = nil) {
-        guard let id = sessionID ?? activeStudySessionID, !isAgentRunning(in: id), agentRuns[id]?.isStoppingAgent != true,
+        guard let id = sessionID ?? activeStudySessionID,
+              id == activeStudySessionID || (id == activeSelectionAskThreadID && selectionAskThread(withID: id) != nil),
+              !isAgentRunning(in: id), agentRuns[id]?.isStoppingAgent != true,
               !composerDraft(for: id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         askAgent(replayingSelections: selectionAskThread(withID: id).map { [selectionChatContext($0)] }, targetCourseID: targetCourseID, targetSessionID: id)
     }
-    /// 命令面板「停止回答」的显式入口：只停止当前会话的回答，不碰草稿。
-    func stopActiveAgentChat() { if let id = activeStudySessionID { cancelAgentRequest(in: id) } }
-
     @discardableResult func askAgent(reusingLastUserMessage: Bool = false, replayingSelections: [SelectionContext]? = nil, targetCourseID: UUID? = nil, visibleQuestionOverride: String? = nil, questionOverride: String? = nil, targetSessionID: UUID? = nil) -> String? {
         let id = targetSessionID ?? activeStudySessionID, existingRun = id.flatMap { agentRuns[$0] }
         let question = (questionOverride ?? composerDraft(for: id)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3666,7 +3794,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func recordAgentTargetFailure(question: String, error: Error, appendUserMessage: Bool = true, targetCourseID: UUID? = nil, visibleQuestion: String? = nil, preserveComposerDraft: Bool = false, targetSessionID: UUID? = nil) {
-        if targetSessionID == nil { ensureActiveStudySession() }
+        if targetSessionID == nil, activeStudySession == nil { ensureActiveStudySession() }
         guard let sessionID = targetSessionID ?? activeStudySessionID, let session = studySession(withID: sessionID) else { return }
         let thread = selectionAskThread(withID: session.id), run = AgentConversationRun(chatID: session.id)
         run.selectionThreadID = thread?.id
@@ -3677,8 +3805,10 @@ final class WorkspaceStore: ObservableObject {
             focusedPane = .agent
             if appendUserMessage { appendAgentMessage(AgentMessage(role: .user, text: visibleQuestion ?? question, source: sourceTitle)) }
             appendAgentMessage(AgentMessage(role: .assistant, text: AgentFailureKind.generic.userMessage(language: interfaceLanguage, userFacingDetail: Self.userFacingAgentFailureDetail(for: error), draftPreserved: true), source: sourceTitle, completionState: .interrupted, origin: AgentReplyOrigin(requestID: UUID(), chatID: session.id, courseID: targetCourseID ?? session.courseID), failureKind: .generic, retryQuestion: question))
-            _ = flushPendingWorkspaceSave()
         }
+        // This also runs inside the async send path. Waiting on the main run
+        // loop here prevents the save task itself and the error UI from running.
+        _ = startImmediateWorkspaceSave()
     }
 
     private func currentVisualAssetsForAgent(access: AgentProjectAccessSnapshot, selectedItem: StudyItem?) async -> [StudyAgentVisualAsset] {
@@ -3703,7 +3833,6 @@ final class WorkspaceStore: ObservableObject {
             latestAgentStreamingText = reply.text
             _ = updateAgentMessage(messageID, in: target.sessionID) { ($0.text, $0.contentBlocks, $0.completionState, $0.sources, $0.failureKind, $0.retryQuestion, $0.toolTrace) = (reply.text, visibleContentBlocks, .completed, sources, nil, nil, reply.toolTrace) }
             if agentStreaming.isDisplaying(messageID) {
-                if agentStreamingUsesReducedMotion || !isAgentStreamingSurfaceVisible || agentStreaming.displayingChatID != activeStudySessionID { agentStreamingDisplayPump.replaceImmediately(cumulativeText: reply.text) }
                 agentStreamingDisplayPump.finish(cumulativeText: reply.text)
             }
             if reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, visibleContentBlocks.isEmpty, reply.toolTrace.isEmpty,
@@ -3751,7 +3880,6 @@ final class WorkspaceStore: ObservableObject {
             recordAgentTargetFailure(question: question, error: error, appendUserMessage: !reusingLastUserMessage, targetCourseID: target.courseID, visibleQuestion: visibleQuestionOverride, preserveComposerDraft: questionOverride != nil, targetSessionID: target.sessionID)
             return nil
         }
-        persistCurrentNote()
         // Focus materials/notes do not require project-file grants (legacyExternal etc.).
         let (replayMaterialItemID, replayNoteItemID, isSelectionChat) = (replayingSelections?.first(where: { $0.source == .document })?.itemID, replayingSelections?.first(where: { $0.source == .note })?.itemID, AgentConversationExecution.run?.selectionThreadID != nil)
         let sentMaterialItem: StudyItem? = reusingLastUserMessage
@@ -3761,7 +3889,7 @@ final class WorkspaceStore: ObservableObject {
             ? (replayContext?.noteItemID ?? replayNoteItemID ?? previousReply?.sources.first(where: { $0.kind == .note })?.itemID).flatMap(item(withID:))
             : replayNoteItemID.flatMap(item(withID:)) ?? (isSelectionChat ? nil : activeNoteItem) ?? confirmedAgentNotes(in: target).last.flatMap { item(withID: $0.itemID) }.flatMap { $0.isNotebookNote ? $0 : nil }
         let initialAccessItemIDs = Set([selectedMaterialItem?.id, activeNoteItem?.id, sentMaterialItem?.id, sentNoteItem?.id].compactMap { $0 } + selectionAttachments.compactMap(\.itemID) + (replayingSelections ?? []).compactMap(\.itemID))
-        var projectAccess = makeAgentProjectAccessSnapshot(target: target, onlyItemIDs: initialAccessItemIDs)
+        let projectAccess = makeAgentProjectAccessSnapshot(target: target, onlyItemIDs: initialAccessItemIDs)
         let focusAllowedItemIDs = Set(projectAccess.sources.map(\.item.id)).union([sentMaterialItem?.id, sentNoteItem?.id].compactMap { $0 }).union((replayingSelections ?? []).compactMap(\.itemID))
         let sentSelections = replayingSelections.map { $0.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.itemID.map(focusAllowedItemIDs.contains) == true } } ?? currentAgentSelections(allowedItemIDs: focusAllowedItemIDs)
         let sentQuotes = reusingLastUserMessage ? [] : conversationQuotes(in: target.sessionID)
@@ -3777,24 +3905,10 @@ final class WorkspaceStore: ObservableObject {
         let capturedNoteText = sentNoteItem.flatMap { note in projectAccess.sources.first(where: { $0.item.id == note.id })?.memoryText ?? loadedAgentNoteText(for: note) } ?? ""
         associateStudySession(target.sessionID, with: agentContextCourseIDs(for: sentSelections.compactMap(\.itemID) + [sentMaterialItemID, sentNoteItemID].compactMap { $0 }, targetCourseID: target.courseID))
         let (sentLearningContext, sentCourseProfile, sentLanguage) = (makeLearningContext(target: target), makeCourseProfileContext(courseID: target.courseID), interfaceLanguage)
-        let (snapshots, continuation) = AsyncStream<NoteEditorSnapshotReadyEvent?>.makeStream()
-        noteEditingSession.requestSnapshot { result in
-            continuation.yield(try? result.get())
-            continuation.finish()
-        }
 
         return Task { @MainActor in
-            var (sentNoteText, conflictMemoryOverrides, enteredRequest) = (capturedNoteText, [String: String](), false)
+            var enteredRequest = false
             defer { if !enteredRequest { agentRequestTask = nil } }
-            for await snapshot in snapshots {
-                guard let snapshot, snapshot.documentID == sentNoteItemID else { continue }
-                sentNoteText = snapshot.markdown
-                if let index = projectAccess.sources.firstIndex(where: { $0.item.id == snapshot.documentID }) {
-                    let resolvedText = agentToolNoteText(for: projectAccess.sources[index].item, editorText: snapshot.markdown)
-                    projectAccess.sources[index].memoryText = resolvedText
-                    if let resolvedText { conflictMemoryOverrides[snapshot.documentID] = resolvedText }
-                }
-            }
             guard !Task.isCancelled else { return }
             let sentVisualAssets = await currentVisualAssetsForAgent(access: projectAccess, selectedItem: sentMaterialItem)
             defer { sentVisualAssets.forEach { try? FileManager.default.removeItem(atPath: $0.filePath) } }
@@ -3803,7 +3917,7 @@ final class WorkspaceStore: ObservableObject {
             settleAgentStreamingDisplayImmediately()
             agentStreamingDisplayPump.stopAndReset()
             agentStreaming.reset()
-            (isAskingAgent, activeAgentRequestID, latestAgentStreamingText, lastAgentStreamingPublishNanoseconds, agentVisualizationIDsUpdatingHistory, agentStreaming.activityText) = (true, requestID, "", 0, [], ui("正在准备这门课", "Preparing this course"))
+            (isAskingAgent, activeAgentRequestID, latestAgentStreamingText, lastAgentStreamingPublishNanoseconds, agentVisualizationIDsUpdatingHistory) = (true, requestID, "", 0, [])
             defer {
                 agentRun.generateComposerPrediction = nil
                 if activeAgentRequestID == requestID {
@@ -3863,12 +3977,12 @@ final class WorkspaceStore: ObservableObject {
                 let courseContext = makeCourseContext(query: [question, sentSelectionText ?? ""].joined(separator: "\n\n"), courseID: target.courseID, access: projectAccess, focusMaterialItem: sentMaterialItem, focusNoteItem: sentNoteItem)
                 guard activeAgentRequestID == requestID else { return }
                 try validateAgentConversationTarget(target, mustBeActive: false)
-                let hostToolHandler = makeAgentHostToolHandler(target: target, focusItemIDs: Set([sentMaterialItemID, sentNoteItemID].compactMap { $0 }), conflictMemoryOverrides: conflictMemoryOverrides)
+                let hostToolHandler = makeAgentHostToolHandler(target: target, focusItemIDs: Set([sentMaterialItemID, sentNoteItemID].compactMap { $0 }))
                 let sourceReference = SourceReferenceTitle.parse(sentMaterialTitle), sessionMessages = studySession(withID: target.sessionID)?.messages ?? []
                 let focus = replayContext != nil ? replayContext?.focus : StudyAgentFocus(chatID: target.sessionID.uuidString.lowercased(), courseID: target.courseID?.uuidString.lowercased(), materialItemID: sentMaterialItemID, materialTitle: sentMaterialItem.map(displayTitle), pageIndex: sourceReference.pageIndex, sectionTitle: sourceReference.sectionTitle, sectionLocationID: sourceReference.sectionLocationID, sectionOrdinal: sourceReference.sectionOrdinal, selectionText: sentSelectionText, actionSource: sentSelectionText == nil ? (sentMaterialItem == nil ? "chat" : "reader") : "selection")
-                let request = StudyAgentRequest(id: requestID, reusingLastUserMessage: reusingLastUserMessage && (previousReply?.requestContext != nil || previousReply?.completionState == .completed), question: question, materialTitle: sentMaterialTitle, materialText: "", materialIsTruncated: false, noteTitle: sentNoteTitle, noteText: "", noteItemID: sentNoteItemID, noteBaselineContentDigest: Self.textDigest(sentNoteText), selectionTitle: sentSelectionTitle, selectionText: sentSelectionText, selectionSources: sentSelectionSources, knownSources: sessionMessages.flatMap(\.sources), userEvidence: Dictionary(uniqueKeysWithValues: sessionMessages.filter { $0.role == .user }.map { ("[用户：\($0.id.uuidString.lowercased())]", $0.text) }), courseContext: courseContext, projectScope: projectAccess.scope, focus: focus, visualAssets: sentVisualAssets, learningContext: sentLearningContext, courseProfile: sentCourseProfile, language: sentLanguage, contextRevision: "\(requestWorkspaceRevision):\(requestID.uuidString.lowercased())", confirmedNotes: confirmedAgentNotes(in: target), reasoningEffort: reasoningEffort)
+                let request = StudyAgentRequest(id: requestID, reusingLastUserMessage: reusingLastUserMessage && (previousReply?.requestContext != nil || previousReply?.completionState == .completed), question: question, materialTitle: sentMaterialTitle, materialText: "", materialIsTruncated: false, noteTitle: sentNoteTitle, noteText: "", noteItemID: sentNoteItemID, noteBaselineContentDigest: Self.textDigest(capturedNoteText), selectionTitle: sentSelectionTitle, selectionText: sentSelectionText, selectionSources: sentSelectionSources, knownSources: sessionMessages.flatMap(\.sources), userEvidence: Dictionary(uniqueKeysWithValues: sessionMessages.filter { $0.role == .user }.map { ("[用户：\($0.id.uuidString.lowercased())]", $0.text) }), courseContext: courseContext, projectScope: projectAccess.scope, focus: focus, visualAssets: sentVisualAssets, learningContext: sentLearningContext, courseProfile: sentCourseProfile, language: sentLanguage, contextRevision: "\(requestWorkspaceRevision):\(requestID.uuidString.lowercased())", confirmedNotes: confirmedAgentNotes(in: target), reasoningEffort: reasoningEffort)
                 _ = updateAgentMessage(assistantMessage.id, in: target.sessionID) { $0.requestContext = AgentRequestContext(request) }
-                (agentStreaming.activityText, didStartModelRequest) = (ui("正在思考", "Thinking"), true)
+                didStartModelRequest = true
                 let reply: StudyAgentReply
 #if DEBUG
                 if WeiBeiSafetyTestMode.isEnabled, let selfCheckAgentResponder { reply = try await selfCheckAgentResponder(request) }
@@ -3903,8 +4017,11 @@ final class WorkspaceStore: ObservableObject {
     private func interruptAgentReply(requestID: UUID, messageID: UUID, chatID: UUID, kind: AgentFailureKind, fallbackText: String? = nil, restoreDraft: Bool = true) {
         guard activeAgentRequestID == requestID, activeAgentReplyMessageID == messageID, activeAgentReplyChatID == chatID, sessionMessage(id: messageID, in: chatID)?.completionState == .generating else { return }
         let updated = updateAgentMessage(messageID, in: chatID) {
-            if !latestAgentStreamingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { $0.text = latestAgentStreamingText }
-            if $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let fallbackText { $0.text = fallbackText }
+            if !latestAgentStreamingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                $0.text = latestAgentStreamingText
+            } else if let fallbackText, $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || Self.isAgentFailureMessage($0.text) {
+                $0.text = fallbackText
+            }
             ($0.completionState, $0.failureKind) = (.interrupted, kind)
         }
         if restoreDraft, let question = updated?.retryQuestion { restoreComposerDraftIfEmpty(question, for: chatID) }
@@ -3988,7 +4105,9 @@ final class WorkspaceStore: ObservableObject {
     func applyAgentProgress(_ progress: StudyAgentProgress, requestID: UUID, replyMessageID: UUID, chatID: UUID) {
         guard activeAgentRequestID == requestID, activeAgentReplyMessageID == replyMessageID, activeAgentReplyChatID == chatID else { return }
         switch progress {
-        case .preparing: agentStreaming.activityText = ui("正在思考", "Thinking")
+        case .preparing:
+            // The waiting indicator owns the localized default. Only describe actual tool work here.
+            if agentStreaming.activityText != nil { agentStreaming.activityText = nil }
         case let .toolActivity(activity):
             _ = updateAgentMessage(replyMessageID, in: chatID) { message in
                 if let index = message.toolActivities.firstIndex(where: { $0.id == activity.id }) { message.toolActivities[index] = message.toolActivities[index].merging(activity) }
@@ -4015,8 +4134,7 @@ final class WorkspaceStore: ObservableObject {
                     syncActiveMessages(sessionIndex: sIdx)
                 }
             }
-            let activity = ui("正在组织回答", "Composing answer")
-            if agentStreaming.activityText != activity { agentStreaming.activityText = activity }
+            if agentStreaming.activityText != nil { agentStreaming.activityText = nil }
         case let .visualization(fragment, blocks):
             if let historicalMessageID = historicalAgentMessageID(containingVisualization: fragment.id, in: chatID, excluding: replyMessageID) {
                 _ = updateAgentMessage(historicalMessageID, in: chatID) { message in
@@ -4457,11 +4575,12 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func makePersistedWorkspaceSnapshot() -> (snapshot: PersistedWorkspace, resumePoints: [CourseResumePoint]) {
+        commitCurrentReaderLocation()
         captureLastWork()
         let resumePoints = sanitizedCourseResumePoints(), unlinkedMemberships = courseItemMemberships.filter { $0.courseRelativePath == nil }
-        let sessions = studySessions.filter { $0.id != freshlyCreatedEmptyStudySessionID || !$0.messages.isEmpty || !composerDraft(for: $0.id).isEmpty || !$0.composerQuotes.isEmpty }.map { session -> StudySession in
+        let sessions = studySessions.filter { $0.id != freshlyCreatedEmptyStudySessionID || hasConversationContent($0) }.map { session -> StudySession in
             var persisted = sessionMessagePersistence.annotatingMessageCount(session)
-            persisted.draft = session.id == activeStudySessionID ? pendingComposerDraft ?? agentDraft : sessionDrafts.textBySession[session.id] ?? session.draft
+            persisted.draft = session.id == activeStudySessionID ? agentDraft : sessionDrafts.textBySession[session.id] ?? session.draft
             return persisted
         }
         let nonSelectionSessions = sessions.filter { !selectionAskThreadIDs.contains($0.id) }
@@ -4540,15 +4659,18 @@ final class WorkspaceStore: ObservableObject {
         (pendingWorkspaceSaveTask, workspacePersistenceSkippingCourseIDs) = (nil, skippingPortableCourseIDs)
         workspaceSaveGeneration &+= 1
     }
-    /// Flush any coalesced save (quit / resign active / note flush / agent send).
-    @discardableResult func flushPendingWorkspaceSave() -> Bool {
+    private func startImmediateWorkspaceSave() -> Task<Bool, Never> {
         checkpointActiveAgentStreamingText()
         prepareImmediateWorkspacePersistence()
-        return (try? waitForCourseFileOperation { await self.startWorkspacePersistenceLoop().value }) ?? false
+        return startWorkspacePersistenceLoop()
+    }
+    /// Only for synchronous lifecycle callbacks. Async callers must await the save directly.
+    @discardableResult func flushPendingWorkspaceSave() -> Bool {
+        let save = startImmediateWorkspaceSave()
+        return (try? waitForCourseFileOperation { await save.value }) ?? false
     }
     @discardableResult func flushPendingWorkspaceSaveAsync() async -> Bool {
-        checkpointActiveAgentStreamingText()
-        return await persistWorkspaceNow()
+        await startImmediateWorkspaceSave().value
     }
     @discardableResult func persistWorkspaceNow(skippingPortableCourseIDs: Set<UUID> = []) async -> Bool {
         prepareImmediateWorkspacePersistence(skippingPortableCourseIDs: skippingPortableCourseIDs)

@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import WeiBeiCore
 
@@ -7,12 +6,24 @@ struct CommandPaletteView: View {
     @State private var query = ""
     @State private var hits: [GlobalSearchHit] = []
     @State private var searching = false
-    @State private var selectedIndex = 0
+    @State private var availability: CourseDocumentIndexAvailability = .ready
+    @State private var retry = 0
+    private var searchID: String { "\(store.activeCourseID?.uuidString ?? "")/\(currentCourseOnly)/\(store.commandPaletteChatsOnly)/\(retry)/\(query)" }
+    @State private var selectedID: String?
+    @State private var pointer: CGPoint?
     @State private var searchFocused = true
+    @State private var focusRequest = 0
     @State private var currentCourseOnly = false
     @State private var renaming: StudySession?
     @State private var renameDraft = ""
     @State private var pendingDeletion: StudySession?
+
+    private var acceptsSearchKeys: Bool { store.commandPalettePresented && renaming == nil && pendingDeletion == nil }
+
+    private func refocusSearch() {
+        guard acceptsSearchKeys else { return }
+        focusRequest += 1
+    }
 
     private func buildCommands() -> [PaletteCommand] {
         let layout = WeiBeiMotion.layout
@@ -57,10 +68,12 @@ struct CommandPaletteView: View {
         appendIf(store.canApplyAgentAnswer, store.ui("插入回答到笔记", "Insert Answer into Note"), key: .applyAgentAnswerToNote) { store.applyLastAgentAnswerToNote() }
         appendIf(store.canApplyAgentAnswer, store.ui("追加回答到笔记末尾", "Append Answer to End of Note"), key: .applyAgentPatchToEditor) { store.applyAgentPatchToEditor() }
         appendIf(store.canReplaceNoteSelection, store.ui("替换笔记选区", "Replace Note Selection"), key: .replaceNoteSelection) { store.replaceSelectionWithLastAgentAnswer() }
-        if store.isAgentRunningInActiveChat {
-            items.append(cmd(store.ui("停止回答", "Stop response")) { store.stopActiveAgentChat() })
-        } else if !store.agentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items.append(cmd(store.ui("发送问题", "Send question"), key: .submitAgentDraft) { store.submitAgentDraft() })
+        if let id = store.paletteComposerID {
+            if store.isAgentRunning(in: id) {
+                items.append(cmd(store.ui("停止回答", "Stop response")) { store.cancelAgentRequest(in: id) })
+            } else if !store.composerDraft(for: id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                items.append(cmd(store.ui("发送问题", "Send question"), key: .submitAgentDraft) { store.submitAgentDraft(sessionID: id) })
+            }
         }
         return items
     }
@@ -71,31 +84,55 @@ struct CommandPaletteView: View {
         case .note: store.ui("笔记", "Note")
         case .chat: store.ui("对话", "Chat")
         }
-        return PaletteCommand(title: hit.result.title, detail: "\(kind) · \(hit.courseTitle)", snippet: hit.result.matchedText, resultID: hit.id) { store.openGlobalSearchHit(hit, query: query) }
+        return PaletteCommand(title: hit.result.title, detail: "\(kind) · \(hit.courseTitle)", snippet: hit.result.matchedText, resultID: hit.id,
+                              session: hit.result.sessionID.flatMap { store.studySession(withID: $0) }) { store.openGlobalSearchHit(hit, query: query) }
     }
 
     private func computeFiltered() -> [PaletteCommand] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let choices = store.sourceChoices, trimmed == store.commandPaletteQuery {
+            return choices.ids.compactMap { id in
+                guard let item = store.item(withID: id) else { return nil }
+                let course = store.courseIDs(for: id).compactMap { store.course(withID: $0)?.title }.joined(separator: " · ")
+                let path = item.url.map { $0.deletingLastPathComponent().lastPathComponent } ?? item.subtitle
+                let detail = [item.isNotebookNote ? store.ui("笔记", "Note") : store.ui("文稿", "Document"), course, path]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                return PaletteCommand(title: store.displayTitle(for: item), detail: detail, resultID: id) {
+                    store.openSourceReference(choices.reference, itemID: id)
+                }
+            }
+        }
         if store.commandPaletteChatsOnly {
-            let sessions = currentCourseOnly ? store.activeCourseID.map(store.studySessions(in:)) ?? [] : store.historicalStudySessions
+            if !trimmed.isEmpty && !searching { return hits.map { hitCommand($0, query: trimmed) } }
+            let sessions = currentCourseOnly ? store.activeCourseID.map(store.studySessions(in:)) ?? [] : store.switchableStudySessions
             let chats = sessions.map { session in
                 var context = session.relatedCourseIDs.compactMap { store.course(withID: $0)?.title }
+                if !session.hasChatHistory {
+                    context.insert(store.ui("未发送", "Unsent"), at: 0)
+                    context.append(session.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                }
                 if store.isAgentRunning(in: session.id) { context.insert(store.ui("处理中", "Working"), at: 0) }
                 if store.activeStudySessionID == session.id { context.insert(store.ui("当前对话", "Current chat"), at: 0) }
                 return PaletteCommand(title: session.title, detail: context.joined(separator: " · "), resultID: session.id.uuidString, session: session) {
                     store.activateStudySession(session.id, expectedCourseID: nil, expectedScopeNeedsReview: false)
                 }
             }
-            let matches = hits.filter { $0.result.kind == .chat && (!currentCourseOnly || $0.courseID == store.activeCourseID) }
-            return trimmed.isEmpty ? chats : matches.map { hitCommand($0, query: trimmed) } + chats.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
+            return trimmed.isEmpty ? chats : chats.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
         }
         let commands = buildCommands()
-        return trimmed.isEmpty ? commands : hits.map { hitCommand($0, query: trimmed) } + commands.filter { $0.title.localizedCaseInsensitiveContains(trimmed) }
+        return trimmed.isEmpty ? commands : commands.filter { $0.title.localizedCaseInsensitiveContains(trimmed) } + hits.map { hitCommand($0, query: trimmed) }
     }
 
     var body: some View {
         let items = computeFiltered()
-        ZStack {
+        let index = items.firstIndex { $0.id == selectedID } ?? 0
+        let activeID = items.isEmpty ? nil : items[index].id
+        func move(_ delta: Int) {
+            guard acceptsSearchKeys, !items.isEmpty else { return }
+            let next = (index + delta + items.count) % items.count
+            withAnimation(WeiBeiMotion.feedback) { selectedID = items[next].id }
+        }
+        return ZStack {
             WeiBeiTheme.chrome.opacity(0.18).overlay(Rectangle().fill(.thinMaterial).opacity(0.08))
                 .ignoresSafeArea().onTapGesture { store.commandPalettePresented = false }
             VStack(spacing: 0) {
@@ -104,7 +141,14 @@ struct CommandPaletteView: View {
                     WeiBeiSearchField(
                         text: $query,
                         prompt: store.commandPaletteChatsOnly ? store.ui("搜索对话", "Search chats") : store.ui("搜索文稿、笔记、对话或命令", "Search documents, notes, or chats"),
-                        isFocused: $searchFocused, fontSize: 18, drawsChrome: false, chromeHeight: 36, brandLanguage: store.interfaceLanguage
+                        isFocused: $searchFocused, fontSize: 18, focusRequest: focusRequest,
+                        drawsChrome: false, chromeHeight: 36, brandLanguage: store.interfaceLanguage,
+                        onSubmit: {
+                            guard acceptsSearchKeys, items.indices.contains(index) else { return }
+                            run(items[index])
+                        },
+                        onEscape: { if acceptsSearchKeys { store.commandPalettePresented = false } },
+                        onMove: move
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -116,7 +160,8 @@ struct CommandPaletteView: View {
                             ForEach([false, true], id: \.self) { scoped in
                                 Button(scoped ? store.ui("当前课程", "This course") : store.ui("全部对话", "All chats")) {
                                     currentCourseOnly = scoped
-                                    selectedIndex = 0
+                                    selectedID = nil
+                                    refocusSearch()
                                 }.buttonStyle(WeiBeiTextActionButtonStyle(active: currentCourseOnly == scoped))
                                     .accessibilityAddTraits(currentCourseOnly == scoped ? .isSelected : [])
                             }
@@ -132,36 +177,39 @@ struct CommandPaletteView: View {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 3) {
-                            if items.isEmpty {
+                            if store.sourceChoices != nil, query == store.commandPaletteQuery {
+                                Text(store.ui("有多个同名来源，请选择要打开的文件。", "Several sources match. Choose the file to open."))
+                                    .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).padding(10)
+                            }
+                            if availability != .ready {
+                                HStack {
+                                    Text(availability == .indexing
+                                         ? store.ui("正在索引，结果会陆续补齐", "Indexing. More results will appear here.")
+                                         : store.ui("部分资料或对话暂时无法搜索", "Some files or chats could not be searched."))
+                                        .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
+                                    Spacer()
+                                    if availability == .unavailable {
+                                        Button(store.ui("重试", "Retry")) { retry += 1; refocusSearch() }.buttonStyle(WeiBeiTextActionButtonStyle())
+                                    }
+                                }.padding(10)
+                            }
+                            if items.isEmpty && availability == .ready {
                                 Text(searching ? store.ui("正在搜索…", "Searching…") : store.ui("没有匹配内容或命令", "No matching content or commands"))
                                     .weiBeiText(13).foregroundStyle(WeiBeiTheme.tertiaryInk)
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 18)
                             } else {
-                                ForEach(Array(items.enumerated()), id: \.element.id) { commandRow($1, index: $0) }
+                                ForEach(items) { commandRow($0, selected: $0.id == activeID) }
                             }
                         }
                         .padding(8)
                     }
                     .frame(maxHeight: 408)
-                    .onChange(of: selectedIndex) { _, index in
+                    .onChange(of: index) { _, index in
                         if items.indices.contains(index) { withAnimation(WeiBeiMotion.layout) { proxy.scrollTo(items[index].id, anchor: .center) } }
                     }
                 }
             }
-            .frame(width: 500).weibeiFloatingPanel(cornerRadius: 8, shadowOpacity: 0.16)
-            .background {
-                PaletteKeyboardBridge { keyCode in
-                    guard renaming == nil, pendingDeletion == nil else { return false }
-                    switch keyCode {
-                    case 126: moveSelection(-1, count: items.count)
-                    case 125: moveSelection(1, count: items.count)
-                    case 36: if items.indices.contains(selectedIndex) { run(items[selectedIndex]) }
-                    case 53: store.commandPalettePresented = false
-                    default: return false
-                    }
-                    return true
-                }
-            }
+            .frame(maxWidth: 500).weibeiFloatingPanel(cornerRadius: 8, shadowOpacity: 0.16).padding(.horizontal, 12)
         }
         .alert(store.ui("重命名对话", "Rename chat"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { session in
             TextField(store.ui("对话名称", "Chat name"), text: $renameDraft)
@@ -185,26 +233,35 @@ struct CommandPaletteView: View {
                  : store.ui("这条对话也会从这些课程中消失：\(names.joined(separator: "、"))。", "This Chat will also disappear from: \(names.joined(separator: ", "))."))
         }
         .onAppear { (query, searchFocused) = (store.commandPaletteQuery, true) }
-        .onChange(of: query) { _, _ in
+        .onChange(of: renaming?.id) { _, id in if id == nil { refocusSearch() } }
+        .onChange(of: pendingDeletion?.id) { _, id in if id == nil { refocusSearch() } }
+        .onChange(of: searchID) { _, _ in
+            availability = .ready
             (hits, searching) = ([], !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            withAnimation(WeiBeiMotion.feedback) { selectedIndex = 0 }
+            selectedID = nil
         }
-        .task(id: query) {
+        .task(id: searchID) {
+            let request = searchID
             let submitted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !submitted.isEmpty else {
+            guard !submitted.isEmpty, store.sourceChoices == nil || submitted != store.commandPaletteQuery else {
                 searching = false
                 return
             }
-            let outcome = await store.searchAllCourses(currentCourseID: store.activeCourseID, query: submitted)
-            if !Task.isCancelled { (hits, searching) = (outcome.hits, false) }
-        }
-        .onChange(of: items.count) { _, count in
-            withAnimation(WeiBeiMotion.feedback) { selectedIndex = min(selectedIndex, max(count - 1, 0)) }
+            @MainActor func display(_ outcome: GlobalSearchOutcome) {
+                guard !Task.isCancelled, request == searchID else { return }
+                // A later result may be inserted above the row under the Return key.
+                let keep = selectedID ?? computeFiltered().first?.id
+                (hits, availability, searching) = (outcome.hits, outcome.availability, false)
+                let refreshed = computeFiltered()
+                selectedID = refreshed.first { $0.id == keep }?.id ?? refreshed.first?.id
+            }
+            let outcome = await store.searchAllCourses(currentCourseID: store.activeCourseID, query: submitted,
+                                                       currentOnly: currentCourseOnly, chatsOnly: store.commandPaletteChatsOnly, onProgress: display)
+            display(outcome)
         }
     }
 
-    private func commandRow(_ command: PaletteCommand, index: Int) -> some View {
-        let selected = index == selectedIndex
+    private func commandRow(_ command: PaletteCommand, selected: Bool) -> some View {
         return HStack(spacing: 1) {
             Button { run(command) } label: {
                 HStack(spacing: 12) {
@@ -222,6 +279,7 @@ struct CommandPaletteView: View {
                 .scaleEffect(selected ? 1.006 : 1, anchor: .center)
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
             if let session = command.session {
                 Button { renameDraft = session.title; renaming = session } label: { Image(systemName: "pencil") }
                     .buttonStyle(WeiBeiIconButtonStyle(size: 26)).accessibilityLabel(store.ui("重命名", "Rename") + " " + session.title)
@@ -230,11 +288,11 @@ struct CommandPaletteView: View {
             }
         }
         .id(command.id)
-        .onHover { if $0 { withAnimation(WeiBeiMotion.hover) { selectedIndex = index } } }
-    }
-
-    private func moveSelection(_ delta: Int, count: Int) {
-        if count > 0 { withAnimation(WeiBeiMotion.feedback) { selectedIndex = (selectedIndex + delta + count) % count } }
+        .onContinuousHover(coordinateSpace: .global) { phase in
+            guard case .active(let point) = phase, point != pointer else { return }
+            pointer = point
+            if selectedID != command.id { withAnimation(WeiBeiMotion.hover) { selectedID = command.id } }
+        }
     }
     private func run(_ command: PaletteCommand) {
         store.commandPalettePresented = false
@@ -249,34 +307,5 @@ private struct PaletteCommand: Identifiable {
     var detail: String? = nil, snippet: String? = nil, resultID: String? = nil
     var session: StudySession? = nil
     var action: () -> Void
-    var id: String { resultID ?? title }
+    var id: String { session?.id.uuidString ?? resultID ?? title }
 }
-
-#if !targetEnvironment(macCatalyst)
-private struct PaletteKeyboardBridge: NSViewRepresentable {
-    var onKey: (UInt16) -> Bool
-    func makeCoordinator() -> Coordinator { Coordinator(onKey: onKey) }
-    func makeNSView(context: Context) -> NSView {
-        context.coordinator.install()
-        return NSView()
-    }
-    func updateNSView(_ view: NSView, context: Context) { context.coordinator.onKey = onKey }
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) { coordinator.remove() }
-
-    final class Coordinator {
-        var onKey: (UInt16) -> Bool
-        private var monitor: Any?
-        init(onKey: @escaping (UInt16) -> Bool) { self.onKey = onKey }
-        func install() {
-            if monitor == nil {
-                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.onKey(e.keyCode) == true ? nil : e }
-            }
-        }
-        func remove() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-        }
-        deinit { remove() }
-    }
-}
-#endif

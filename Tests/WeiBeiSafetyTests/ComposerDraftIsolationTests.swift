@@ -56,7 +56,7 @@ final class ComposerDraftIsolationTests: XCTestCase {
 
         let first = try XCTUnwrap(store.createStudySession(courseID: nil))
         store.appendAgentMessage(AgentMessage(role: .user, text: "占位", source: nil))
-        store.pendingComposerDraft = "还没发出去的问题"
+        store.saveComposerDraft("还没发出去的问题", for: first.id)
 
         let second = try XCTUnwrap(store.createStudySession(courseID: nil))
         XCTAssertNotEqual(first.id, second.id)
@@ -70,7 +70,54 @@ final class ComposerDraftIsolationTests: XCTestCase {
             )
         )
         XCTAssertEqual(store.agentDraft, "还没发出去的问题")
-        XCTAssertEqual(store.pendingComposerDraft, "还没发出去的问题")
+        XCTAssertEqual(store.composerDraft(for: first.id), "还没发出去的问题")
+    }
+
+    @MainActor
+    func testFollowUpUsesTheVisibleDraftWhileTheNoteEditorHasNotAnswered() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = root.appendingPathComponent("资料库", isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        let store = WorkspaceStore(workspaceDirectory: root.appendingPathComponent("workspace"),
+                                   startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        try await store.configureCourseLibraryAsync(at: library)
+        let file = root.appendingPathComponent("实验.md")
+        try "原笔记".write(to: file, atomically: true, encoding: .utf8)
+        let items: [StudyItem] = await withCheckedContinuation { continuation in
+            store.importFiles([file], selectsFirstImportedItem: false, markdownAsNotes: true) { continuation.resume(returning: $0) }
+        }
+        let note = try XCTUnwrap(items.first)
+        store.activeNotebookItemID = note.id
+        let editor = store.noteEditingSession
+        editor.replaceDocument(with: note.id)
+        XCTAssertTrue(editor.receive(NoteEditorDirtyChangedEvent(
+            documentID: note.id, documentGeneration: editor.documentGeneration, revision: 1, dirty: true)))
+        var pending: NoteEditorSnapshotRequest?
+        let token = editor.bindSnapshotRequestHandler { pending = $0 }
+        defer { editor.unbindSnapshotRequestHandler(token); store.selfCheckAgentResponder = nil }
+        XCTAssertTrue(editor.requestSnapshot(persists: false))
+        let snapshot = try XCTUnwrap(pending)
+
+        store.modelName = "test-model"
+        let id = try XCTUnwrap(store.createStudySession(courseID: nil)).id
+        var submitted: [String] = []
+        store.selfCheckAgentResponder = { request in
+            submitted.append(request.question)
+            return StudyAgentReply(text: "回答 " + request.question)
+        }
+        let questions = ["半径和直径有什么关系？", "把刚才那句话说简单点。"]
+        for question in questions {
+            store.agentDraft = question
+            store.submitAgentDraft(sessionID: id)
+            await store.agentRuns[id]?.agentRequestTask?.value
+            XCTAssertEqual(store.messages.last?.text, "回答 " + question)
+        }
+        XCTAssertEqual(submitted, questions)
+        XCTAssertTrue(editor.dirty)
+        XCTAssertTrue(editor.receive(NoteEditorSnapshotReadyEvent(
+            requestID: snapshot.requestID ?? snapshot.commandID, documentID: snapshot.documentID,
+            documentGeneration: snapshot.documentGeneration, revision: 1, markdown: "未完成的笔记")))
     }
 
     @MainActor
@@ -99,10 +146,10 @@ final class ComposerDraftIsolationTests: XCTestCase {
             )
         )
         XCTAssertEqual(store.agentDraft, "")
-        XCTAssertNil(store.pendingComposerDraft)
+        store.saveComposerDraft("", for: second.id)
         store.agentDraft = "从课程首页继续当前全局 Chat"
         XCTAssertEqual(
-            store.pendingComposerDraft ?? store.agentDraft,
+            store.composerDraft(for: second.id),
             "从课程首页继续当前全局 Chat"
         )
     }

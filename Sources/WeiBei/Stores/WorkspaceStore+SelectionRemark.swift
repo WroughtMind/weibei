@@ -48,7 +48,7 @@ extension WorkspaceStore {
 
     func insertExcerptIntoCurrentNote(_ record: SelectionRemarkRecord) {
         let note = record.remarkText.trimmingCharacters(in: .whitespacesAndNewlines)
-        insertMarkdownSnippet("\n\n\(quotedReferenceBlock(text: record.selectionText, sourceTitle: record.ownerTitle))" + (note.isEmpty ? "" : "\n\n\(note)\n"))
+        insertMarkdownSnippet("\n\n\(quotedReferenceBlock(text: record.selectionText, sourceTitle: record.ownerTitle, excerptID: record.id))" + (note.isEmpty ? "" : "\n\n\(note)\n"))
     }
 
     func updateExcerptRemark(_ recordID: UUID, text: String) async -> Bool {

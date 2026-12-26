@@ -58,7 +58,7 @@ struct ConversationSelectionPanelProbe: UIViewRepresentable {
     }
 }
 
-final class ConversationSelectionPressObserver: UIGestureRecognizer {
+final class PrimarySelectionPressObserver: UIGestureRecognizer {
     var pressed: ((CGPoint, UIView?) -> Void)?, moved: ((CGPoint) -> Void)?, released: (() -> Void)?
     private var didMove = false
     init() {

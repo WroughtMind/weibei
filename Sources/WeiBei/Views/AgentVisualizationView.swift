@@ -29,6 +29,9 @@ struct AgentVisualizationView: View {
     @Environment(\.weiBeiTextScale) private var textScale
     let messageID: UUID, visualization: AgentVisualization
     @State private var ui = (contentHeight: CGFloat(180), loadState: AgentVisualizationLoadState())
+    @State private var rendered = false
+    private static let previews = NSCache<NSString, WeiBeiPlatformImage>()
+    private var previewID: NSString { "\(messageID)/\(visualization.id)/\(visualization.specJSON)" as NSString }
 
     var body: some View {
         let receiptToken = store.nativeVisualizationWaiters[messageID]?.token
@@ -41,7 +44,10 @@ struct AgentVisualizationView: View {
             } else {
                 AgentVisualizationWebView(
                     store: store, messageID: messageID, visualization: visualization, textScale: textScale,
-                    loadAttempt: ui.loadState.attempt, receiptToken: receiptToken, onHeight: { ui.contentHeight = $0 }
+                    loadAttempt: ui.loadState.attempt, receiptToken: receiptToken, onHeight: { ui.contentHeight = $0 },
+                    onRender: { rendered = true }, onPreview: { image in
+                        Self.previews.setObject(image, forKey: previewID)
+                    }
                 ) { failedAttempt, message in
                     WeiBeiLog.web.error("code=genui_runtime_failure attempt=\(failedAttempt, privacy: .public) detail=\(WeiBeiLog.truncated(message), privacy: .private)")
                     Task { @MainActor in
@@ -50,9 +56,20 @@ struct AgentVisualizationView: View {
                         store.completeNativeVisualization(messageID: messageID, token: receiptToken, visualization: visualization, error: message)
                     }
                 }.id(ui.loadState.attempt).frame(height: max(ui.contentHeight, 120))
+                    .overlay {
+                        if !rendered {
+                            if let preview = Self.previews.object(forKey: previewID) {
+                                Image(weiBeiNativeImage: preview).resizable().scaledToFit().allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            } else {
+                                ProgressView().controlSize(.small).accessibilityLabel(store.ui("正在载入互动内容", "Loading interactive content"))
+                            }
+                        }
+                    }
             }
         }
         .onChange(of: visualization.specJSON) { _, _ in ui.loadState.reload() }
+        .onChange(of: ui.loadState.attempt) { _, _ in rendered = false }
         .onChange(of: receiptToken) { _, token in if token != nil, ui.loadState.failure != nil { ui.loadState.reload() } }
     }
 }
@@ -60,7 +77,8 @@ struct AgentVisualizationView: View {
 private struct AgentVisualizationWebView: ReaderPlatformRepresentable {
     var store: WorkspaceStore, messageID: UUID, visualization: AgentVisualization
     var textScale: CGFloat, loadAttempt: Int, receiptToken: UUID?
-    var onHeight: (CGFloat) -> Void, onFailure: (Int, String) -> Void
+    var onHeight: (CGFloat) -> Void, onRender: () -> Void, onPreview: (WeiBeiPlatformImage) -> Void
+    var onFailure: (Int, String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -150,7 +168,14 @@ private struct AgentVisualizationWebView: ReaderPlatformRepresentable {
                 renderIfReady()
             case "rendered":
                 if let active = activeRender, body["renderToken"] as? String == active.token {
+                    parent.onRender()
                     parent.store.completeNativeVisualization(messageID: parent.messageID, token: parent.receiptToken, visualization: active.vis, error: nil)
+                    if body["diagram"] as? Bool == true, let webView, !webView.bounds.isEmpty {
+                        webView.takeSnapshot(with: nil) { [weak self] image, _ in
+                            guard let self, let image, self.activeRender?.token == active.token, self.webView != nil else { return }
+                            self.parent.onPreview(image)
+                        }
+                    }
                 }
             case "height":
                 if let v = body["height"] as? NSNumber, v.doubleValue.isFinite { parent.onHeight(max(CGFloat(v.doubleValue), 120)) }

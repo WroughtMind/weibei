@@ -13,6 +13,7 @@ struct CatalystConversationView: View {
     @State private var citation: Citation?
     var wideTypography = false
     var bodyWidth: CGFloat? = nil
+    var hasHoverTitle = false
     var displayedMessages: [AgentMessage]? = nil
     var floatingThreadID: UUID? = nil
     var onContentHeight: (CGFloat) -> Void = { _ in }
@@ -63,6 +64,7 @@ struct CatalystConversationView: View {
         var presentCitation: (([AgentReplySource], CGPoint) -> Void)?
         weak var workspace: WorkspaceStore?
         var displayedSessionID: UUID?, requestedMessageID: UUID?, floatingThreadID: UUID?, themeKey: ThemeKey?
+        private var searchMessage: UUID?, searchTerm: String?
         var previous: [UUID: AgentMessage] = [:], auxiliaryHosts: [String: CatalystHostingView] = [:]
         private var messageIndex: [UUID: Int] = [:], mainIndexDirty = true
         var pending: (session: StudySession, streamingOnlyID: UUID?)?, worker: Task<Void, Never>?
@@ -77,8 +79,11 @@ struct CatalystConversationView: View {
             c.openSource = { [weak workspace] in _ = workspace?.openAgentReplySource($0) }
             navigation = NotificationCenter.default.addObserver(forName: .weiBeiScrollAgentToMessage, object: nil, queue: .main) { [weak self, weak c] note in
                 guard let id = note.object as? UUID else { return }
-                if let sid = note.userInfo?["sessionID"] as? UUID, sid != (self?.floatingThreadID ?? self?.workspace?.activeStudySessionID) { return }
-                Task { @MainActor in await c?.revealMessage(id) }
+                let sessionID = note.userInfo?["sessionID"] as? UUID
+                Task { @MainActor [weak self, weak c] in
+                    if let sessionID, sessionID != (self?.floatingThreadID ?? self?.workspace?.activeStudySessionID) { return }
+                    await c?.revealMessage(id)
+                }
             }
             bind(workspace, controller: c)
             return c
@@ -88,12 +93,13 @@ struct CatalystConversationView: View {
                   controller: ConversationController, reduceMotion: Bool, customAccent: WeiBeiAccentColor?) {
             presentCitation = { parent.citation = Citation(sources: $0, point: $1) }
             let floatingID = parent.floatingThreadID, targetID = floatingID ?? workspace.activeStudySessionID
+            controller.hoverTitleScale = parent.hasHoverTitle ? workspace.interfaceTextScale.multiplier : nil
             (controller.reduceMotion, controller.selectionActionTextScale, controller.isFloatingConversation, controller.reservesReplySpace,
              controller.workspaceBodyWidth, controller.readingMessageChanged, controller.contentHeightChanged, controller.interfaceLanguage,
-             controller.view.backgroundColor, wideTypography) =
+             wideTypography) =
                 (reduceMotion, workspace.interfaceTextScale.multiplier, floatingID != nil, floatingID == nil,
-                 parent.bodyWidth, parent.onReadingMessage, parent.onContentHeight, workspace.interfaceLanguage, .clear, parent.wideTypography)
-            let fontSize = (floatingID != nil ? AgentChatLayoutMetrics.floatingBodyFontSize : (parent.wideTypography ? 16.0 : 14.0))
+                 parent.bodyWidth, parent.onReadingMessage, parent.onContentHeight, workspace.interfaceLanguage, parent.wideTypography)
+            let fontSize = (floatingID != nil ? AgentChatLayoutMetrics.floatingBodyFontSize : (parent.wideTypography ? AgentChatLayoutMetrics.wideBodyFontSize : 15.0))
                 * workspace.interfaceTextScale.multiplier
             let nextTheme = ThemeKey(fontSize: fontSize, appearance: workspace.appearanceMode, customAccent: customAccent)
             var appearanceChanged = false
@@ -119,8 +125,11 @@ struct CatalystConversationView: View {
                 onFocus()
                 return true
             }
-            let reveal = floatingID == nil ? nil : workspace.selectionChatRevealMessageID, revealChanged = requestedMessageID != reveal
-            (requestedMessageID, floatingThreadID) = (reveal, floatingID)
+            let match = floatingID == nil ? workspace.chatSearch : nil
+            let reveal = floatingID == nil ? (workspace.conversationRevealMessageID ?? match?.messageID) : workspace.selectionChatRevealMessageID
+            let revealChanged = floatingID == nil ? (searchMessage != reveal || searchTerm != match?.query) : requestedMessageID != reveal
+            if revealChanged { requestedMessageID = reveal }
+            (searchMessage, searchTerm, floatingThreadID) = (reveal, match?.query, floatingID)
             let msgsChanged = parent.displayedMessages == nil ? lastSnapshot.revision != messageRevision : floatingMessages != parent.displayedMessages
             let nextSnap = SnapshotKey(revision: messageRevision, sessionID: targetID, streamingID: streaming.displayingMessageID, streamingText: streaming.text)
             let anyChanged = msgsChanged || lastSnapshot != nextSnap
@@ -162,16 +171,25 @@ struct CatalystConversationView: View {
                 let sid = floatingThreadID ?? original.origin?.chatID, compact = floatingThreadID != nil
                 let root = CatalystMessageFooter(
                     streaming: original.completionState == .generating ? workspace.streaming(in: sid) : inertAgentStreamingState,
-                    sessionID: sid, wideTypography: wideTypography, compact: compact,
+                    sessionID: sid, wideTypography: wideTypography, compact: compact, hasBody: !message.blocks.isEmpty,
                     resolveMessage: { [weak self] in self?.latestMessage(id: original.id, compact: compact, sessionID: sid, fallback: original) ?? original },
+                    plainText: { [weak message] in message?.copyableText ?? "" },
+                    markdown: { [weak message] in message?.copyableMarkdown ?? "" },
                     onQuote: { [weak controller] text in controller?.quote(text, messageID: original.id) },
-                    onHeight: { [weak controller, weak message] h in DispatchQueue.main.async { if let message { controller?.updateAuxiliaryHeight(h, for: message) } } }
+                    onHeight: { [weak controller, weak message] size in
+                        DispatchQueue.main.async {
+                            guard let controller, let message, message.original?.role != .user,
+                                  abs(controller.bodyWidth - size.width) < 1 else { return }
+                            controller.updateAuxiliaryHeight(size.height, for: message)
+                        }
+                    }
                 ).environmentObject(workspace).environment(\.weiBeiTextScale, workspace.interfaceTextScale.multiplier)
                 if let host = auxiliaryHosts[message.id] {
                     host.controller.rootView = AnyView(root)
                     return host
                 }
                 let host = CatalystHostingView(root)
+                host.controller.safeAreaRegions = []
                 auxiliaryHosts[message.id] = host
                 if self.auxiliaryHosts.count > 36 {
                     self.auxiliaryHosts.keys.filter { $0 != message.id && self.auxiliaryHosts[$0]?.superview == nil }
@@ -197,10 +215,10 @@ struct CatalystConversationView: View {
                     self?.presentCitation?(extras, point)
                     return
                 }
-                let payload = url.scheme.map { String(url.absoluteString.dropFirst($0.count + 1)).removingPercentEncoding ?? url.path } ?? url.path
                 switch url.scheme?.lowercased() {
-                case "weibei-note": workspace.openOrCreateWikiNote(title: payload)
-                case "weibei-source": workspace.openSourceReference(payload)
+                case "weibei-note":
+                    workspace.openOrCreateWikiNote(title: String(url.absoluteString.dropFirst("weibei-note:".count)).removingPercentEncoding ?? url.path)
+                case "weibei-source", "weibei-source-group": workspace.openSourceReference(url)
                 case _ where url.isFileURL: _ = CatalystDesktopWindow.shared.open(url)
                 case "https", "http", "mailto": UIApplication.shared.open(url)
                 default: break
@@ -225,21 +243,21 @@ struct CatalystConversationView: View {
                         // Streaming tick fast path: update only the active message; no Set or Dict rebuild.
                         if previous[sid] != msg {
                             previous[sid] = msg
-                            await controller.display(msg, streaming: msg.completionState == .generating)
+                            await controller.display(msg)
                         }
                     } else {
-                        controller.updateSavedHistory(session.messages)
-                        if session.messages.count(where: { previous[$0.id] != nil }) < previous.count {
+                        if session.messages.count(where: { self.previous[$0.id] != nil }) < previous.count {
                             let existingIDs = Set(session.messages.map(\.id))
                             controller.removeMessages(except: existingIDs)
                             previous = previous.filter { existingIDs.contains($0.key) }
                         }
+                        controller.updateSavedHistory(session.messages)
                         let loaded = Set(controller.messages.map(\.id))
                         for v in session.messages where previous[v.id] != v {
                             guard !Task.isCancelled else { break }
                             let isNew = previous[v.id] == nil
                             previous[v.id] = v
-                            if loaded.contains(v.id.uuidString) || isNew { await controller.display(v, streaming: v.completionState == .generating) }
+                            if loaded.contains(v.id.uuidString) || isNew { await controller.display(v) }
                         }
                     }
                     if self.refreshAppearance {
@@ -247,9 +265,10 @@ struct CatalystConversationView: View {
                         await controller.refreshAppearance()
                     }
                     if let id = requestedMessageID, session.messages.contains(where: { $0.id == id }) {
-                        await controller.revealMessage(id)
                         requestedMessageID = nil
-                        if workspace?.selectionChatRevealMessageID == id { workspace?.selectionChatRevealMessageID = nil }
+                        await controller.revealMessage(id, matching: searchTerm)
+                        if floatingThreadID == nil, workspace?.conversationRevealMessageID == id { workspace?.conversationRevealMessageID = nil }
+                        if floatingThreadID != nil, workspace?.selectionChatRevealMessageID == id { workspace?.selectionChatRevealMessageID = nil }
                     }
                 }
                 worker = nil
@@ -271,35 +290,27 @@ private struct CatalystMessageFooter: View {
     @EnvironmentObject var store: WorkspaceStore
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @ObservedObject var streaming: AgentStreamingState
-    let sessionID: UUID?, wideTypography: Bool, compact: Bool
-    let resolveMessage: () -> AgentMessage, onQuote: (String) -> Void, onHeight: (CGFloat) -> Void
+    let sessionID: UUID?, wideTypography: Bool, compact: Bool, hasBody: Bool
+    let resolveMessage: () -> AgentMessage, plainText: () -> String, markdown: () -> String, onQuote: (String) -> Void, onHeight: (CGSize) -> Void
 
     var body: some View {
         let current = streaming.applyingDisplayText(to: resolveMessage())
         let text = (streaming.isDisplaying(current.id) && !streaming.text.isEmpty) ? streaming.text : current.text
-        let showThinking = current.completionState == .generating && !current.toolActivities.contains { $0.state == .running }
-            && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let pendingBody = current.completionState == .generating && !hasBody
+        let showThinking = pendingBody && !current.toolActivities.contains { $0.state == .running }
         VStack(alignment: .leading, spacing: 8) {
-            if compact {
-                let isError = WorkspaceStore.isAgentFailureMessage(current.text)
-                if current.role == .user || isError {
-                    FloatingSelectionMessageBubble(message: current, text: text, isError: isError)
-                        .contextMenu { Button { onQuote(text) } label: { Label(store.ui("引用到输入框", "Quote into the input"), systemImage: "text.quote") } }
-                } else if showThinking {
-                    AgentThinkingIndicator(activityText: streaming.activityText, compact: true)
-                } else {
-                    Color.clear.frame(height: 1)
-                    if AgentConnectionRecoveryView.isRelevant(current.failureKind) { AgentConnectionRecoveryView(failureKind: current.failureKind) }
-                }
-            } else if current.role == .user {
-                AgentBubble(message: current, isChatWideTypography: wideTypography)
+            if current.role == .user {
+                AgentBubble(message: current, isChatWideTypography: wideTypography, compact: compact, onQuote: onQuote)
+            } else if compact && WorkspaceStore.isAgentFailureMessage(text) {
+                FloatingSelectionMessageBubble(message: current, text: text, isError: true)
             } else {
-                if showThinking { AgentThinkingIndicator(activityText: streaming.activityText, chatWideTypography: wideTypography) }
-                AgentBubble(message: current, isChatWideTypography: wideTypography, showsBody: false)
+                if showThinking { AgentThinkingIndicator(activityText: streaming.activityText, chatWideTypography: wideTypography, compact: compact) }
+                AgentBubble(message: current, liveStreamingText: pendingBody ? "" : nil, isChatWideTypography: wideTypography, showsBody: false, compact: compact,
+                            plainText: plainText, markdown: markdown, onQuote: onQuote)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight(max(8, $0)) }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { onHeight($0) }
         .onChange(of: reduceMotion, initial: true) { _, enabled in if compact { store.setAgentStreamingReduceMotion(enabled, in: sessionID) } }
     }
 }

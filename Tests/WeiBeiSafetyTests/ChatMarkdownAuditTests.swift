@@ -88,7 +88,64 @@ final class ChatMarkdownAuditTests: XCTestCase {
         }
         let source = "正文 \\hat y\n\n`\\hat y`\n\n$$x$$"
         XCTAssertEqual(AgentChatKaTeXMarkdown.prepare(source), "正文 \\hat{y}\n\n`\\hat y`\n\n$$\nx\n$$")
+        XCTAssertEqual(AgentChatKaTeXMarkdown.formatted("只改公式 \\hat y"), "只改公式 \\hat{y}")
+        XCTAssertEqual(AgentChatKaTeXMarkdown.formatted("单独 $x_2$"), "单独 \\(x_2\\)")
         XCTAssertTrue(MarkdownLiteralRanges.ranges(in: "").isEmpty)
+    }
+
+    func testStreamingDisplaysMathAndTablesAsBlocksWithoutHidingLaterParagraphs() {
+        let prose = "先看采样条件。\n\n"
+        for fragment in ["$$", "$$x[n]=\\cos(2\\pi", "$$\nf_{", "\\[\\frac{x}", "| 采样频率 |", "| 频率 | 结果 |\n| --- | :"] {
+            XCTAssertEqual(MarkdownStreamingDisplay.source(prose + fragment), prose, fragment)
+        }
+        for block in ["$$\nf_s > 2f_{\\max}\n$$", "\\[f_{s} \\ge x\\]", "| 频率 | 结果 |\n| --- | --- |",
+                      "| 频率 | 结果 |\n| --- | --- |\n| 2 Hz | 临界 |",
+                      "支付 $5 或 $10。", "|x| = 2", "`$$ f_{`", "~~~text\n$$x", "\\$\\$x", "$$x\n后文照常出现。",
+                      "$$x\n\n下一段仍可读。", "| 未成表格\n说明文字。"] {
+            XCTAssertEqual(MarkdownStreamingDisplay.source(prose + block), prose + block, block)
+        }
+    }
+
+    func testInterruptedDisplayKeepsReceivedTextAndClosesOnlyInlineStyles() {
+        XCTAssertEqual(MarkdownStreamingDisplay.interruptedSource("先看**采样"), "先看**采样**")
+        XCTAssertEqual(MarkdownStreamingDisplay.interruptedSource("先看`freq"), "先看`freq`")
+        for source in ["$$f_{s}", "| 频率 |", "文字**", "原话 [未完", "[原文](https://example.",
+                       "```swift\n**示例", "完整 **原样**", "frequency_response", "2 * 4", "末尾\\\\*"] {
+            XCTAssertEqual(MarkdownStreamingDisplay.interruptedSource(source), source, source)
+        }
+    }
+
+    func testIncompleteReferencesReturnOnCompletionAndUnknownReferencesStayLiteral() {
+        let memo = AgentMessageMarkdownMemo(), partial = "原话 [学习记录：未结束"
+        XCTAssertEqual(memo.outputs(text: partial, sources: [], language: .chinese, streaming: true).display, "原话 ")
+        XCTAssertEqual(memo.outputs(text: partial, sources: [], language: .chinese).display, partial)
+        for text in ["保留 [", "保留 [学习计划", "原话 [材料：未匹配]", "原话 [学习记录 这一段"] {
+            XCTAssertEqual(memo.outputs(text: text, sources: [], language: .chinese, streaming: true).display, text)
+        }
+    }
+
+    func testStreamingSourceCanResolveWithoutChangingItsIDOrTheAnswer() {
+        let memo = AgentMessageMarkdownMemo()
+        var source = AgentReplySource(itemID: "1", kind: .material, title: "导论", label: "[材料：例]", excerpt: "摘录")
+        let text = "参照表格[材料：例]"
+        func rendered() -> String {
+            memo.outputs(text: text, sources: [source], language: .chinese, streaming: true).display
+        }
+        XCTAssertTrue(rendered().contains("导论"))
+        source.title = "货币与时间"
+        source.pageIndex = 7
+        XCTAssertTrue(rendered().contains("货币与时间 · 第 8 页"))
+        XCTAssertFalse(rendered().contains("导论"))
+    }
+
+    func testStreamingReferenceLimitCountsUnicodeScalarsAndRespectsCode() {
+        let prefix = String(repeating: "课文", count: 330)
+        let reference = prefix + "[学习记录：" + String(repeating: "📚", count: 300)
+        XCTAssertEqual(AgentCitationMarkup.visibleText(reference, streaming: true), prefix)
+        XCTAssertEqual(AgentCitationMarkup.visibleText(reference + "字", streaming: true), reference + "字")
+        XCTAssertEqual(AgentCitationMarkup.visibleText(reference, streaming: false), reference)
+        let code = "~~~\n" + reference
+        XCTAssertEqual(AgentCitationMarkup.visibleText(code, streaming: true), code)
     }
 
     func testCitationAndFormulaPipelinePreservesCodeAndClickableLinks() {

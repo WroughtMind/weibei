@@ -42,14 +42,14 @@ final class MarkdownImageSchemeHandler: NSObject, WKURLSchemeHandler, URLSession
     var appearanceMode: WeiBeiAppearanceMode = .paper, interfaceLanguage: WeiBeiInterfaceLanguage = .chinese
     private let loadLock = NSLock()
     private var remoteLoads: [Int: RemoteLoad] = [:], remoteTaskIDsBySchemeTask: [ObjectIdentifier: Int] = [:]
-    private var pendingRemoteSchemeTaskIDs: Set<ObjectIdentifier> = [], isInvalidated = false, remoteSession: URLSession?
+    private var pendingImageTaskIDs: Set<ObjectIdentifier> = [], isInvalidated = false, remoteSession: URLSession?
     private let remoteValidationQueue = DispatchQueue(label: "WeiBei.MarkdownRemoteImage.Validation", qos: .utility)
     private let remoteDelegateQueue: OperationQueue = {
         let q = OperationQueue()
         (q.name, q.maxConcurrentOperationCount) = ("WeiBei.MarkdownRemoteImage", 1)
         return q
     }()
-    private static let maxBytes = CourseProjectFileWorker.markdownImageMaximumByteCount
+    nonisolated private static let maxBytes = CourseProjectFileWorker.markdownImageMaximumByteCount
 
     var hasActiveRemoteSession: Bool { loadLock.withLock { remoteSession != nil } }
 
@@ -69,7 +69,7 @@ final class MarkdownImageSchemeHandler: NSObject, WKURLSchemeHandler, URLSession
                 remoteSession = nil
                 remoteLoads.removeAll()
                 remoteTaskIDsBySchemeTask.removeAll()
-                pendingRemoteSchemeTaskIDs.removeAll()
+                pendingImageTaskIDs.removeAll()
             }
             return remoteSession
         }
@@ -85,16 +85,13 @@ final class MarkdownImageSchemeHandler: NSObject, WKURLSchemeHandler, URLSession
 
     /// Native chat shares the same bounded file and remote-image policy as the editor.
     func loadImage(source: String, completion: @escaping (Data?) -> Void) {
-        if source.hasPrefix("data:"), let comma = source.firstIndex(of: ",") {
-            let header = String(source[source.index(source.startIndex, offsetBy: 5)..<comma])
-            let payload = String(source[source.index(after: comma)...])
-            let decoded = header.hasSuffix(";base64") ? Data(base64Encoded: payload) : payload.removingPercentEncoding.map { Data($0.utf8) }
-            let valid = decoded.flatMap { data -> Data? in
-                guard data.count <= Self.maxBytes,
-                      MarkdownAttachmentStore.validatedImageMIMEType(data: data, suggestedMIMEType: String(header.split(separator: ";").first ?? ""), allowsSVG: true) != nil else { return nil }
-                return data
+        guard loadLock.withLock({ !isInvalidated }) else { return completion(nil) }
+        if source.hasPrefix("data:") {
+            Task { @MainActor in
+                let data = await Task.detached(priority: .utility) { Self.inlineImageData(source) }.value
+                completion(loadLock.withLock { isInvalidated } ? nil : data)
             }
-            return completion(valid)
+            return
         }
         var c = URLComponents()
         (c.scheme, c.host) = ("weibeiimage", "image")
@@ -103,8 +100,21 @@ final class MarkdownImageSchemeHandler: NSObject, WKURLSchemeHandler, URLSession
         start(NativeImageLoad(request: URLRequest(url: url), completion: completion))
     }
 
-    func validatedLocalImageURL(source: String) -> URL? {
-        guard let url = resolvedSourceURL(source), url.isFileURL, localImageData(url) != nil else { return nil }
+    nonisolated private static func inlineImageData(_ source: String) -> Data? {
+        guard let comma = source.firstIndex(of: ",") else { return nil }
+        let header = String(source[source.index(source.startIndex, offsetBy: 5)..<comma])
+        let payload = String(source[source.index(after: comma)...])
+        let decoded = header.hasSuffix(";base64") ? Data(base64Encoded: payload) : payload.removingPercentEncoding.map { Data($0.utf8) }
+        let valid = decoded.flatMap { data -> Data? in
+            guard data.count <= Self.maxBytes,
+                  MarkdownAttachmentStore.validatedImageMIMEType(data: data, suggestedMIMEType: String(header.split(separator: ";").first ?? ""), allowsSVG: true) != nil else { return nil }
+            return data
+        }
+        return valid
+    }
+
+    func validatedLocalImageURL(source: String) async -> URL? {
+        guard let url = resolvedSourceURL(source), url.isFileURL, await Self.localImageData(url, inside: localImageRoots) != nil else { return nil }
         return url
     }
 
@@ -116,8 +126,19 @@ final class MarkdownImageSchemeHandler: NSObject, WKURLSchemeHandler, URLSession
               let parsed = URL(string: rawSrc) else { return fail(task, code: 1) }
         let srcURL = parsed.isFileURL ? parsed.standardizedFileURL : parsed
         if srcURL.isFileURL {
-            if let img = localImageData(srcURL) { send(img.data, mimeType: img.mime, for: reqURL, task: task) }
-            else { sendMissingImage(for: reqURL, task: task) }
+            let id = ObjectIdentifier(task as AnyObject)
+            guard loadLock.withLock({ !isInvalidated && pendingImageTaskIDs.insert(id).inserted }) else { return }
+            let roots = localImageRoots
+            Task { @MainActor in
+                let image = await Self.localImageData(srcURL, inside: roots)
+                // Navigation and scroll reuse may already have stopped this scheme task.
+                guard loadLock.withLock({ !isInvalidated && pendingImageTaskIDs.remove(id) != nil }) else {
+                    if task is NativeImageLoad { fail(task, code: 2) }
+                    return
+                }
+                if let image { send(image.data, mimeType: image.mime, for: reqURL, task: task) }
+                else { sendMissingImage(for: reqURL, task: task) }
+            }
         } else if srcURL.scheme?.lowercased() == "https" {
             loadRemoteImage(srcURL, requestURL: reqURL, task: task)
         } else { fail(task, code: 2) }
@@ -126,33 +147,40 @@ final class MarkdownImageSchemeHandler: NSObject, WKURLSchemeHandler, URLSession
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
         let taskID = ObjectIdentifier(urlSchemeTask as AnyObject)
         let load: RemoteLoad? = loadLock.withLock {
-            pendingRemoteSchemeTaskIDs.remove(taskID)
+            pendingImageTaskIDs.remove(taskID)
             return remoteTaskIDsBySchemeTask.removeValue(forKey: taskID).flatMap { remoteLoads.removeValue(forKey: $0) }
         }
         load?.dataTask?.cancel()
     }
 
-    private func localImageData(_ fileURL: URL) -> (data: Data, mime: String)? {
-        let roots = ([URL(string: markdownBaseURLString)].compactMap { $0 }.filter(\.isFileURL)) + (attachmentDirectory.map { [$0] } ?? [])
-        guard let root = roots.first(where: { CourseProjectPathPolicy.relativePath(of: fileURL, inside: $0) != nil }),
-              let data = try? CourseProjectFileWorker.readBoundedRegularFile(at: fileURL, inside: root, maximumByteCount: Self.maxBytes) else { return nil }
-        let ext = fileURL.pathExtension
-        let suggested = ext.lowercased() == "svg" ? "image/svg+xml" : MarkdownAttachmentStore.mimeType(forFileExtension: ext)
-        return MarkdownAttachmentStore.validatedImageMIMEType(data: data, suggestedMIMEType: suggested, allowsSVG: true).map { (data, $0) }
+    private var localImageRoots: [URL] {
+        ([URL(string: markdownBaseURLString)].compactMap { $0 }.filter(\.isFileURL)) + (attachmentDirectory.map { [$0] } ?? [])
+    }
+
+    nonisolated private static func localImageData(_ fileURL: URL, inside roots: [URL]) async -> (data: Data, mime: String)? {
+        return await Task.detached(priority: .utility) { () -> (data: Data, mime: String)? in
+            guard let root = roots.first(where: { CourseProjectPathPolicy.relativePath(of: fileURL, inside: $0) != nil }),
+                  let data = try? CourseProjectFileWorker.readBoundedRegularFile(at: fileURL, inside: root, maximumByteCount: Self.maxBytes) else { return nil }
+            let ext = fileURL.pathExtension
+            let suggested = ext.lowercased() == "svg" ? "image/svg+xml" : MarkdownAttachmentStore.mimeType(forFileExtension: ext)
+            return MarkdownAttachmentStore.validatedImageMIMEType(data: data, suggestedMIMEType: suggested, allowsSVG: true).map { (data, $0) }
+        }.value
     }
 
     private func loadRemoteImage(_ sourceURL: URL, requestURL: URL, task urlSchemeTask: WKURLSchemeTask) {
         let schemeTaskID = ObjectIdentifier(urlSchemeTask as AnyObject)
-        guard loadLock.withLock({ !isInvalidated && pendingRemoteSchemeTaskIDs.insert(schemeTaskID).inserted }) else { return }
+        guard loadLock.withLock({ !isInvalidated && pendingImageTaskIDs.insert(schemeTaskID).inserted }) else { return }
         remoteValidationQueue.async { [weak self] in
             guard let self else { return }
             guard let request = Self.sanitizedRemoteRequest(for: sourceURL) else {
-                if self.loadLock.withLock({ !self.isInvalidated && self.pendingRemoteSchemeTaskIDs.remove(schemeTaskID) != nil }) { self.fail(urlSchemeTask, code: 3) }
+                DispatchQueue.main.async {
+                    if self.loadLock.withLock({ !self.isInvalidated && self.pendingImageTaskIDs.remove(schemeTaskID) != nil }) { self.fail(urlSchemeTask, code: 3) }
+                }
                 return
             }
             let load = RemoteLoad(schemeTask: urlSchemeTask, requestURL: requestURL)
             let dataTask: URLSessionDataTask? = self.loadLock.withLock {
-                guard !self.isInvalidated, self.pendingRemoteSchemeTaskIDs.remove(schemeTaskID) != nil else { return nil }
+                guard !self.isInvalidated, self.pendingImageTaskIDs.remove(schemeTaskID) != nil else { return nil }
                 let session = self.remoteSession ?? self.makeRemoteSession()
                 self.remoteSession = session
                 let task = session.dataTask(with: request)
@@ -210,16 +238,22 @@ final class MarkdownImageSchemeHandler: NSObject, WKURLSchemeHandler, URLSession
         completionHandler(sanitized)
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, willCacheResponse proposedResponse: CachedURLResponse, completionHandler: @escaping (CachedURLResponse?) -> Void) { completionHandler(nil) }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard error == nil else { return failRemoteLoad(taskIdentifier: task.taskIdentifier, code: 7) }
-        guard let load = takeRemoteLoad(taskIdentifier: task.taskIdentifier) else { return }
-        guard let mime = MarkdownAttachmentStore.validatedImageMIMEType(data: load.data, suggestedMIMEType: load.mimeType, allowsSVG: false) else { return fail(load.schemeTask, code: 7) }
-        send(load.data, mimeType: mime, for: load.requestURL, task: load.schemeTask)
+        let id = task.taskIdentifier
+        guard let load = activeRemoteLoad(for: id) else { return }
+        let mime = MarkdownAttachmentStore.validatedImageMIMEType(data: load.data, suggestedMIMEType: load.mimeType, allowsSVG: false)
+        // Remove the task on the same queue as WebKit's stop callback.
+        DispatchQueue.main.async {
+            guard let current = self.takeRemoteLoad(taskIdentifier: id) else { return }
+            guard let mime else { return self.fail(current.schemeTask, code: 7) }
+            self.send(current.data, mimeType: mime, for: current.requestURL, task: current.schemeTask)
+        }
     }
 
     private func takeRemoteLoad(taskIdentifier id: Int) -> RemoteLoad? {
@@ -229,7 +263,11 @@ final class MarkdownImageSchemeHandler: NSObject, WKURLSchemeHandler, URLSession
             return load
         }
     }
-    private func failRemoteLoad(taskIdentifier id: Int, code: Int) { if let load = takeRemoteLoad(taskIdentifier: id) { fail(load.schemeTask, code: code) } }
+    private func failRemoteLoad(taskIdentifier id: Int, code: Int) {
+        DispatchQueue.main.async {
+            if let load = self.takeRemoteLoad(taskIdentifier: id) { self.fail(load.schemeTask, code: code) }
+        }
+    }
     private func fail(_ task: WKURLSchemeTask, code: Int) {
         task.didFailWithError(NSError(domain: "WeiBei.MarkdownImageScheme", code: code,
                                       userInfo: [NSLocalizedDescriptionKey: interfaceLanguage.text("图片无法读取", "Image could not be read")]))
@@ -264,6 +302,23 @@ final class MarkdownWebView: WKWebView {
     var pasteImageFromClipboard: (() -> Bool)?, onWindowAttachment: (() -> Void)?
 #if targetEnvironment(macCatalyst)
     var passesVerticalScrollToSuperview = false { didSet { scrollView.isScrollEnabled = !passesVerticalScrollToSuperview } }
+    var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
+    private var appliedDocumentTop: CGFloat = 0
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateDocumentTop()
+    }
+
+    func updateDocumentTop(force: Bool = false) {
+        guard window != nil, !bounds.isEmpty else { return }
+        let top = CatalystPaneToolbarPlacement.documentTop(in: self, titleScale: titleScale)
+        guard top != appliedDocumentTop || (force && top > 0) else { return }
+        appliedDocumentTop = top
+        // Markdown scrolls inside #editor. An outer WKScrollView inset would
+        // create a second vertical scroll area and displace the selection.
+        evaluateJavaScript("document.getElementById('editor')?.style.setProperty('--weibei-document-top','\(top)px')")
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil { onWindowAttachment?() }
@@ -381,6 +436,7 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         configureReaderWebViewTransparency(view, transparent: true, topScrollEdges: true)
 #if targetEnvironment(macCatalyst)
         view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.titleScale = isCompactPreview ? nil : context.environment.documentHoverTitleScale
 #endif
         view.passesVerticalScrollToSuperview = isCompactPreview
         Self.applyWebAppearance(to: view, appearanceMode: appearanceMode)
@@ -390,6 +446,24 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         WeiBeiPerf.event("webview.markdown_create",
                          extra: "instance=\(c.performanceInstanceID.uuidString.lowercased()) surface=\(isEditable ? "editor" : "preview") compact=\(isCompactPreview ? 1 : 0) wide=\(isChatWideTypography ? 1 : 0) doc=\(documentID) mdlen=\(markdown.count)")
         let resourceURL = WeiBeiResources.editorURL
+#if targetEnvironment(macCatalyst)
+        // The file may be ready before the web process can paint anything.
+        // Keep this progress indicator local to the actual editor instance.
+        if editingSession != nil, isEditable, !isCompactPreview, resourceURL != nil {
+            let loading = UIActivityIndicatorView(style: .medium)
+            loading.accessibilityLabel = interfaceLanguage.text("正在载入笔记", "Loading note")
+            loading.accessibilityIdentifier = "note-editor-loading"
+            loading.isUserInteractionEnabled = false
+            loading.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(loading)
+            NSLayoutConstraint.activate([
+                loading.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                loading.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+            ])
+            c.loadingIndicator = loading
+            loading.startAnimating()
+        }
+#endif
         MarkdownWebNetworkGuard.install(in: controller) { [weak view, weak c] result in
             guard let view else { return }
             guard case .success = result else { return c?.reportRenderFailure() ?? () }
@@ -420,6 +494,9 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
         let c = context.coordinator, old = c.parent
         (c.parent, view.isHidden) = (self, hidesHostedDocument)
         (view as? MarkdownWebView)?.passesVerticalScrollToSuperview = isCompactPreview
+#if targetEnvironment(macCatalyst)
+        (view as? MarkdownWebView)?.titleScale = isCompactPreview ? nil : context.environment.documentHoverTitleScale
+#endif
         Self.applyWebAppearance(to: view, appearanceMode: appearanceMode)
         if !c.isReady, old.streamsMarkdownUpdates, !streamsMarkdownUpdates { c.pendingStreamingCompletion = true }
         else if streamsMarkdownUpdates { c.pendingStreamingCompletion = false }
@@ -488,6 +565,9 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
 
         var parent: RichMarkdownEditorView, documentID: String
         weak var webView: WKWebView?
+#if targetEnvironment(macCatalyst)
+        weak var loadingIndicator: UIActivityIndicatorView?
+#endif
         var isReady = false, reduceMotion = false, notesTypewriterMode = false, textScale: CGFloat = 1
         var customAccent: WeiBeiAccentColor?, webMarkdown = "", pendingStreamingCompletion = false, lastCommandID: UUID?
         let translation = ReaderWebTranslation(), performanceInstanceID = UUID()
@@ -605,6 +685,9 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
 
         fileprivate func reportRenderFailure() {
             guard !hasReportedRenderFailure else { return }
+#if targetEnvironment(macCatalyst)
+            loadingIndicator?.removeFromSuperview()
+#endif
             (hasReportedRenderFailure, pendingFinalizedRenderGeneration, isReady) = (true, nil, false)
             finalizedRenderGeneration &+= 1
             if let webView { translation.stop(in: webView) }
@@ -698,10 +781,16 @@ struct RichMarkdownEditorView: ReaderPlatformRepresentable {
                 else { webMarkdown = parent.markdown }
             }
             setEditable(parent.isEditable)
+#if targetEnvironment(macCatalyst)
+            (webView as? MarkdownWebView)?.updateDocumentTop(force: true)
+#endif
             syncWebSettings(old: nil, accent: customAccent, reduceMotion: reduceMotion, textScale: textScale, typewriter: notesTypewriterMode)
             syncInteractiveState(forceMarks: true)
             runPendingCommandIfReady()
             if let webView { updateTranslation(in: webView) }
+#if targetEnvironment(macCatalyst)
+            loadingIndicator?.removeFromSuperview()
+#endif
             parent.onRenderReady()
         }
 

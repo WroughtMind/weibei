@@ -16,6 +16,7 @@ final class BlockView: UIView, UITextViewDelegate {
     private lazy var save = UIButton(type: .system)
     private var diagram: DiagramView?, workspaceContent: UIView?, displayedSelection: SelectionDisplay?
     private var cachedGeometry: (label: TextLabelView, text: NSAttributedString, layout: TextLabel.Layout)?
+    private var overflowBars: [HorizontalScrollBar] = []
     private var lastWidth: CGFloat = 0, lastHeight: CGFloat = 0, displayedText = "", displayedWidth: CGFloat = 0
     private var revealingText: [(range: NSRange, layer: CAShapeLayer, until: CFTimeInterval)] = [], revealCleanup: DispatchWorkItem?
     private(set) var record: PreparedBlock?, isRestoringInteractionState = false
@@ -55,7 +56,9 @@ final class BlockView: UIView, UITextViewDelegate {
 
     func configure(_ block: PreparedBlock, theme: MarkdownTheme) {
         saveInteractionState()
-        (onChange, record, markdown.containsImages) = (nil, block, !block.imageSources.isEmpty)
+        (onChange, record, markdown.widthSensitive) = (nil, block, !block.imageSources.isEmpty || block.containsMath)
+        overflowBars.forEach { $0.removeFromSuperview() }
+        overflowBars.removeAll()
         workspaceContent?.removeFromSuperview()
         selectionOverlay.removeFromSuperlayer()
         (workspaceContent, cachedGeometry, lastWidth, displayedSelection, selectionOverlay.path, selectionOverlay.fillColor) =
@@ -66,7 +69,7 @@ final class BlockView: UIView, UITextViewDelegate {
             if block.preparedText == nil {
                 markdown.setContentImmediately(block.content, theme: theme)
                 let text = markdown.textLabelView.attributedText
-                var portable = !Self.ownsContext(block.node)
+                var portable = !block.containsMath && !Self.ownsContext(block.node)
                 text.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: text.length)) { v, _, _ in
                     if (v as? TextLabel.Attachment)?.view != nil { portable = false }
                 }
@@ -174,6 +177,16 @@ final class BlockView: UIView, UITextViewDelegate {
             if !preparedLabel.isHidden { preparedLabel.preferredMaxLayoutWidth = width } else { markdown.contentWidth = width }
             let h = preparedLabel.isHidden ? markdown.boundingSize(for: width).height : preparedLabel.intrinsicContentSize.height
             installSize(width: width, height: max(24, ceil(h)))
+            // Tables and code have intrinsic heights. Reserve the track under the
+            // last row instead of covering text or using the next paragraph's gap.
+            switch record.node {
+            case .table, .codeBlock:
+                if let scroll = scrollViews(in: markdown).first(where: { $0.bounds.width > 0 && $0.contentSize.width > $0.bounds.width + 1 }) {
+                    let bottom = ceil(scroll.convert(scroll.bounds, to: self).maxY) + HorizontalScrollBar.thickness
+                    if bottom > lastHeight { installSize(width: width, height: bottom) }
+                }
+            default: break
+            }
             return lastHeight
         case .workspaceAttachment: lastHeight = max(1, record.height)
         case .card:
@@ -202,7 +215,18 @@ final class BlockView: UIView, UITextViewDelegate {
         if bounds.width != lastWidth { (cachedGeometry, lastWidth) = (nil, bounds.width) }
         if displayedWidth != 0, displayedWidth != bounds.width { finishTextReveal() }
         switch record.kind {
-        case .markdown: syncMarkdownFrame(width: bounds.width)
+        case .markdown:
+            syncMarkdownFrame(width: bounds.width)
+            if preparedLabel.isHidden {
+                markdown.layoutIfNeeded()
+                let scrollers = scrollViews(in: markdown)
+                if overflowBars.count != scrollers.count || zip(overflowBars, scrollers).contains(where: { $0.scroll !== $1 }) {
+                    overflowBars.forEach { $0.removeFromSuperview() }
+                    overflowBars = scrollers.map(HorizontalScrollBar.init)
+                    overflowBars.forEach(addSubview)
+                }
+                overflowBars.forEach { $0.update() }
+            }
         case .card:
             (cardTitle.frame, fold.frame, draft.frame, save.frame) = (
                 CGRect(x: 12, y: 8, width: bounds.width - 84, height: 34), CGRect(x: bounds.width - 64, y: 8, width: 52, height: 32),
@@ -233,7 +257,9 @@ final class BlockView: UIView, UITextViewDelegate {
         isRestoringInteractionState = true
         defer { isRestoringInteractionState = false }
         markdown.layoutIfNeeded()
-        zip(scrollViews(in: markdown), record.horizontalOffsets).forEach { $0.contentOffset.x = $1 }
+        zip(scrollViews(in: markdown), record.horizontalOffsets).forEach { scroll, x in
+            scroll.contentOffset.x = min(max(0, x), max(0, scroll.contentSize.width - scroll.bounds.width))
+        }
         zip(attachmentLabels, record.attachmentSelections).forEach { $0.selectionRange = $1 }
     }
 
@@ -255,6 +281,20 @@ final class BlockView: UIView, UITextViewDelegate {
         return cachedGeometry!.layout
     }
     func character(at point: CGPoint) -> Int { layout(for: label).nearestTextIndex(at: CGPoint(x: point.x, y: bounds.height - point.y)) ?? 0 }
+    func firstMatch(_ query: String) -> CGRect? {
+        for target in [label] + attachmentLabels {
+            let range = (target.attributedText.string as NSString).range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
+            guard range.location != NSNotFound, let match = layout(for: target).rects(for: range).first else { continue }
+            let rect = Self.flipped(match, in: target.bounds.height)
+            var parent = target.superview
+            while let view = parent, view !== self {
+                if let scroll = view as? UIScrollView { scroll.scrollRectToVisible(target.convert(rect, to: scroll), animated: false) }
+                parent = view.superview
+            }
+            return target.convert(rect, to: self)
+        }
+        return nil
+    }
     func rect(for character: Int) -> CGRect? {
         let len = label.attributedText.length
         guard len > 0, let r = layout(for: label).rects(for: NSRange(location: min(character, len - 1), length: 1)).first else { return nil }
@@ -304,17 +344,136 @@ final class BlockView: UIView, UITextViewDelegate {
         guard let safe = clamped(range ?? NSRange(location: 0, length: len), length: len) else { return "" }
         let res = NSMutableAttributedString(attributedString: label.attributedText.attributedSubstring(from: safe))
         res.enumerateAttribute(.litextAttachment, in: NSRange(location: 0, length: res.length), options: .reverse) { v, r, _ in
-            if let a = v as? TextLabel.Attachment { res.replaceCharacters(in: r, with: a.attributedStringRepresentation()) }
+            guard let attachment = v as? TextLabel.Attachment else { return }
+            if let latex = res.attribute(.init("mathLatexContent"), at: r.location, effectiveRange: nil) as? String {
+                res.replaceCharacters(in: r, with: "$\(latex)$")
+            } else {
+                res.replaceCharacters(in: r, with: attachment.attributedStringRepresentation())
+            }
         }
         return res.string
     }
     func copyText(range: NSRange? = nil) -> String {
-        switch record?.kind {
+        if let record, case .markdown = record.kind, let source = record.node.attachmentText {
+            guard let range else { return source }
+            let text = label.attributedText
+            guard let safe = Self.clamped(range, length: text.length) else { return "" }
+            if safe.length == text.length { return source }
+            var containsAttachment = false
+            text.enumerateAttribute(.litextAttachment, in: safe) { item, _, stop in
+                guard item is TextLabel.Attachment else { return }
+                containsAttachment = true
+                stop.pointee = true
+            }
+            if containsAttachment { return source }
+        }
+        return switch record?.kind {
         case .markdown: Self.plainText(in: label, range: range)
         case let .card(source): record!.draft.isEmpty ? source : record!.draft
         case let .diagram(source): source
-        case let .workspaceAttachment(id): id.hasPrefix("activity/") ? "" : CatalystInterfaceCopy.text("[互动内容]", "[interactive content]")
+        case .workspaceAttachment: CatalystInterfaceCopy.text("[互动内容]", "[interactive content]")
         case nil: ""
         }
+    }
+}
+
+/// A mouse and keyboard alternative to horizontal scrolling. The hit area stays
+/// at the bottom edge of the attachment, outside its text selection gestures.
+@MainActor
+final class HorizontalScrollBar: UIControl {
+    weak var scroll: UIScrollView?
+    private let track = CALayer(), thumb = CALayer()
+    private var offset: NSKeyValueObservation?, size: NSKeyValueObservation?
+    private var grabOffset: CGFloat = 0
+    static let thickness: CGFloat = 12
+
+    init(_ view: UIScrollView) {
+        scroll = view
+        super.init(frame: .zero)
+        isAccessibilityElement = true
+        accessibilityTraits = .adjustable
+        accessibilityIdentifier = "chat-horizontal-scroll"
+        accessibilityLabel = CatalystInterfaceCopy.text("横向滚动", "Scroll horizontally")
+        accessibilityHint = CatalystInterfaceCopy.text("点按或拖动滚动条，也可以使用左右方向键", "Click, drag, or use the left and right arrows")
+        view.showsHorizontalScrollIndicator = false
+        view.panGestureRecognizer.allowedScrollTypesMask = .all
+        track.addSublayer(thumb)
+        layer.addSublayer(track)
+        offset = view.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.update() } }
+        size = view.observe(\.contentSize) { [weak self] _, _ in MainActor.assumeIsolated { self?.update() } }
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func update() {
+        guard let scroll, let host = superview else { return }
+        let viewport = scroll.convert(scroll.bounds, to: host)
+        let width = viewport.width, content = scroll.contentSize.width
+        let hidden = width <= 0 || content <= width + 1 || viewport.height < Self.thickness
+        if isHidden != hidden { isHidden = hidden }
+        guard !hidden else { return }
+        let progress = min(1, max(0, scroll.contentOffset.x / (content - width)))
+        let length = min(width, max(Self.thickness * 2, width * width / content))
+        let ink = UIColor.label.resolvedColor(with: scroll.traitCollection)
+        let h: CGFloat = isHighlighted || isFocused ? 5 : 3
+        withoutLayerActions {
+            let y = min(viewport.maxY, host.bounds.height - Self.thickness)
+            let target = CGRect(x: viewport.minX, y: y, width: width, height: Self.thickness)
+            if frame != target { frame = target }
+            track.frame = CGRect(x: 0, y: floor((bounds.height - h) / 2), width: width, height: h)
+            thumb.frame = CGRect(x: progress * (width - length), y: 0, width: length, height: h)
+            (track.cornerRadius, thumb.cornerRadius) = (h / 2, h / 2)
+            track.backgroundColor = ink.withAlphaComponent(0.08).cgColor
+            thumb.backgroundColor = ink.withAlphaComponent(isHighlighted || isFocused ? 0.62 : 0.34).cgColor
+        }
+        let value = "\(Int((100 * progress).rounded()))%"
+        if accessibilityValue != value { accessibilityValue = value }
+    }
+
+    @objc private func hover(_ recognizer: UIHoverGestureRecognizer) {
+        isHighlighted = recognizer.state == .began || recognizer.state == .changed
+        update()
+    }
+    override var canBecomeFirstResponder: Bool { !isHidden }
+    override var canBecomeFocused: Bool { !isHidden }
+    override var keyCommands: [UIKeyCommand]? {
+        [.priority(UIKeyCommand.inputLeftArrow, action: #selector(arrow(_:))),
+         .priority(UIKeyCommand.inputRightArrow, action: #selector(arrow(_:)))]
+    }
+    @objc private func arrow(_ command: UIKeyCommand) {
+        step(command.input == UIKeyCommand.inputLeftArrow ? -1 : 1)
+    }
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard let key = presses.first?.key,
+              key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty,
+              key.keyCode == .keyboardLeftArrow || key.keyCode == .keyboardRightArrow else {
+            return super.pressesBegan(presses, with: event)
+        }
+        step(key.keyCode == .keyboardLeftArrow ? -1 : 1)
+    }
+    override func accessibilityIncrement() { step(1) }
+    override func accessibilityDecrement() { step(-1) }
+    private func step(_ direction: CGFloat) {
+        guard let scroll else { return }
+        move(to: scroll.contentOffset.x + direction * scroll.bounds.width / 2)
+    }
+    private func move(to x: CGFloat) {
+        guard let scroll else { return }
+        scroll.contentOffset.x = max(0, min(x, scroll.contentSize.width - scroll.bounds.width))
+    }
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        _ = becomeFirstResponder()
+        let x = touch.location(in: self).x
+        let onThumb = thumb.frame.minX...thumb.frame.maxX ~= x
+        grabOffset = onThumb ? x - thumb.frame.minX : thumb.frame.width / 2
+        return continueTracking(touch, with: event)
+    }
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        let travel = bounds.width - thumb.frame.width
+        guard let scroll, travel > 0 else { return false }
+        let progress = (touch.location(in: self).x - grabOffset) / travel
+        move(to: progress * (scroll.contentSize.width - scroll.bounds.width))
+        return true
     }
 }

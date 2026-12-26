@@ -5,6 +5,7 @@ struct AgentConnectionCardsView: View {
     @Binding var showsModelChoices: Bool
     @Binding var addingConnection: Bool
     @FocusState private var addButtonFocused: Bool
+    @AccessibilityFocusState private var addButtonAccessible: Bool
     @EnvironmentObject private var store: WorkspaceStore
     @ObservedObject private var oauthService = AgentAccountService.shared
 
@@ -31,12 +32,14 @@ struct AgentConnectionCardsView: View {
                 ForEach(store.agentCredentialProfiles) { connectionCard($0) }
                 Button { addingConnection = true } label: {
                     Label(store.ui("添加连接", "Add Connection"), systemImage: "plus")
-                        .font(.system(size: 13, weight: .medium)).foregroundStyle(WeiBeiTheme.tertiaryInk)
-                        .frame(maxWidth: .infinity).frame(height: 52).contentShape(Rectangle())
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(WeiBeiTheme.secondaryInk)
+                        .padding(.vertical, 6).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).focused($addButtonFocused).accessibilityIdentifier("connection-add")
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WeiBeiTheme.hairline.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                .onChange(of: addingConnection) { _, isAdding in if !isAdding { addButtonFocused = true } }
+                .accessibilityFocused($addButtonAccessible)
+                .onChange(of: addingConnection) { _, isAdding in
+                    if !isAdding { addButtonFocused = true; addButtonAccessible = true }
+                }
             }
             .frame(maxWidth: 460, alignment: .leading)
         }
@@ -59,7 +62,7 @@ struct AgentConnectionCardsView: View {
     }
 
     private func refreshActiveModels() {
-        guard !store.agentCredentialProfiles.isEmpty else { return }
+        guard AgentProviderReadiness.isConfigured(for: store) else { return }
         oauthService.refreshModels(provider: store.agentProviderID, baseURL: store.agentBaseURL, authMethod: store.agentAuthMethod)
     }
 
@@ -117,7 +120,11 @@ struct AgentConnectionCardsView: View {
     private func selectedBody(_ profile: AgentCredentialProfile, ring: ConnectionProbeGlow.Phase?) -> some View {
         let showSub = (oauthService.isLoggingIn && oauthService.loginTargetProfileID == profile.id)
             || (method(for: profile) == .subscription && (ui.subscriptionDetailProfileID == profile.id || (oauthService.isLoggingIn && profile.id == store.activeAgentProfileID)))
-        let note: String? = if let mark = ui.probeState.marks[profile.id], !mark.ok { mark.text }
+        let configured = AgentProviderReadiness.isConfigured(for: store)
+        let needsLogin = method(for: profile) == .subscription && store.agentAuthenticationStatus.requiresLogin(for: profile.provider)
+        let needsCredential = !configured || needsLogin
+        let note: String? = if needsCredential { nil }
+            else if let mark = ui.probeState.marks[profile.id], !mark.ok { mark.text }
             else if profile.id != store.activeAgentProfileID || probingProfileID != nil { nil }
             else if let failure = oauthService.modelListFailure, failure != .superseded { modelListFailureText(failure) }
             else { oauthService.modelListMessage.map { store.ui($0.chinese, $0.english) } }
@@ -125,21 +132,30 @@ struct AgentConnectionCardsView: View {
             HStack(spacing: 18) {
                 ProviderLogo(provider: profile.provider)
                 VStack(alignment: .leading, spacing: 9) {
-                    ConnectionModelPicker(isPresented: $showsModelChoices, refresh: {
-                        ui.probeState.invalidate(profile.id)
-                        refreshActiveModels()
-                    })
-                    .id(profile.id)
-                    HStack(spacing: 8) {
-                        credentialStatusControl(profile)
-                        HStack(spacing: 0) {
-                            webSearchBadge(profile)
-                            probeButton(profile, ring: ring)
+                    if needsCredential {
+                        Text(profile.name.isEmpty ? profile.provider.rawValue : profile.name)
+                            .weiBeiText(14, weight: .semibold).foregroundStyle(WeiBeiTheme.ink)
+                        if ui.keyEditProfileID != profile.id { credentialStatusControl(profile) }
+                    } else {
+                        ConnectionModelPicker(isPresented: $showsModelChoices, refresh: {
+                            ui.probeState.invalidate(profile.id)
+                            refreshActiveModels()
+                        })
+                        .id(profile.id)
+                        HStack(spacing: 8) {
+                            credentialStatusControl(profile)
+                            if !trimmedModelName.isEmpty {
+                                webSearchBadge(profile)
+                                probeButton(profile, ring: ring)
+                            }
                         }
                     }
                 }
             }
-            if let note { Text(note).font(.system(size: 12)).foregroundStyle(WeiBeiTheme.accent) }
+            if let note {
+                Text(note).font(.system(size: 12)).foregroundStyle(WeiBeiTheme.accent)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             if ui.keyEditProfileID == profile.id { keyEditor(profile) }
             if showSub { subscriptionDetail(profile) }
             if let error = oauthService.lastError, profile.id == store.activeAgentProfileID {
@@ -180,20 +196,25 @@ struct AgentConnectionCardsView: View {
                 (ui.keyDraft, ui.keyEditProfileID) = ("", ui.keyEditProfileID == profile.id ? nil : profile.id)
             })
         } else {
-            cfg = (store.ui("待填密钥", "API key needed"), false, nil, store.ui("点击粘贴密钥", "Click to paste the API key"), {
+            cfg = (store.ui("填写 API 密钥", "Enter API key"), false, nil, store.ui("点击粘贴密钥", "Click to paste the API key"), {
                 (ui.keyDraft, ui.keyEditProfileID, ui.subscriptionDetailProfileID) = ("", profile.id, nil)
             })
         }
         return Button(action: cfg.action) {
             HStack(spacing: 5) {
-                Text(cfg.title).font(.system(size: 12, weight: cfg.quiet ? .regular : .semibold)).foregroundStyle(cfg.quiet ? WeiBeiTheme.secondaryInk : Self.warnColor)
+                Text(cfg.title).font(.system(size: cfg.quiet ? 12 : 13, weight: cfg.quiet ? .regular : .semibold))
+                    .foregroundStyle(cfg.quiet ? WeiBeiTheme.secondaryInk : WeiBeiTheme.accent)
                 if let chevron = cfg.chevron {
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(WeiBeiTheme.tertiaryInk).rotationEffect(.degrees(chevron ? 90 : 0))
                 }
             }
+            .padding(.horizontal, cfg.quiet ? 0 : 12).padding(.vertical, cfg.quiet ? 0 : 7)
+            .background(cfg.quiet ? Color.clear : WeiBeiTheme.accentSoft, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(cfg.help)
+        .accessibilityIdentifier("connection-credential")
     }
 
     private func keyEditor(_ profile: AgentCredentialProfile) -> some View {
@@ -292,14 +313,17 @@ struct AgentConnectionCardsView: View {
     }
 
     private func modelListFailureText(_ failure: AgentAccountService.ModelListFailure) -> String {
-        switch failure {
+        if let kind = failure.serviceFailure {
+            return kind.title(language: store.interfaceLanguage) + store.ui("。", ". ") + kind.guidance(language: store.interfaceLanguage)
+        }
+        return switch failure {
         case .missingCredential: store.ui("没有密钥或登录", "No key or sign-in")
         case .missingBaseURL: store.ui("缺少服务地址", "Missing service address")
         case .rejected: store.ui("服务商拒绝了这组凭据", "The provider rejected this credential")
         case .signInExpired: store.ui("登录已失效", "Sign-in expired")
         case .superseded: ""
         case .http(let status): store.ui("服务商返回 \(status)", "The provider returned \(status)")
-        case .offline: store.ui("网络没有连上", "The network did not connect")
+        case .offline, .secureConnection, .timedOut: store.ui("连接失败", "Connection failed")
         case .unreadable: store.ui("连上了，但没有读到模型名单", "Connected, but the model list was unreadable")
         }
     }
@@ -380,6 +404,8 @@ struct AgentConnectionCardsView: View {
 }
 
 private struct ConnectionModelPicker: View {
+    @FocusState private var focused: Bool
+    @AccessibilityFocusState private var accessible: Bool
     @EnvironmentObject private var store: WorkspaceStore
     @Binding var isPresented: Bool
     let refresh: () -> Void
@@ -396,6 +422,10 @@ private struct ConnectionModelPicker: View {
         .buttonStyle(.plain)
         .help(store.agentReasoningEffort == nil ? store.ui("更换模型", "Change model") : store.ui("更换模型或调整推理强度", "Change model or reasoning effort"))
         .accessibilityIdentifier("connection-model-menu")
+        .focused($focused).accessibilityFocused($accessible)
+        .onChange(of: isPresented) { _, visible in
+            if !visible { focused = true; accessible = true }
+        }
         .anchorPreference(key: ModelChoiceAnchor.self, value: .bounds) { bounds in
             isPresented ? ModelChoiceAnchor.Source(bounds: bounds, refresh: refresh) : nil
         }

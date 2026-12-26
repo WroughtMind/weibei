@@ -5,7 +5,7 @@ extension SettingsView {
     @ViewBuilder
     func agentSettingsContent() -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            if let step = store.settingsConnectionSetup {
+            if let step = store.settingsConnectionSetup, step != .translation {
                 AgentConnectionSetupView(
                     existingProfileID: step == .model ? store.activeAgentProfileID : nil,
                     replacementProfileID: store.activeAgentProfileID,
@@ -18,7 +18,7 @@ extension SettingsView {
             }
             settingsRow(
                 title: store.ui("预测下一条消息", "Predict next message"),
-                detail: store.ui("输入框内显示建议，按 Tab 填入", "Show suggestions in the input box. Press Tab to insert.")
+                detail: store.ui("回答后会用当前模型和近期对话额外生成建议，可能产生用量。按 Tab 填入，由你发送。", "After a reply, the current model uses recent messages to suggest a follow-up. This may incur extra usage. Tab inserts it. You decide when to send.")
             ) {
                 settingsSwitch(
                     isOn: $store.composerPredictionsEnabled,
@@ -62,6 +62,7 @@ extension SettingsView {
                         }
                 }
             }
+            .id(WorkspaceStore.ConnectionSetupStep.translation)
         }
     }
 }

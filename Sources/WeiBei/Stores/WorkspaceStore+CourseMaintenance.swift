@@ -24,7 +24,7 @@ extension WorkspaceStore {
 
     @discardableResult
     func reconcileCourseFilesNow(courseID requestedCourseID: UUID? = nil, persistsChanges: Bool = true) async -> Bool {
-        guard !courseReconciliationInFlight, !libraryMigrationInFlight else { return false }
+        guard !courseReconciliationInFlight, !libraryMigrationInFlight, libraryMigrationProgress == nil else { return false }
         courseReconciliationInFlight = true
         defer {
             courseReconciliationInFlight = false
@@ -117,6 +117,45 @@ extension WorkspaceStore {
         StudyItem(id: Self.makeImportedItemID(), title: url.deletingPathExtension().lastPathComponent, subtitle: url.lastPathComponent, kind: StudyItemKind.detect(from: url), urlPath: url.path, importedFileIdentity: identity, isSample: false, isNotebookNote: isNote, appearsInMaterials: !isNote, storage: storage, contentRevision: 1, contentDigest: nil, fileByteCount: byteCount, fileModificationTimeNanoseconds: mtime)
     }
 
+    func sharedLinkRepairs(_ entries: [CourseItemMembership], from oldURL: URL, to newURL: URL) -> [CourseProjectFileWorker.SharedLinkRepair] {
+        entries.compactMap { entry in
+            guard let relative = entry.courseRelativePath, let identity = entry.entryIdentity else { return nil }
+            guard let root = courseRootURL(for: entry.courseID), let link = Self.backgroundRawRelativeURL(relative, inside: root) else {
+                reportSharedLinkFailure(entry.courseID)
+                return nil
+            }
+            do { try courseProjectMutationHook(.beforeSharedLinkRepair) }
+            catch {
+                recordCourseLibraryUIFailure(error, operation: "repair_renamed_shared_link", path: link)
+                reportSharedLinkFailure(entry.courseID)
+                return nil
+            }
+            return .init(entry: entry, link: link, root: root, oldURL: oldURL, newURL: newURL, expectedIdentity: identity)
+        }
+    }
+
+    private func reportSharedLinkFailure(_ courseID: UUID) {
+        courseRootUnavailableReasons[courseID] = ui("共享原件已改名并保留，但这门课程的入口暂时无法修复。请确认课程文件夹可访问后重试。", "The shared original was renamed and preserved, but this course entry could not be repaired. Make sure the course folder is accessible, then try again.")
+    }
+
+    func acceptSharedLinkRepair(_ repair: CourseProjectFileWorker.SharedLinkRepair, result: Result<ImportedFileIdentity, Error>) {
+        guard let index = courseItemMemberships.firstIndex(of: repair.entry) else { return }
+        switch result {
+        case .success(let identity):
+            // A second rename can happen before the next course scan.
+            courseItemMemberships[index].entryIdentity = identity
+        case .failure(let error):
+            recordCourseLibraryUIFailure(error, operation: "repair_renamed_shared_link", path: repair.link)
+            reportSharedLinkFailure(repair.entry.courseID)
+        }
+    }
+
+    func repairSharedLinks(_ repairs: [CourseProjectFileWorker.SharedLinkRepair]) async {
+        for repair in repairs {
+            acceptSharedLinkRepair(repair, result: await courseProjectFileWorker.repairSharedLink(repair))
+        }
+    }
+
     private func reconcileSharedFilesNow(libraryRoot: URL, directoryName: String, isNote: Bool) async -> Bool {
         let sharedDir = libraryRoot.appendingPathComponent(directoryName, isDirectory: true)
         guard FileManager.default.fileExists(atPath: sharedDir.path),
@@ -125,7 +164,7 @@ extension WorkspaceStore {
         for idx in importedItems.indices {
             if case .common(let rel) = importedItems[idx].storage, rel.hasPrefix("\(directoryName)/") { itemIndexByID[importedItems[idx].id] = idx }
         }
-        let itemIDs = itemIndexByID.keys.sorted(), courseRootsByID = Dictionary(uniqueKeysWithValues: courses.compactMap { c in courseRootURL(for: c.id).map { (c.id, $0) } })
+        let itemIDs = itemIndexByID.keys.sorted()
         for m in courseItemMemberships where itemIndexByID[m.itemID] != nil { sharedMembershipsByItemID[m.itemID, default: []].append(m) }
         var consumed = Set<Int>(), obsIndexByItemID: [String: Int] = [:], goneSharedIDs: [String] = []
         for itemID in itemIDs {
@@ -145,16 +184,8 @@ extension WorkspaceStore {
             }
             let obs = snapshot.observations[obsIdx], previous = importedItems[itemIndex]
             if let oldURL = previous.url, !PathPolicy.isSame(oldURL, obs.url), previous.importedFileIdentity == obs.identity {
-                for m in sharedMembershipsByItemID[itemID] ?? [] {
-                    guard let courseRoot = courseRootsByID[m.courseID], let rel = m.courseRelativePath, let linkID = m.entryIdentity, let linkURL = Self.backgroundRawRelativeURL(rel, inside: courseRoot) else { continue }
-                    do {
-                        try courseProjectMutationHook(.beforeSharedLinkRepair)
-                        try await courseProjectFileWorker.repairSharedLink(at: linkURL, courseRoot: courseRoot, from: oldURL, to: obs.url, expectedLinkIdentity: linkID)
-                    } catch {
-                        recordCourseLibraryUIFailure(error, operation: "repair_renamed_shared_link", path: linkURL)
-                        courseRootUnavailableReasons[m.courseID] = ui("共享原件已改名并保留，但这门课程的入口暂时无法修复。请确认课程文件夹可访问后重试。", "The shared original was renamed and preserved, but this course entry could not be repaired. Make sure the course folder is accessible, then try again.")
-                    }
-                }
+                let entries = sharedMembershipsByItemID[itemID] ?? []
+                await repairSharedLinks(sharedLinkRepairs(entries, from: oldURL, to: obs.url))
             }
             do {
                 let (digest, revision) = try await resolvedObservedDigestAndRevision(for: previous, url: obs.url, identityChanged: previous.importedFileIdentity != obs.identity, byteCount: obs.byteCount, mtime: obs.modificationTimeNanoseconds)

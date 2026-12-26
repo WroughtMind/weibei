@@ -60,18 +60,19 @@ struct ContextualContentPicker: View {
                     VStack(spacing: 0) {
                         Spacer(minLength: 56)
                         emptyChrome(icon: isNote ? "note.text" : "doc.text", title: copy("还没有笔记", "No notes yet", "还没有文稿", "No documents yet"),
-                                    subtitle: copy("拖入 Markdown，或直接新建。", "Create a note or drop Markdown files.", "支持 PDF、课件、HTML 与文本。", "PDF, slides, HTML, and text.")) {
+                                    subtitle: copy("拖入 Markdown，或直接新建。", "Create a note or drop Markdown files.", "把 PDF、课件、网页或文本拖到这里。", "Drop a PDF, slide deck, web page or text file here.")) {
                             layout {
                                 Button(copy("新建笔记", "New Note", "导入文稿…", "Import Documents…")) { if isNote { store.createBlankNotebookNote(in: nil) } else { importFiles(into: nil) } }
                                     .buttonStyle(WeiBeiDialogButtonStyle(prominence: .primary))
                                 Button(copy("导入…", "Import…", "新建课程", "New Course")) { if isNote { importFiles(into: nil) } else { ui.courseEntry = CourseProjectEntryPresentation() } }
                                     .buttonStyle(WeiBeiDialogButtonStyle(prominence: .secondary))
                             }.padding(.top, 6)
-                            if isNote {
-                                Button(store.ui("新建课程", "New Course")) { ui.courseEntry = CourseProjectEntryPresentation() }
-                                    .buttonStyle(WeiBeiTextActionButtonStyle(fontSize: 12, height: 26, neutralHoverWhenInactive: true, idleOpacity: 0)).padding(.top, 2)
+                            if !isNote, store.courseLibraryRootURL != nil, store.courses.isEmpty {
+                                SampleCourseButton(store: store)
+                                    .buttonStyle(.plain).weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.accent)
+                                    .padding(.top, 6)
                             }
-                        }.padding(.horizontal, 24).accessibilityIdentifier("contextual-picker-empty-library")
+                        }.padding(.horizontal, 24)
                         Spacer(minLength: 112)
                     }.frame(maxWidth: .infinity, minHeight: max(1, geo.size.height))
                 } else {
@@ -81,7 +82,11 @@ struct ContextualContentPicker: View {
                             WeiBeiSearchField(text: $search, prompt: store.ui("搜索名称、文件名或标签", "Search titles, filenames or tags"),
                                               isFocused: $ui.searchFocused, fontSize: 12, focusRequest: ui.focusRequest,
                                               focusesOnAppear: isNote && store.notePickerPresented, drawsChrome: false, chromeHeight: 28, prominentPlaceholder: glass,
-                                              onEscape: { if !search.isEmpty { clearSearchAndRefocus() } })
+                                              onEscape: {
+                                                  if search.isEmpty { store.closeContextualBrowser(kind) }
+                                                  else { clearSearchAndRefocus() }
+                                              })
+                                .accessibilityIdentifier("contextual-content-filter")
                             if !search.isEmpty {
                                 Button(action: clearSearchAndRefocus) { Image(systemName: "xmark.circle.fill").weiBeiText(12).foregroundStyle(WeiBeiTheme.tertiaryInk) }
                                     .buttonStyle(.plain).accessibilityLabel(store.ui("清除搜索", "Clear search"))
@@ -89,7 +94,6 @@ struct ContextualContentPicker: View {
                         }
                         .padding(.horizontal, 9).frame(width: min(width, 320), height: 30)
                         .background(glass ? searchFill : WeiBeiTheme.paperInset.opacity(0.22), in: RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius))
-                        .accessibilityIdentifier("contextual-content-filter")
 
                         if filtering && groups.isEmpty {
                             emptyChrome(icon: "magnifyingglass", title: store.ui("找不到「\(query)」", "No results for \"\(query)\""), primary: false) {
@@ -118,6 +122,7 @@ struct ContextualContentPicker: View {
         .modifier(NoteListLoader(items: candidates, metadata: $metadata))
         .background(WeiBeiTheme.paper).onAppear { if isNote && store.notePickerPresented { ui.searchFocused = true } }
         .sheet(item: $ui.courseEntry) { _ in CourseProjectEntrySheet(cancel: { ui.courseEntry = nil }, openCourse: { _ in ui.courseEntry = nil }).environmentObject(store) }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isNote ? "contextual-note-picker" : "contextual-material-picker")
     }
 

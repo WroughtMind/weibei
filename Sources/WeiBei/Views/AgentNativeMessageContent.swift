@@ -2,36 +2,25 @@ import AppKit
 import SwiftUI
 import WeiBeiCore
 
-/// Ordered content uses native attachments in the same document while text is paced.
+/// Only document content belongs in Markdown. Tool events may arrive mid-equation.
 enum AgentNativeMessageContent {
-    static func markdown(text: String, blocks: [AgentMessageContentBlock], activities: [AgentToolActivity] = []) -> String {
-        let offsets = Set(activities.map { max(0, $0.textOffset ?? text.count) }).sorted()
-        var inserted = Set<Int>()
-        func decorate(_ value: String, start: Int) -> String {
-            var output = "", cursor = value.startIndex, position = start
-            for offset in offsets where offset >= start && offset <= start + value.count && inserted.insert(offset).inserted {
-                let end = value.index(cursor, offsetBy: offset - position)
-                output += value[cursor..<end] + marker("activity/\(offset)")
-                (cursor, position) = (end, offset)
-            }
-            return output + value[cursor...]
-        }
+    static func markdown(text: String, blocks: [AgentMessageContentBlock]) -> String {
         func isText(_ block: AgentMessageContentBlock) -> Bool { if case .text = block { true } else { false } }
-        guard blocks.contains(where: { !isText($0) }) else { return decorate(text, start: 0) }
+        guard blocks.contains(where: { !isText($0) }) else { return text }
         let hasText = blocks.contains(where: isText)
-        var remaining = text.count, result = decorate(hasText ? "" : text, start: 0)
+        var remaining = text.count, result = hasText ? "" : text
         for (index, block) in blocks.enumerated() {
             switch block {
             case let .text(value):
                 let count = min(remaining, value.count)
-                result += decorate(String(value.prefix(count)), start: text.count - remaining)
+                result += value.prefix(count)
                 remaining -= count
                 if count < value.count { return result }
             case let .visualization(value): result += marker(value.id)
             case .unavailable: result += marker("unavailable-\(index)")
             }
         }
-        if hasText, remaining > 0 { result += decorate(String(text.suffix(remaining)), start: text.count - remaining) }
+        if hasText, remaining > 0 { result += text.suffix(remaining) }
         return result
     }
 
@@ -64,31 +53,6 @@ enum AgentAnswerMarkdownSegments {
     }
 }
 
-struct AgentInlineToolActivity: View {
-    @EnvironmentObject private var store: WorkspaceStore
-    @ObservedObject var streaming: AgentStreamingState
-    let messageID: UUID
-    let offset: Int
-
-    private var activityMessage: AgentMessage? {
-        guard var message = store.studySessions.lazy.flatMap(\.messages).first(where: { $0.id == messageID }) else { return nil }
-        let count = message.text.count
-        message.toolActivities = message.toolActivities.filter { ($0.textOffset ?? count) == offset }
-        return message
-    }
-
-    var body: some View {
-        if let message = activityMessage {
-            let visibleCount = (streaming.isDisplaying(message.id) ? streaming.text : message.text).count
-            let active = (streaming.isDisplaying(message.id) || message.completionState == .generating) && visibleCount <= offset
-            AgentToolActivityGroup(
-                message: message, autoOpen: active,
-                arrivals: streaming.activityArrivalTimes(for: message.toolActivities.map(\.id), messageID: messageID)
-            )
-        }
-    }
-}
-
 struct AgentNativeContentAttachment: View {
     @EnvironmentObject private var store: WorkspaceStore
     let messageID: UUID
@@ -99,10 +63,7 @@ struct AgentNativeContentAttachment: View {
     var body: some View {
         let blocks = store.studySessions.lazy.flatMap(\.messages).first { $0.id == messageID }?.contentBlocks ?? initialBlocks
         Group {
-            if identifier.hasPrefix("activity/"), let offset = Int(identifier.dropFirst(9)) {
-                let sessionID = store.studySessions.first { $0.messages.contains { $0.id == messageID } }?.id
-                AgentInlineToolActivity(streaming: store.streaming(in: sessionID), messageID: messageID, offset: offset)
-            } else if let vis = blocks.compactMap({ if case let .visualization(v) = $0, v.id == identifier { v } else { nil } }).first {
+            if let vis = blocks.compactMap({ if case let .visualization(v) = $0, v.id == identifier { v } else { nil } }).first {
                 AgentVisualizationView(messageID: messageID, visualization: vis)
             } else if identifier.hasPrefix("unavailable-"), let index = Int(identifier.dropFirst(12)),
                       blocks.indices.contains(index), case let .unavailable(type, rawJSON) = blocks[index] {

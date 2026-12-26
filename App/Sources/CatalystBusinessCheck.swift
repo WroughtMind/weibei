@@ -107,7 +107,12 @@ enum CatalystBusinessCheck {
     private static func cliOption(_ prefix: String) -> String? { CommandLine.arguments.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) } }
     private static func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
     private static func descendants<T>(_ type: T.Type, in view: UIView) -> [T] { descendants(view).compactMap { $0 as? T } }
-    private static func first<T>(_ type: T.Type, in view: UIView, where pred: (T) -> Bool = { _ in true }) -> T? { descendants(type, in: view).first(where: pred) }
+    private static func first<T>(_ type: T.Type, in view: UIView, where pred: (T) -> Bool = { _ in true }) -> T? {
+        view.firstViewResult { child in
+            guard let value = child as? T, pred(value) else { return nil }
+            return value
+        }
+    }
     private static func byID(_ id: String, in view: UIView) -> UIView? { descendants(view).first { $0.accessibilityIdentifier == id } }
     private static func visiblePanes(in w: UIWindow) -> [PersistentPaneHost.Container] { descendants(PersistentPaneHost.Container.self, in: w).filter { !$0.isHidden && $0.bounds.width > 0 } }
     private static func activeImportSheet(requireContent: Bool = true) -> CatalystIndependentSheetSizingProbe.Probe? {
@@ -136,8 +141,31 @@ enum CatalystBusinessCheck {
         composer.text = text
         composer.delegate?.textViewDidChange?(composer)
     }
-    private static func submitComposer(_ composer: UITextView) {
-        _ = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
+    /// Scrolling out of the viewport is fine. Clipping inside the bubble or its collection cell is not.
+    private static func questionFits(_ text: String, in window: UIWindow) -> Bool {
+        window.layoutIfNeeded()
+        guard let field = first(UITextView.self, in: window, where: {
+            $0.accessibilityIdentifier == "chat-question-text" && $0.text == text && $0.window === window && !$0.bounds.isEmpty
+        }), field.isSelectable, !field.isScrollEnabled else { return false }
+        let needed = field.sizeThatFits(CGSize(width: field.bounds.width, height: .greatestFiniteMagnitude))
+        let frame = rect(field, in: window)
+        guard frame.height + 1 >= needed.height, frame.width + 1 >= needed.width else { return false }
+        for ancestor in sequence(first: field as UIView, next: { $0.superview }).dropFirst() {
+            if ancestor is UICollectionView { return true }
+            if ancestor.clipsToBounds || ancestor is UICollectionViewCell {
+                guard rect(ancestor, in: window).insetBy(dx: -1, dy: -1).contains(frame) else { return false }
+            }
+        }
+        return false
+    }
+
+    private static func submitComposer(_ composer: UITextView) throws {
+        try require(composer.isFirstResponder || composer.becomeFirstResponder(), "composer did not receive keyboard focus")
+        let acceptsReturn = composer.delegate?.textView?(composer, shouldChangeTextIn: NSRange(location: composer.text.utf16.count, length: 0), replacementText: "\n")
+        try require(acceptsReturn != false, "Return intercepted instead of inserting a newline")
+        let action = NSSelectorFromString("performWorkspaceCommand:")
+        let send = UIKeyCommand(title: "发送问题", action: action, input: "\r", modifierFlags: .command, propertyList: AppShortcutID.submitAgentDraft.rawValue)
+        try require(UIApplication.shared.sendAction(action, to: nil, from: send, for: nil), "send command did not reach the workspace")
     }
     private static func waitEditorReady(_ store: WorkspaceStore, noteID: String, seconds: Double = 20) async throws -> MarkdownWebView {
         try await until("note editor ready", seconds: seconds) {
@@ -750,8 +778,13 @@ enum CatalystBusinessCheck {
             try await until("note and conversation viewports extend under the native toolbar") {
                 guard let w = noteEditor.window, let chat = conversation(), chat.collection.window === w else { return false }
                 let noteOK = near(rect(noteEditor, in: w).minY, 0) && noteEditor.scrollView.contentInsetAdjustmentBehavior == .never
+                guard let title = first(HoverPassThroughRegion.Probe.self, in: w, where: {
+                    $0.accessibilityIdentifier == "CHAT-title-hover" && !$0.bounds.isEmpty
+                }) else { return false }
+                // The viewport reaches the top. Content starts below the actual hover title.
+                let contentTop = rect(chat.view, in: w).minY + chat.flow.topInset
                 let chatOK = chatExtendsUnderToolbar(chat, in: w) && chat.collection.contentInsetAdjustmentBehavior == .never
-                    && near(chat.flow.topInset, chat.view.safeAreaInsets.top) && chat.collection.contentInset.top == 0
+                    && near(contentTop, rect(title, in: w).maxY) && chat.collection.contentInset.top == 0
                 let panes = visiblePanes(in: w), fadeOK = panes.count == 3 && panes.allSatisfy { paneFadeValid($0, in: w, expectedBottom: w.safeAreaInsets.top) }
                 if #available(iOS 26.0, *) {
                     guard let reader = byID("persistent-pane-reader", in: w), let text = first(UITextView.self, in: reader),
@@ -760,6 +793,17 @@ enum CatalystBusinessCheck {
                 return noteOK && chatOK && fadeOK
             }
             try check("original_import_reader_and_editor", noteEditor.bounds.width > 100 && noteEditor.bounds.height > 100)
+            try await checkUntil("first_lines_clear_hover_titles", "first text and note rows clear the floating toolbar") {
+                guard let w = noteEditor.window, let reader = byID("persistent-pane-reader", in: w),
+                      let text = first(UITextView.self, in: reader, where: { $0.text?.contains("WB452_SOURCE") == true }),
+                      let readTitle = byID("READ-title-hover", in: w), let noteTitle = byID("NOTE-title-hover", in: w),
+                      let heading = try await noteEditor.evaluateJavaScript("document.querySelector('.ProseMirror > :first-child')?.getBoundingClientRect().top") as? NSNumber
+                else { return false }
+                let firstLine = text.convert(text.caretRect(for: text.beginningOfDocument), to: w).minY
+                let noteLine = rect(noteEditor, in: w).minY + CGFloat(heading.doubleValue)
+                return firstLine > rect(readTitle, in: w).maxY && firstLine < w.bounds.height &&
+                    noteLine > rect(noteTitle, in: w).maxY && noteLine < w.bounds.height
+            }
             result["native_toolbar_auto_hide_stable_reading_reader_hover"] = try await verifyAutoHide(in: noteEditor.window!, name: "native_toolbar_auto_hide_stable_reading")
             result["contextual_picker_layout"] = try await verifyContextualPickerAlignment(store, in: noteEditor.window!, noteEditor: noteEditor)
             try check("material_and_note_pickers_align", true)
@@ -802,12 +846,12 @@ enum CatalystBusinessCheck {
             var composer = first(Composer.self, in: window)!
             let question = "读取这份候选资料，解释阅读位置。WB452_ITEM=\(material.id) WB452_IMAGE=\(imageURL.absoluteString)"
             setComposer(composer, text: question)
-            try await until("local composer draft published") { store.pendingComposerDraft == question }
+            try await until("local composer draft published") { store.agentDraft == question }
             store.agentDraft = question
             store.agentDraft = ""
             try await until("composer receives same-frame clearing") { composer.text.isEmpty }
             setComposer(composer, text: question)
-            try await until("next local draft published") { store.pendingComposerDraft == question }
+            try await until("next local draft published") { store.agentDraft == question }
 
             func answerControl(_ path: String) async throws {
                 var req = URLRequest(url: URL(string: endpoint + path)!)
@@ -816,7 +860,7 @@ enum CatalystBusinessCheck {
             }
             try await answerControl("/hold-answer")
             try check("composer_prediction_enabled_by_default", store.composerPredictionsEnabled)
-            submitComposer(composer)
+            try submitComposer(composer)
             try await checkStep("waiting_status_not_clipped") {
                 let origMotion = store.motionPreference
                 defer { store.motionPreference = origMotion }
@@ -832,6 +876,14 @@ enum CatalystBusinessCheck {
                         }
                     }
                 }
+            }
+            try await checkUntil("full_question_fits_native_bubble", "the full question fits the measured message cell") {
+                questionFits(question, in: window)
+            }
+            let change = UIPasteboard.general.changeCount
+            try await run([.press("chat-copy-question")])
+            try await checkUntil("copy_preserves_full_question", "one click writes the entire multiline question to the system clipboard") {
+                UIPasteboard.general.changeCount != change && UIPasteboard.general.string == question
             }
             try await answerControl("/continue-answer")
             try await until("real HTTP stream began") {
@@ -860,6 +912,12 @@ enum CatalystBusinessCheck {
             try snap(window, "composer-prediction.png")
             let msgIDs = store.messages.map(\.id)
             try require(composer.isFirstResponder || composer.becomeFirstResponder(), "could not focus the composer to accept the prediction")
+            var visited = Set<ObjectIdentifier>(), repeated = false
+            let focused: UIView? = window.firstViewResult { child in
+                if !visited.insert(ObjectIdentifier(child)).inserted { repeated = true }
+                return child.isFirstResponder ? child : nil
+            }
+            try check("single_pass_to_focused_composer", focused === composer && !repeated)
             composer.insertText("问")
             try await until("typing hides the suggestion") {
                 store.composerDraft(for: store.activeStudySessionID) == "问" && composer.acceptSuggestion == nil
@@ -899,9 +957,9 @@ enum CatalystBusinessCheck {
 
             result["floating_rich_answer"] = try await verifySelectionChat(store, material: material, mainComposer: composer, mainConversation: controller)
             try check("selection_chat_composers_and_citation", true)
-            try check("floating_11pt_math_diagram_and_layout", true)
+            try check("floating_math_diagram_and_layout", true)
 
-            (store.agentDraft, store.pendingComposerDraft) = ("WB452_STOP：持续输出，检查停止时保留已收到正文。", "WB452_STOP：持续输出，检查停止时保留已收到正文。")
+            store.agentDraft = "WB452_STOP：持续输出，检查停止时保留已收到正文。"
             store.submitAgentDraft()
             try await until("stoppable stream") {
                 store.isAgentRunningInActiveChat && store.agentStreaming.displayingMessageID != nil
@@ -1354,11 +1412,20 @@ enum CatalystBusinessCheck {
         let line = try unwrap(imageLine(at: 210), "missing PDF text")
         let native = try unwrap(page.selection(for: page.bounds(for: .cropBox))?.selectionsByLine().first { $0.string?.contains("NATIVE BODY") == true }, "missing PDF text")
 
-        func dragAndCopy(_ r: CGRect, containing expected: String) async throws {
-            let coords = [r.minX + 1, r.midY, r.width - 2, 0].map { String(Double($0)) }.joined(separator: ",")
+        func dragAndCopy(_ r: CGRect, containing expected: String, ocrLine: UITextView? = nil, reverse: Bool = false) async throws {
+            let start = reverse ? r.maxX - 1 : r.minX + 1
+            let end = reverse ? r.minX - 1 : r.maxX - 1
+            let coords = [start, r.midY, end - start, 0].map { String(Double($0)) }.joined(separator: ",")
             _ = try await ui("drag-window-point", "SceneWindow", value: coords)
             do {
-                try await until("PDF drag selected \(expected)") { selected.contains(expected) && selectedPage == 1 }
+                // The reader publishes a settled selection asynchronously. A prefix
+                // reported mid-drag must never become the expected clipboard text.
+                try await until("PDF drag selected \(expected)") {
+                    guard selectedPage == 1, selected.contains(expected) else { return false }
+                    guard let ocrLine else { return view.currentSelection?.string == selected }
+                    guard ocrLine.isFirstResponder, let range = ocrLine.selectedTextRange else { return false }
+                    return selected == expected && ocrLine.text(in: range) == selected
+                }
             } catch {
                 _ = try? await ui("screenshot", "PDF selection after drag")
                 let fields = [line, title].map { "\($0.text ?? "") \($0.selectedRange), focus \($0.isFirstResponder), offset \($0.contentOffset)" }
@@ -1373,11 +1440,12 @@ enum CatalystBusinessCheck {
                 throw Failure("PDF copy expected \(draggedText.debugDescription), got \(String(describing: copied)); responder \(String(describing: responder.map { type(of: $0) }))")
             }
         }
-        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
+        try await dragAndCopy(rect(line, in: window), containing: "RASTER RATE", ocrLine: line)
         try await dragAndCopy(view.convert(view.convert(native.bounds(for: page), from: page), to: window), containing: "ATIVE BOD")
-        try await dragAndCopy(rect(line, in: window), containing: "ASTER RAT")
-        try await dragAndCopy(rect(title, in: window), containing: chineseTitle)
+        try await dragAndCopy(rect(line, in: window), containing: "RASTER RATE", ocrLine: line)
+        try await dragAndCopy(rect(title, in: window), containing: chineseTitle, ocrLine: title)
         _ = try await ui("screenshot", "Selected Chinese image title")
+        try await dragAndCopy(rect(line, in: window), containing: "RASTER RATE", ocrLine: line, reverse: true)
     }
 
     private static func verifyContextualPickerAlignment(_ store: WorkspaceStore, in window: UIWindow, noteEditor: WKWebView) async throws -> [String: Any] {
@@ -1482,7 +1550,7 @@ enum CatalystBusinessCheck {
         defer { store.setInterfaceTextScale(origScale) }
         setComposer(composer, text: "解释刚才选中的原文。WB452_ITEM=\(material.id) WB514_FLOATING_RICH")
         try await until("floating draft saved") { store.composerDraft(for: threadID) == composer.text }
-        submitComposer(composer)
+        try submitComposer(composer)
         try await until("floating answer displayed", seconds: 60) {
             !store.isAgentRunning(in: threadID) && store.conversationMessages(in: threadID).last?.text.contains(finalMarker) == true && composer.text.isEmpty
         }
@@ -1490,7 +1558,7 @@ enum CatalystBusinessCheck {
             && mainComposer.text == mainDraft && store.selectionAttachments == attachments, "floating send changed the main conversation")
         let richReply = try unwrap(store.conversationMessages(in: threadID).last.flatMap { $0.role == .assistant ? $0 : nil }, "floating rich answer unavailable")
         let richEvidence = try await verifyFloatingRichAnswer(messageID: richReply.id, in: window)
-        try capture("selection-rich-answer-11pt.png", label: "Floating selection answer · 11 pt · native inline/display math + rendered diagram")
+        try capture("selection-rich-answer.png", label: "Floating selection answer · native inline/display math + rendered diagram")
 
         setComposer(composer, text: draft)
         try await until("floating follow-up saved") { store.composerDraft(for: threadID) == draft }
@@ -1520,20 +1588,30 @@ enum CatalystBusinessCheck {
         try capture("selection-discussion-mist.png")
         store.appearanceStyle = origStyle
 
-        mainConversation.quoteText?("主会话引用片段", nil)
+        try require(mainConversation.quoteText?("主会话引用片段", nil) == true, "main conversation rejected the selected text")
         try await until("main quote appears above its composer without changing either draft") {
             store.conversationQuotes(in: mainID).map(\.text) == ["主会话引用片段"] && mainComposer.isFirstResponder && draftsIntact() && workspaceVisible()
         }
-        func selectVisibleParagraph(in controller: ConversationController) throws -> String {
+        func selectVisibleParagraph(in controller: ConversationController, containing marker: String? = nil) throws -> String {
             controller.collection.layoutIfNeeded()
             let visible = controller.collection.bounds.insetBy(dx: 0, dy: 8)
             let bodies = controller.collection.indexPathsForVisibleItems.sorted().compactMap { (controller.collection.cellForItem(at: $0) as? MessageCell)?.body }
-            guard let body = bodies.first(where: { $0.record?.preparedText != nil && $0.label.attributedText.length > 0 && visible.contains(rect($0.label, in: controller.collection)) }),
-                  let block = body.record else { throw Failure("capsule quote has no visible paragraph") }
+            // Inline math uses the live Markdown label so it can reflow with the panel.
+            // A cached layout is not a prerequisite for selecting visible text.
+            guard let body = bodies.first(where: { body in
+                guard let block = body.record, case .markdown = block.kind,
+                      block.imageSources.isEmpty, block.node.attachmentText == nil,
+                      body.label.attributedText.length > 0, isVisible(body.label, in: window),
+                      visible.contains(rect(body.label, in: controller.collection)) else { return false }
+                switch block.node {
+                case .heading, .paragraph: return marker.map { body.label.attributedText.string.contains($0) } ?? true
+                default: return false
+                }
+            }), let block = body.record else { throw Failure("no fully visible text to quote in " + (controller.isFloatingConversation ? "floating panel" : "main conversation")) }
             let range = NSRange(location: 0, length: body.label.attributedText.length), excerpt = body.copyText(range: range)
             controller.selection.select(from: .init(blockID: block.id, character: 0), to: .init(blockID: block.id, character: NSMaxRange(range)))
             controller.updateSelectionActions()
-            try require(!excerpt.isEmpty && !controller.selectionActions.isHidden, "capsule quote is not visible")
+            try require(!excerpt.isEmpty && controller.selection.text() == excerpt && !controller.selectionActions.isHidden, "visible selection and quote text differ")
             return excerpt
         }
         func isReachable(_ button: UIButton) -> Bool {
@@ -1642,11 +1720,14 @@ enum CatalystBusinessCheck {
         }
         let wholeQuote = try unwrap(store.conversationQuotes(in: threadID).last, "floating footer quote is missing")
         try await waitForControl("conversation-quote-\(wholeQuote.id.uuidString)")
-        let floatingExcerpt = try selectVisibleParagraph(in: floatingConv)
+        await floatingConv.revealMessage(richReply.id, matching: floatingBodyMarker)
+        let floatingExcerpt = try selectVisibleParagraph(in: floatingConv, containing: floatingBodyMarker)
+        try require(floatingExcerpt.contains("$x+1$") && !floatingExcerpt.contains("\u{FFFC}"), "floating selection lost the inline formula")
         try require(capsuleReachable(floatingConv), "selection capsule button is covered or outside its hit surface")
         try await verifyHover("conversation-selection-quote", button: floatingConv.selectionActions.quoteButton,
                               shot: "selection-capsule-floating.png", "floating quote shows pointer hover feedback")
         let floatingPill = try await attachCapsuleQuote(in: floatingConv, session: threadID, excerpt: floatingExcerpt, shot: "selection-quote-floating.png") { floatingComposer()?.isFirstResponder == true }
+        try require(floatingPill.messageID == richReply.id && floatingPill.text == floatingExcerpt, "floating quote changed the selected message or formula")
         try await run([.press("conversation-quote-remove-\(floatingPill.id.uuidString)")])
         try await until("removing a floating quote preserves both drafts and main quotes") {
             !hasQuote(threadID) { $0.id == floatingPill.id } && hasQuote(mainID) { $0.id == mainQuote.id } && draftsIntact()
@@ -1715,11 +1796,21 @@ enum CatalystBusinessCheck {
         try require(store.agentReasoningEffort == "medium", "Selected effort did not apply")
         setComposer(mainComposer, text: "第一行\n第二行\n第三行")
         try await until("reasoning composer grows for multiple lines") { mainComposer.bounds.height >= (mainComposer.font?.lineHeight ?? 20) * 3 - 2 }
+        let lines = Int(window.bounds.height / (mainComposer.font?.lineHeight ?? 20)) + 1
+        let longDraft = (1...lines).map { "第\($0)行记录" }.joined(separator: "\n")
+        setComposer(mainComposer, text: longDraft)
+        try await until("a draft taller than the window scrolls inside the composer") {
+            window.layoutIfNeeded()
+            return mainComposer.isScrollEnabled && mainComposer.contentSize.height > mainComposer.bounds.height &&
+                mainComposer.bounds.height <= window.bounds.height / 2 && mainComposer.text == longDraft &&
+                window.bounds.contains(rect(mainComposer, in: window))
+        }
         setComposer(mainComposer, text: "解释这段内容。")
         try await until("reasoning composer shrinks to one line") {
             window.layoutIfNeeded()
             guard let c = window.rootViewController?.view else { return false }
-            return mainComposer.bounds.height <= (mainComposer.font?.lineHeight ?? 20) + 2 && c.bounds.maxY - rect(mainComposer, in: c).maxY <= 40
+            return !mainComposer.isScrollEnabled && mainComposer.bounds.height <= (mainComposer.font?.lineHeight ?? 20) + 2
+                && c.bounds.maxY - rect(mainComposer, in: c).maxY <= 40
         }
         try capture("reasoning-composer.png")
         return richEvidence
@@ -1728,7 +1819,7 @@ enum CatalystBusinessCheck {
     private static func verifyFloatingRichAnswer(messageID: UUID, in window: UIWindow) async throws -> [String: Any] {
         var evidence: [String: Any] = [:], diagnostic: [String: Any] = [:]
         do {
-            try await until("floating 11pt text, formula attachments and diagram fit their real views", seconds: 30) {
+            try await until("floating answer text, formula attachments and diagram fit their real views", seconds: 30) {
                 window.layoutIfNeeded()
                 func stage(_ name: String) -> Bool {
                     diagnostic["stage"] = name
@@ -1744,7 +1835,7 @@ enum CatalystBusinessCheck {
                 let text = body.label.attributedText, mathImages = msg.blocks.first?.content.rendered.values.compactMap(\.image) ?? []
                 let mRange = (text.string as NSString).range(of: floatingBodyMarker)
                 let font = mRange.location == NSNotFound ? nil : text.attribute(.font, at: mRange.location, effectiveRange: nil) as? UIFont
-                guard mRange.location != NSNotFound, let font, abs(font.pointSize - 11) < 0.01 else { return stage("floating_body_font") }
+                guard mRange.location != NSNotFound, let font, abs(font.pointSize - AgentChatLayoutMetrics.floatingBodyFontSize) < 0.01 else { return stage("floating_body_font") }
                 guard mathImages.count == 2, mathImages.allSatisfy({ $0.cgImage != nil && $0.size.width > 0 && $0.size.height > 0 }) else { return stage("floating_math_images") }
                 guard !text.string.contains("\\frac"), !text.string.contains("$") else { return stage("floating_raw_math") }
                 guard fullyVisible(body, in: window) else { return stage("floating_body_visibility") }
@@ -1772,7 +1863,7 @@ enum CatalystBusinessCheck {
                     (diagnostic["diagram"], diagnostic["stage"]) = (diagram, diagram["stage"] as? String ?? "floating_diagram_result")
                     guard diagram["ok"] as? Bool == true else { continue }
                     evidence = ["body_font_size_pt": font.pointSize, "math_images": mathImages.count,
-                                "native_math_attachments": mathAttachments, "diagram": diagram, "screenshot": "selection-rich-answer-11pt.png"]
+                                "native_math_attachments": mathAttachments, "diagram": diagram, "screenshot": "selection-rich-answer.png"]
                     return true
                 }
                 return false
@@ -1797,9 +1888,11 @@ enum CatalystBusinessCheck {
         let source = AgentReplySource(itemID: nil, kind: .material, title: "引用教材", label: "[材料：A]", excerpt: "合成摘录", pageIndex: 6)
         let presentation = AgentReplySourceInlinePresentation(text: "依据 " + source.label + "，继续推导。", sources: [source], language: .chinese), bodySize: CGFloat = 16
         func citationLabel(in view: UIView) -> TextLabelView? {
-            guard !view.isHidden else { return nil }
-            if let l = view as? TextLabelView, l.layoutRuns(matching: .link).contains(where: { SourceCitationPresentation.url(from: $0.attributes[.link]) != nil }) { return l }
-            return view.subviews.lazy.compactMap(citationLabel).first
+            view.firstViewResult(skippingHidden: true) { child in
+                guard let label = child as? TextLabelView,
+                      label.layoutRuns(matching: .link).contains(where: { SourceCitationPresentation.url(from: $0.attributes[.link]) != nil }) else { return nil }
+                return label
+            }
         }
         func verify(owner: UIView, label: TextLabelView? = nil) throws {
             owner.layoutIfNeeded()
@@ -1884,12 +1977,19 @@ enum CatalystBusinessCheck {
             workspace.setInterfaceTextScale(orig.0)
             (workspace.appearancePreference, workspace.appearanceStyle) = (orig.1, orig.2)
         }
+        let question = try unwrap(workspace.messages.last { $0.role == .user }, "missing question for theme change")
+        await controller.revealMessage(question.id)
         for (sc, pr, sy) in [(s, orig.1, orig.2), (s, p, orig.2), (s, p, st), orig] {
             workspace.setInterfaceTextScale(sc)
             (workspace.appearancePreference, workspace.appearanceStyle) = (pr, sy)
             try await until("conversation applies changed typography and appearance") {
-                controller.store.theme == .weiBei(fontSize: 14 * sc.multiplier, appearance: workspace.appearanceMode)
+                guard let w = controller.view.window, questionFits(question.text, in: w),
+                      let field = first(UITextView.self, in: controller.view, where: {
+                          $0.accessibilityIdentifier == "chat-question-text" && $0.text == question.text
+                      }), field.textStorage.length > 0 else { return false }
+                return controller.store.theme == .weiBei(fontSize: 15 * sc.multiplier, appearance: workspace.appearanceMode)
                     && controller.messages.allSatisfy { $0.preparedTheme == controller.store.themeRevision }
+                    && field.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor == WeiBeiNativePalette.ink(for: workspace.appearanceMode)
             }
         }
     }
@@ -2003,14 +2103,16 @@ enum CatalystBusinessCheck {
             try await run(prefix + [.fill("connection-setup-key", key), .press("connection-setup-connect"), .awaitEl(id, desc)], in: window)
         }
         try require(try credentials.load()[credentialID] == nil, "first-chat fixture already has credentials")
-        try await until("unconnected chat and original composer") { try await el("agent-open-connection-settings") != nil && first(Composer.self, in: window) != nil }
+        try await until("unconfigured chat opens directly to the composer") { first(Composer.self, in: window) != nil }
+        let blankSetupMissing = try await el("agent-open-connection-settings") == nil
+        try require(blankSetupMissing, "a blank chat asked for credentials before the first question")
         let composer = first(Composer.self, in: window)!, draft = "连接完成后继续回答这个问题：中文 café。"
         setComposer(composer, text: draft)
-        try await until("onboarding question draft published") { store.pendingComposerDraft == draft }
+        try await until("onboarding question draft and inline setup") { try await el("agent-open-connection-settings") != nil && store.agentDraft == draft }
         try await run([.snap("onboarding-chat-entry"), .press("agent-open-connection-settings"), .awaitEl("connection-setup-connect", "credential form opens in settings")], in: window)
         try require(store.settingsPresented && settingsMounted(), "connection setup did not open in settings")
         try await run([.snap("onboarding-chat-credentials"), .press("connection-setup-close"), .awaitEl("agent-open-connection-settings", "connection settings close")], in: window)
-        try require(first(Composer.self, in: window)?.text == draft && store.pendingComposerDraft == draft && (try noCredsCommitted()) && store.activeAgentProfileID == profileID,
+        try require(first(Composer.self, in: window)?.text == draft && store.agentDraft == draft && (try noCredsCommitted()) && store.activeAgentProfileID == profileID,
                     "closing setup changed the question or connection")
         try await submitCreds("rejected-test-key", await: "connection-setup-model-message", "authentication failure is shown in settings")
         try require(try await el("connection-setup-model-message")?["label"]?.contains(store.ui("未接受这组凭据", "did not accept these credentials")) == true
@@ -2039,7 +2141,7 @@ enum CatalystBusinessCheck {
         try require(committedProvider == credentialID && committedType == AgentCredentialType.apiKey.rawValue
             && store.modelName == "catalyst-local-check" && store.activeAgentProfileID == profileID && store.agentCredentialProfiles.count == profileCount
             && (try credentials.load()[credentialID]?.apiKey == "catalyst-test-only")
-            && first(Composer.self, in: window)?.text == draft && store.pendingComposerDraft == draft && !store.settingsPresented,
+            && first(Composer.self, in: window)?.text == draft && store.agentDraft == draft && !store.settingsPresented,
             "connection settings did not preserve the question or active connection")
         try await run([.snap("onboarding-chat-ready")], in: window)
     }

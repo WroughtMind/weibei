@@ -11,8 +11,8 @@
     },
     {
       "name": "editor-entry.js",
-      "bytes": 622434,
-      "sha256": "a7b8112a2c15afb92dd0467df7a82537300294f348907f1c867639793aa8bcff"
+      "bytes": 626225,
+      "sha256": "0d32b6ce98827bba9d583b277e834954e1d828f0f391bcda90d8d11300ef874d"
     },
     {
       "name": "editor.css",
@@ -21,8 +21,8 @@
     },
     {
       "name": "index.html",
-      "bytes": 63007,
-      "sha256": "1ac36ba387dc4f177d39b7d585a2e100dd56c9c0a6e68935ba0211c29f6064d9"
+      "bytes": 66683,
+      "sha256": "7faae6f88fd4a0975e5ce5f3329514be70890ce134c7855a2ecf2e51b91757ec"
     },
     {
       "name": "KaTeX_AMS-Regular.woff2",
@@ -161,8 +161,8 @@
     },
     {
       "name": "office-entry.js.deflate",
-      "bytes": 1446886,
-      "sha256": "d8043d3f6bbd0f6cd81a8e1a0324f2a272dd163e889adecbffd1549ea084553b"
+      "bytes": 1447794,
+      "sha256": "57945311713bda5b6d6aca92600e7598e120e71ec916b974725fc8f4cc275c54"
     },
     {
       "name": "office-licenses.txt",
@@ -181,8 +181,8 @@
     },
     {
       "name": "viewer-entry.js",
-      "bytes": 542718,
-      "sha256": "3f28a3efa03214e20cd6a9efcd024343b5705ba67b8703792f1a22443976c821"
+      "bytes": 545678,
+      "sha256": "d0e94c838aeb9e2e553cfa9c48fc7519979ff2e09e52e26f0f673c24943509c5"
     }
   ]
 }

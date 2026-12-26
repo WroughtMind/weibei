@@ -66,6 +66,12 @@ phase --name resolve-packages --log "$DERIVED/dependencies-$ACCEPTANCE.log" -- \
 MARKDOWN_DIR="$PACKAGES/checkouts/MarkdownView"
 TYPOGRAPHY_PATCH="$ROOT_DIR/App/script/markdown-typography.patch"
 if ! git -C "$MARKDOWN_DIR" apply --reverse --check "$TYPOGRAPHY_PATCH" 2>/dev/null; then
+  # Discard an older version of our generated patch in the build cache only.
+  if ! git -C "$MARKDOWN_DIR" apply --check "$TYPOGRAPHY_PATCH" 2>/dev/null; then
+    while read -r path; do
+      git -C "$MARKDOWN_DIR" restore --source=HEAD --worktree -- "${path#b/}"
+    done < <(awk '/^\+\+\+ b\// {print $2}' "$TYPOGRAPHY_PATCH")
+  fi
   git -C "$MARKDOWN_DIR" apply --check "$TYPOGRAPHY_PATCH"
   git -C "$MARKDOWN_DIR" apply "$TYPOGRAPHY_PATCH"
 fi

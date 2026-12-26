@@ -32,7 +32,7 @@ enum ContentRailMetrics {
     static let readableWidth = ContentRailPolicy.readableWidth
     static let defaultReadableWidth = ContentRailPolicy.defaultReadableWidth
     static let maxRailHeight: CGFloat = 420
-    static let tickSpacing: CGFloat = 11
+    static let tickSpacing = ContentRailPolicy.tickSpacing
     static func isRailOnly(availableWidth: CGFloat, allowed: Bool) -> Bool {
         ContentRailPolicy.presentation(availableWidth: availableWidth, allowsRailOnly: allowed) == .railOnly
     }
@@ -59,6 +59,7 @@ struct ContentRailView: View {
     let motionPreference: WeiBeiMotionPreference
     @State private var hoveredID: String?
     @State private var previewID: String?
+    @GestureState private var isScrubbing = false
     @FocusState private var focusedItemID: String?
     @Environment(\.weibeiReduceMotion) private var reduceMotion
 
@@ -147,15 +148,30 @@ struct ContentRailView: View {
                     .animation(WeiBeiMotion.feedback, value: activeID).animation(waveMotion, value: emphasizedID)
                     .position(x: compactWidth / 2, y: railY(index: index, height: height))
                 }
-                Color.clear.contentShape(Rectangle())
+                let surface = Color.clear.contentShape(Rectangle())
                     .onContinuousHover { phase in
+                        guard !isScrubbing else { return }
                         switch phase {
                         case .active(let loc): if let item = nearestItem(to: loc.y, height: height), hoveredID != item.id { beginHover(item) }
                         case .ended: closePreview(immediately: false)
                         }
                     }
-                    .gesture(SpatialTapGesture().onEnded { if let item = nearestItem(to: $0.location.y, height: height) { activate(item) } })
                     .frame(width: compactWidth, height: height).accessibilityHidden(true).zIndex(10)
+                if railSpacing(height: height) < ContentRailMetrics.tickSpacing, items.count > 1 {
+                    surface.gesture(DragGesture(minimumDistance: 0)
+                        .updating($isScrubbing) { _, active, _ in active = true }
+                        .onChanged { value in
+                            if let item = scrubItem(value, height: height), item.id != hoveredID { beginHover(item) }
+                        }
+                        .onEnded { value in
+                            if let item = scrubItem(value, height: height) { activate(item) }
+                        })
+                        .onChange(of: isScrubbing) { _, active in
+                            if !active, previewID != nil { closePreview(immediately: true) }
+                        }
+                } else {
+                    surface.gesture(SpatialTapGesture().onEnded { if let item = nearestItem(to: $0.location.y, height: height) { activate(item) } })
+                }
             }
         }
         .frame(width: compactWidth, height: height).contentShape(Rectangle()).weiBeiOnExitCommand { focusedItemID = nil }
@@ -174,6 +190,12 @@ struct ContentRailView: View {
         let spacing = railSpacing(height: height)
         guard spacing > 0 else { return items[0] }
         return items[min(max(Int(((y - railY(index: 0, height: height)) / spacing).rounded()), 0), items.count - 1)]
+    }
+    private func scrubItem(_ value: DragGesture.Value, height: CGFloat) -> ContentRailItem? {
+        guard let first = nearestItem(to: value.startLocation.y, height: height),
+              let start = items.firstIndex(where: { $0.id == first.id }),
+              let index = ContentRailPolicy.scrubIndex(start: start, translation: value.translation.height, count: items.count) else { return nil }
+        return items[index]
     }
     private func beginHover(_ item: ContentRailItem) {
         hoveredID = item.id
