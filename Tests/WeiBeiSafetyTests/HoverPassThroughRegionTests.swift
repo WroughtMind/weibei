@@ -21,7 +21,10 @@ final class HoverPassThroughRegionTests: XCTestCase {
 
         func findProbe(in view: NSView) -> HoverPassThroughTrackingView? {
             if let probe = view as? HoverPassThroughTrackingView { return probe }
-            return view.subviews.lazy.compactMap { findProbe(in: $0) }.first
+            for child in view.subviews {
+                if let probe = findProbe(in: child) { return probe }
+            }
+            return nil
         }
         let probe = try XCTUnwrap(findProbe(in: root))
         let frame = probe.convert(probe.bounds, to: root)

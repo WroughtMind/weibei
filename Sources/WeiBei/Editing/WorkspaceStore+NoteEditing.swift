@@ -78,6 +78,21 @@ extension WorkspaceStore {
 
     func waitForNoteEditorSnapshotPersistence(documentID: String) async { while let pending = noteEditorSnapshotPersistenceTasks[documentID] { await pending.task.value } }
 
+    /// Export the editor's current text without attempting to write the original
+    /// file or marking a failed save as successful.
+    func activeNoteTextForCopy(documentID: String) async throws -> String {
+        guard !documentID.isEmpty, documentID == activeNoteEditorDocumentID,
+              noteEditingSession.documentID == documentID else { throw NoteEditingSessionError.documentChanged }
+        if noteEditingSession.dirty {
+            let snapshot = try await noteEditingSession.snapshot(persists: false)
+            guard snapshot.documentID == documentID, activeNoteEditorDocumentID == documentID,
+                  snapshot.revision >= noteEditingSession.currentRevision else { throw NoteEditingSessionError.documentChanged }
+            return snapshot.markdown
+        }
+        return noteEditorRecoveryConflict?.checkpoint.markdown ?? pendingNotePersistenceByItemID[documentID]?.markdown
+            ?? notesByItemID[documentID] ?? noteText
+    }
+
     func freshActiveNoteEditorSnapshot() async -> Bool {
         let documentID = noteEditingSession.documentID
         if noteEditingSession.dirty { do { _ = try await noteEditingSession.snapshot() } catch { return false } }

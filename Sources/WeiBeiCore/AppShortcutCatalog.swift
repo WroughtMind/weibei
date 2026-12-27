@@ -141,7 +141,13 @@ public enum AppShortcutCatalog {
         return matches.count == 1 ? matches[0] : nil
     }
     public static func isReservedTextEditingChord(_ chord: AppShortcutChord) -> Bool {
-        chord.modifiers == .command && reservedCommandKeys.contains(chord.key)
+        // These commands are registered by the system, app menu, search or PDF viewer.
+        switch chord.modifiers {
+        case .command: return reservedCommandKeys.contains(chord.key) || [",", "0", "=", "-", "+", "g"].contains(chord.key)
+        case [.command, .option]: return ["0", "[", "]"].contains(chord.key)
+        case [.command, .shift]: return ["g", "z", "+", "="].contains(chord.key)
+        default: return false
+        }
     }
     public static func acceptsRecording(_ chord: AppShortcutChord) -> Bool {
         !chord.modifiers.isDisjoint(with: [.command, .control, .option]) && !isReservedTextEditingChord(chord)

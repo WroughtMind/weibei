@@ -50,29 +50,25 @@ const normalizeMarkdownOutputSegment = (text: string) => String(text || '')
   .replace(/\\\$(?=\d)/g, '$')
   .replace(new RegExp(`^(\\s*(?:>\\s*)*)\\\\(\\[!(?:${calloutTypePattern})\\])`, 'gim'), '$1$2');
 
+const codeFenceTracker = () => {
+  let marker = '';
+  return (line: string) => {
+    const fence = line.match(/^\s*(?:>\s*)*(`{3,}|~{3,})/)?.[1];
+    if (!fence) return Boolean(marker);
+    if (!marker) marker = fence;
+    else if (fence.startsWith(marker)) marker = '';
+    return true;
+  };
+};
+
 const mapMarkdownOutsideCode = (markdown: string, transform: (value: string) => string) => {
   const parts = String(markdown || '').split(/(\r?\n)/);
-  let inFence = false;
-  let fenceMarker = '';
-  let fenceLength = 0;
+  const isCode = codeFenceTracker();
   let result = '';
   for (let index = 0; index < parts.length; index += 2) {
     const line = parts[index] || '';
     const newline = parts[index + 1] || '';
-    const fence = line.match(/^\s*(?:>\s*)*(`{3,}|~{3,})/);
-    if (fence) {
-      if (!inFence) {
-        inFence = true;
-        fenceMarker = fence[1][0];
-        fenceLength = fence[1].length;
-      } else if (fence[1][0] === fenceMarker && fence[1].length >= fenceLength) {
-        inFence = false;
-        fenceLength = 0;
-      }
-      result += line + newline;
-      continue;
-    }
-    if (inFence) {
+    if (isCode(line)) {
       result += line + newline;
       continue;
     }
@@ -219,9 +215,9 @@ const normalizeAgentMath = (markdown: string) => mapMarkdownOutsideCode(markdown
  * 强调形式一个都不动。
  */
 const emphasisBoundarySegment = (text: string) => String(text || '')
-  // opener:普通文字后紧跟 delimiter 且内容以标点开头 → 开启前补空格。先修
+  // opener:普通文字后紧跟 delimiter 且内容以成对标点包裹 → 开启前补空格。先修
   // opener,closer 一侧才能在"opener 前已是空白"的形态下识别配对。
-  .replace(/([\p{L}\p{N}])(\*\*|__)(?=\p{P})/gu, '$1 $2')
+  .replace(/([\p{L}\p{N}])(\*\*|__)(?=[\p{Ps}\p{Pi}][^*_\n]*[\p{Pe}\p{Pf}]\2)/gu, '$1 $2')
   // closer:内容以标点收尾、闭合 delimiter 后紧跟非标点文字 → 闭合后补空格。
   // 内容不许以空白开头、opener 前排除字母数字,双保险防止把前一对的合法
   // 闭合星号当成下一对的开头跨对误配。
@@ -229,13 +225,59 @@ const emphasisBoundarySegment = (text: string) => String(text || '')
   // 内容以空白收尾时 CommonMark 拒绝闭合(`**更广 **，`),去掉尾随空白。
   // 起点前必须是行首/空白/标点(像一个真正的开启),内容以非空白结尾,
   // 防止把相邻两对强调的"闭合+空格+开启"误接成一对。
-  .replace(/(^|[\s\p{P}])(\*\*|__)([^*_\n]*?\S)[ \t]+\2(?=\S)/gu, '$1$2$3$2');
+  .replace(/(^|[\s\p{P}])(\*\*|__)([^\s*_\n](?:[^*_\n]*?\S)?)[ \t]+\2(?=\S)/gu, '$1$2$3$2');
 
 export const normalizeEmphasisBoundaries = (markdown: string) => mapMarkdownOutsideCode(markdown, emphasisBoundarySegment);
 
+// Spreadsheets add a trailing newline, and Chat adds a blank line between blocks.
+// Never let the presence of one tab turn surrounding prose into new sheet rows.
+export const parseTSV = (text: string, tableContext: boolean) => {
+  if (!text.includes('\t')) return null;
+  const rows = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').map(row => row.split('\t'));
+  if (!rows.every(row => row.length >= 2 && row.length === rows[0].length)) return null;
+  if (!tableContext && (rows.length < 2 || !rows.every(row =>
+    row[0].trim() && row.filter(cell => cell.trim()).length >= 2))) return null;
+  return rows;
+};
+
+export const tsvToMarkdown = (rows: string[][]) => {
+  const line = (row: string[]) => `| ${row.map(cell => cell.replace(/\\/g, '\\\\').replace(/\|/g, '\\|')).join(' | ')} |`;
+  return [line(rows[0]), line(rows[0].map(() => '---')), ...rows.slice(1).map(line)].join('\n');
+};
+
+const normalizePastedTables = (text: string) => {
+  if (!text.includes('\t')) return text;
+  const lines = text.split(/\r\n?|\n/);
+  const isCode = codeFenceTracker();
+  const output: string[] = [];
+  let pending: string[] = [];
+  const flush = (next: string) => {
+    if (!pending.length) return;
+    const rows = parseTSV(pending.join('\n'), false);
+    if (rows) {
+      if (output.at(-1)?.trim()) output.push('');
+      output.push(tsvToMarkdown(rows));
+      if (next.trim()) output.push('');
+    } else {
+      output.push(pending.join('\n'));
+    }
+    pending = [];
+  };
+  for (const line of lines) {
+    if (!isCode(line) && line.includes('\t') && !line.includes('`')) {
+      pending.push(line);
+    } else {
+      flush(line);
+      output.push(line);
+    }
+  }
+  flush('');
+  return output.join('\n');
+};
+
 /** The one source matrix used by document loads, paste, Agent output, and internal inserts. */
 export const normalizeMarkdownSource = (markdown: string, source: MarkdownSource) => {
-  let normalized = normalizeHtmlBreaks(markdown);
+  let normalized = normalizeHtmlBreaks(source === 'userPaste' ? normalizePastedTables(markdown) : markdown);
   if (source === 'userPaste' || source === 'agentGenerated') normalized = normalizeCompatibleMathDelimiters(normalized);
   if (source === 'agentGenerated') normalized = normalizeAgentMath(normalized);
   normalized = normalizeEmphasisBoundaries(normalized);

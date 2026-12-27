@@ -1,7 +1,46 @@
 import XCTest
 @testable import WeiBeiCore
+@testable import WeiBei
 
 final class AgentFailureMappingTests: XCTestCase {
+    func testSelectionTranslationKeepsServiceFailureAndOmitsEndpointDetails() {
+        for code in [NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate, NSURLErrorSecureConnectionFailed, NSURLErrorTimedOut] {
+            let error = NSError(domain: NSURLErrorDomain, code: code, userInfo: [NSLocalizedDescriptionKey: "secret-address"])
+            let expected = AgentFailureKind.classify(error)
+            let problem = ReaderTranslationProblem(error)
+            XCTAssertEqual(problem, .transport(expected))
+            for lang in [WeiBeiInterfaceLanguage.chinese, .english] {
+                XCTAssertTrue(problem.message(lang).contains(expected.title(language: lang)))
+                XCTAssertFalse(problem.message(lang).contains("secret-address"))
+            }
+        }
+        XCTAssertEqual(ReaderTranslationProblem(URLError(.notConnectedToInternet)), .offline)
+        XCTAssertEqual(ReaderTranslationProblem(NSError(domain: "WeiBei.NativeAgent", code: 401)), .unauthorized)
+        XCTAssertEqual(ReaderTranslationProblem(NSError(domain: "WeiBei.NativeAgent", code: 402)), .insufficientQuota)
+        XCTAssertEqual(ReaderTranslationProblem(NSError(domain: "WeiBei.NativeAgent", code: 429)), .rateLimited)
+    }
+
+    func testSecureConnectionFailuresKeepTheTrustSignalAndDoNotExposeRequestDetails() {
+        let trust = NSError(domain: NSURLErrorDomain, code: NSURLErrorSecureConnectionFailed, userInfo: [
+            NSURLErrorFailingURLPeerTrustErrorKey: NSObject(),
+            NSLocalizedDescriptionKey: "network error with private-endpoint-token"
+        ])
+        XCTAssertEqual(AgentFailureKind.classify(trust), .certificateRejected)
+        XCTAssertEqual(AgentFailureKind.classify(URLError(.secureConnectionFailed)), .secureConnectionFailed)
+        for code in [URLError.Code.serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .serverCertificateHasBadDate, .serverCertificateNotYetValid] {
+            XCTAssertEqual(AgentFailureKind.classify(URLError(code)), .certificateRejected)
+        }
+        for language in WeiBeiInterfaceLanguage.allCases {
+            let kind = AgentFailureKind.classify(trust)
+            let message = kind.userMessage(language: language, userFacingDetail: nil, draftPreserved: true)
+            XCTAssertFalse(message.contains("private-endpoint-token"))
+            XCTAssertTrue(kind.isRetryable)
+            XCTAssertTrue(kind.partialFailureNotice(language: language, receivedText: true).contains(kind.title(language: language)))
+        }
+        XCTAssertEqual(AgentFailureKind.classify(URLError(.notConnectedToInternet)), .offline)
+        XCTAssertEqual(AgentFailureKind.classify(URLError(.cancelled)), .cancelled)
+    }
+
     func testStatusAndQuotaCodeMapAcrossProviderBodies() throws {
         let quotaBody = try body(["error": ["message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"]])
         let rateBody = try body(["error": ["message": "Rate limit reached", "type": "tokens", "code": "rate_limit_exceeded"]])

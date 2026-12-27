@@ -2,7 +2,7 @@ import UIKit
 
 final class MessageCell: UICollectionViewCell {
     private(set) var body: BlockView?
-    private var auxiliary: UIView?
+    private(set) var auxiliary: UIView?
     private let title = UILabel(), actions = UIStackView()
 
     override init(frame: CGRect) {

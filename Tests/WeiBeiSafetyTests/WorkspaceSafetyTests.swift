@@ -193,7 +193,47 @@ final class WorkspaceSafetyTests: XCTestCase {
     }
 
     @MainActor
-    func testPersistStateTracksPendingFailedAndRetryRecovery() throws {
+    func testRetryingCourseMemoryEditKeepsTheNewTextAcrossBothCopiesAndReopen() async throws {
+        let directory = makeTempRoot("WeiBeiMemoryRetry")
+        let library = directory.appendingPathComponent("Library", isDirectory: true)
+        let workspace = directory.appendingPathComponent("Workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        let writes = SnapshotSaveSwitch(failsBeforeWrite: false)
+        func open() -> WorkspaceStore {
+            WorkspaceStore(workspaceDirectory: workspace,
+                           courseSecurityScopeStarter: { $0.resolvingSymlinksInPath().standardizedFileURL == library.resolvingSymlinksInPath().standardizedFileURL },
+                           courseSecurityScopeStopper: { _ in },
+                           workspaceSnapshotWriter: { try writes.write($0, to: $1) },
+                           startsAtBlankEntries: true, startsCourseFileMaintenance: false)
+        }
+        let store = open()
+        try await store.configureCourseLibraryAsync(at: library)
+        let id = try await store.createCourseInLibraryAsync(title: "复习")
+        let scope = LearningMemoryScope.course(id)
+        let memory = LearningMemoryEntry(kind: .confusion, text: "旧内容", evidence: "原文", origin: .agentInference)
+        store.learningMemoryStates = [ScopedLearningMemoryState(scope: scope, revision: 1, entries: [memory])]
+        let initial = await store.flushPendingWorkspaceSaveAsync()
+        XCTAssertTrue(initial)
+        let file = try XCTUnwrap(store.courseRootURL(for: id)).appendingPathComponent(".weibei/course-state.json")
+        let original = try Data(contentsOf: file)
+        writes.preventWrites()
+        let edited = await store.updateLearningMemory(memory.id, in: scope, kind: .progress, text: "新内容")
+        XCTAssertFalse(edited)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertEqual(store.learningMemoryEntries(in: scope).first?.text, "新内容")
+        writes.allowWrites()
+        let retried = await store.updateLearningMemory(memory.id, in: scope, kind: .progress, text: "新内容")
+        XCTAssertTrue(retried)
+        let portable = try JSONDecoder().decode(CoursePortableState.self, from: Data(contentsOf: file))
+        XCTAssertEqual(portable.learningMemoryState?.entries.first?.text, "新内容")
+        let reopened = open()
+        XCTAssertNil(reopened.importantOperationError)
+        XCTAssertEqual(reopened.courseRootURL(for: id), store.courseRootURL(for: id))
+        XCTAssertEqual(reopened.learningMemoryEntries(in: scope).first?.text, "新内容")
+    }
+
+    @MainActor
+    func testPersistStateTracksPendingFailedAndRetryRecovery() async throws {
         let saveSwitch = SnapshotSaveSwitch(failsBeforeWrite: true)
         let store = makeStore(at: makeTempRoot("WeiBeiPersistState")) { try saveSwitch.write($0, to: $1) }
         let pendingItem = StudyItem(
@@ -206,13 +246,15 @@ final class WorkspaceSafetyTests: XCTestCase {
         XCTAssertEqual(store.lastPersistState, .saved)
 
         store.noteText = "尚未写入的正文"
-        XCTAssertFalse(store.flushPendingWorkspaceSave())
+        let saved = await store.flushPendingWorkspaceSaveAsync()
+        XCTAssertFalse(saved)
         XCTAssertEqual(store.noteText, "尚未写入的正文")
         XCTAssertEqual(store.lastPersistState, .failed)
         XCTAssertEqual(store.workspaceSaveFailure?.kind, .workspaceChangesUnwritten)
 
         saveSwitch.allowWrites()
-        XCTAssertTrue(store.retryWorkspaceSave())
+        let retried = await store.retryWorkspaceSave()
+        XCTAssertTrue(retried)
         XCTAssertEqual(store.noteText, "尚未写入的正文")
         XCTAssertEqual(store.lastPersistState, .saved)
         XCTAssertNil(store.workspaceSaveFailure)
@@ -680,6 +722,7 @@ final class WorkspaceSafetyTests: XCTestCase {
         private var failsAfterNextWrite = false
 
         init(failsBeforeWrite: Bool) { self.failsBeforeWrite = failsBeforeWrite }
+        func preventWrites() { lock.withLock { failsBeforeWrite = true } }
         func allowWrites() { lock.withLock { failsBeforeWrite = false } }
         func armNextPostWriteFailure() { lock.withLock { failsAfterNextWrite = true } }
 

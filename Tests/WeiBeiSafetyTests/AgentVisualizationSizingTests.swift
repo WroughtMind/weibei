@@ -325,7 +325,20 @@ final class AgentVisualizationSizingTests: XCTestCase {
         let themeData = try JSONSerialization.data(withJSONObject: agentVisualizationTheme(for: .paper, textScale: 1))
         let theme = try XCTUnwrap(String(data: themeData, encoding: .utf8))
         _ = try await webView.evaluateJavaScript("window.WeiBeiGenUIHost.render({spec: \(spec), theme: \(theme)})")
-        let ready = "['mermaid','echartsFull','three'].every(name => window.__GenuiAssets__?.[name]) && document.querySelectorAll('svg .node').length === 2 && document.querySelectorAll('canvas').length >= 3"
+        let webGL = try await webView.evaluateJavaScript("""
+        (() => {
+            const gl = document.createElement('canvas').getContext('webgl2', {antialias: true, alpha: true})
+            return !!gl?.getContextAttributes() && !gl.isContextLost()
+        })()
+        """) as? Bool
+        let sceneSelector = try XCTUnwrap(webGL) ? "canvas" : "svg path[style*='fill-opacity:']"
+        let ready = """
+        ['mermaid','echartsFull','three'].every(name => window.__GenuiAssets__?.[name])
+        && document.querySelectorAll('svg .node').length === 2
+        && [...document.querySelectorAll('canvas')].filter(canvas => !canvas.closest('[data-genui-scene3d]')).length >= 2
+        && !!document.querySelector("[data-genui-scene3d] \(sceneSelector)")
+        && !document.querySelector('[data-weibei-diagram-pending], [data-genui-error]')
+        """
         var rendered = false
         for _ in 0..<500 {
             rendered = try await webView.evaluateJavaScript(ready) as? Bool == true

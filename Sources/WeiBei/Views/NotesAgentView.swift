@@ -8,6 +8,7 @@ private typealias OrbitRepresentable = NSViewRepresentable
 typealias OrbitPlatformView = NSView
 #endif
 import QuartzCore
+import UniformTypeIdentifiers
 import SwiftUI
 import WeiBeiCore
 
@@ -96,7 +97,7 @@ struct WeiBeiPaneHeader<Actions: View>: View {
 struct PaneHeaderReorderModifier: ViewModifier {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     @EnvironmentObject private var store: WorkspaceStore
-    @State private var ui = (dragActive: false, hovering: false)
+    @State private var ui = (dragActive: false, hovering: false, verticalDrag: false)
     var role: WorkspacePaneRole?, liftsContent = true
 
     func body(content: Content) -> some View {
@@ -115,14 +116,20 @@ struct PaneHeaderReorderModifier: ViewModifier {
                 .highPriorityGesture(
                     DragGesture(minimumDistance: 12, coordinateSpace: .global)
                         .onChanged { value in
-                            guard abs(value.translation.width) > 2 else { return }
+                            guard !ui.verticalDrag else { return }
                             if !ui.dragActive {
+                                guard abs(value.translation.width) > abs(value.translation.height) else {
+                                    ui.verticalDrag = true
+                                    return
+                                }
                                 store.beginThreePaneReorder(role)
                                 ui.dragActive = true
                             }
                             store.updateThreePaneReorder(role, horizontalDelta: value.translation.width)
                         }
                         .onEnded { value in
+                            ui.verticalDrag = false
+                            guard ui.dragActive else { return }
                             store.finishThreePaneReorder(role, horizontalDelta: value.translation.width, velocity: value.velocity.width)
                             if ui.dragActive { withAnimation(WeiBeiMotion.reorderSettle) { ui.dragActive = false } }
                         }
@@ -186,21 +193,12 @@ struct NotePaneView: View {
                                 .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }
-                    if let conflict = store.noteEditorRecoveryConflict {
-                        HStack(spacing: 12) {
-                            Text(conflict.checkpointIsPersisted
-                                 ? store.ui("这份笔记在应用外也发生了修改，未写内容已保存在魏碑中。请选择下一步。", "This note was also changed outside WeiBei. Unsaved content is stored in WeiBei. Choose what to do next.")
-                                 : store.ui("这份笔记在应用外也发生了修改。内容仍保留在魏碑里，但还没写入磁盘；请先不要退出，然后重试。", "This note was also changed outside WeiBei. Unsaved content remains in the current editor but is not safely stored yet; do not close it, and retry."))
-                            Spacer(minLength: 8)
-                            Button(store.ui("查看两份内容…", "Compare versions…")) {
-                                Task {
-                                    if !(await store.freshActiveNoteEditorSnapshot()) { WeiBeiLog.noteRepair.info("code=conflict_comparison_snapshot_unavailable showing_retained_versions") }
-                                    ui.reviewingConflict = true
-                                }
-                            }
-                        }.weiBeiText(10.5).padding(.horizontal, 14).padding(.vertical, 7).background(WeiBeiTheme.paperRaised)
-                    }
+                    NoteSaveNotice(session: store.noteEditingSession, reviewingConflict: $ui.reviewingConflict)
+                        .id(store.activeNoteEditorDocumentID)
                     noteBody
+#if targetEnvironment(macCatalyst)
+                        .environment(\.documentHoverTitleScale, !showsPaneHeader && !railOnly ? titleScale : nil)
+#endif
                 }.opacity(railOnly ? 0 : 1).allowsHitTesting(!railOnly)
                 paneContentRail(label: store.ui("文稿目录", "Draft outline"), items: railItems, activeID: ui.activeRailID, store: store,
                                 railOnly: railOnly, width: geometry.size.width, topInset: showsPaneHeader ? 44 : 34) { item in
@@ -233,10 +231,9 @@ struct NotePaneView: View {
             if store.notePickerPresented {
                 ContextualContentPicker(kind: .note).overlay(alignment: .topTrailing) {
                     Button(store.ui("返回当前笔记", "Back to current note")) {
-                        store.notePickerPresented = false
-                        store.focus(.notes)
+                        store.closeContextualBrowser(.note)
                     }
-                    .buttonStyle(.plain).weiBeiText(11.5).foregroundStyle(WeiBeiTheme.secondaryInk).keyboardShortcut(.cancelAction).padding(.horizontal, 16).padding(.top, 4)
+                    .buttonStyle(.plain).weiBeiText(11.5).foregroundStyle(WeiBeiTheme.secondaryInk).padding(.horizontal, 16).padding(.top, 4)
                 }
             }
         }
@@ -368,7 +365,7 @@ struct NoteConflictComparisonView: View {
                                 Text(markdown.isEmpty ? store.ui("（空白正文）", "(Empty text)") : markdown)
                                     .weiBeiText(13).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .topLeading).padding(12)
                             }.frame(maxWidth: .infinity, maxHeight: .infinity).background(WeiBeiTheme.paperRaised)
-                            Button(store.ui("保留这份", "Keep this version")) {
+                            Button(useDisk ? store.ui("使用磁盘版本", "Use disk version") : store.ui("保留魏碑版本", "Keep WeiBei version")) {
                                 ui.resolving = true
                                 ui.task = Task {
                                     await store.resolveNoteEditorRecoveryConflict(useDisk: useDisk)
@@ -406,11 +403,134 @@ enum EditorRecoveryState: Equatable {
 private struct NoteSaveStatusLabel: View {
     @EnvironmentObject private var store: WorkspaceStore
     @ObservedObject var session: NoteEditingSession
+    @State private var detail: String?
+
     var body: some View {
         let status = store.activeNoteSaveStatus
-        if status.showsStatusLabel {
-            let title = status == .failed ? store.ui("保存失败", "Save Failed") : store.ui("外部修改", "Modified Externally")
-            Text(title).weiBeiText(10.5, weight: .medium).foregroundStyle(WeiBeiTheme.failure).lineLimit(1).accessibilityLabel(Text(title))
+        if status == .writtenToFile || status == .savedInWeiBei {
+            let file = status == .writtenToFile
+            let title = file ? store.ui("已写入原文件", "Saved to the file") : store.ui("已保存在魏碑中", "Saved in WeiBei")
+            Button {
+                detail = file ? store.activeNoteItem.flatMap { store.resolvedLibraryURL(for: $0)?.path } ?? title : title
+            } label: {
+                Image(systemName: file ? "checkmark.circle" : "internaldrive")
+                    .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
+                    .frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(title).accessibilityLabel(title)
+            .popover(isPresented: Binding(get: { detail != nil }, set: { if !$0 { detail = nil } })) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).weiBeiText(13, weight: .semibold)
+                    if let detail, detail != title {
+                        Text(detail).weiBeiText(12).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.frame(maxWidth: 340, alignment: .leading).padding(14)
+            }
+            .onChange(of: store.activeNoteItemID) { _, _ in detail = nil }
+        }
+    }
+}
+
+private struct NoteMarkdownCopy: FileDocument {
+    static let type = UTType(filenameExtension: "md") ?? .plainText
+    static let readableContentTypes = [type]
+    let text: String
+    init(_ text: String) { self.text = text }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents, let value = String(data: data, encoding: .utf8)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        text = value
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
+    }
+}
+
+private struct NoteSaveNotice: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    @ObservedObject var session: NoteEditingSession
+    @Binding var reviewingConflict: Bool
+    @State private var copy: NoteMarkdownCopy?
+    @State private var exporting = false
+    @State private var busy = false
+    @State private var detail: String?
+
+    var body: some View {
+        let id = store.activeNoteEditorDocumentID
+        let conflict = store.noteEditorRecoveryConflict
+        let reason = store.noteOperationErrorsByItemID[id]
+        Group {
+            if !id.isEmpty && (store.activeNoteSaveStatus.showsStatusLabel || reason != nil) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Label(title(conflict), systemImage: "exclamationmark.triangle")
+                        .weiBeiText(12, weight: .semibold).foregroundStyle(WeiBeiTheme.failure)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let detail = detail ?? reason {
+                        Text(detail).weiBeiText(12).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) { actions(id, conflict: conflict) }.fixedSize()
+                        VStack(alignment: .leading, spacing: 6) { actions(id, conflict: conflict) }
+                    }
+                    .buttonStyle(WeiBeiTextActionButtonStyle()).disabled(busy)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading).background(WeiBeiTheme.paperRaised)
+                .accessibilityIdentifier("note-save-notice")
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: copy, contentType: NoteMarkdownCopy.type,
+                      defaultFilename: store.agentNoteTitle.replacingOccurrences(of: "/", with: "-") + store.ui(" 副本.md", " copy.md")) { result in
+            copy = nil
+            switch result {
+            case .success: store.showTransientNoteStatus(store.ui("已另存正文副本。", "Saved a separate text copy."))
+            case .failure(let error): store.showImportantOperationError(error.localizedDescription)
+            }
+        }
+    }
+
+    private func title(_ conflict: NoteEditorRecoveryConflict?) -> String {
+        if let conflict {
+            return conflict.checkpointIsPersisted
+                ? store.ui("原文件有外部修改。魏碑已保留你的版本，尚未覆盖原文件。", "The file changed outside WeiBei. Your version is saved separately.")
+                : store.ui("原文件有外部修改。你的版本仍在编辑器里，请先另存正文。", "The file changed outside WeiBei. Save a separate copy before closing the editor.")
+        }
+        return store.activeNoteItem?.editsBackingMarkdownFile == true
+            ? store.ui("未能确认写回原文件，请重试或另存正文。", "Could not confirm the file was updated. Retry or save a copy.")
+            : store.ui("笔记尚未保存，请保留窗口并重试或另存正文。", "The note is not saved. Keep this window open and retry or save a copy.")
+    }
+
+    @ViewBuilder private func actions(_ id: String, conflict: NoteEditorRecoveryConflict?) -> some View {
+        Button(conflict == nil ? store.ui("重试保存", "Retry save") : store.ui("对比版本…", "Compare versions…")) {
+            busy = true
+            Task {
+                defer { busy = false }
+                guard await store.freshActiveNoteEditorSnapshot(), id == store.activeNoteEditorDocumentID else {
+                    detail = store.ui("尚未取得编辑器的最新正文，请稍后再试。", "The latest edits are not available yet. Try again shortly.")
+                    return
+                }
+                if store.noteEditorRecoveryConflict != nil { reviewingConflict = true }
+                else if store.activeNoteItem?.editsBackingMarkdownFile == true { await store.retryActiveNoteSaveFromUser() }
+                else { _ = await store.flushPendingWorkspaceSaveAsync() }
+            }
+        }
+        Button(store.ui("另存正文…", "Save text copy…")) {
+            busy = true
+            Task {
+                defer { busy = false }
+                do {
+                    let text = try await store.activeNoteTextForCopy(documentID: id)
+                    copy = NoteMarkdownCopy(text)
+                    exporting = true
+                } catch {
+                    detail = store.ui("未取得完整正文，请留在本页重试。", "Unable to read the full note. Stay on this page and retry.")
+                }
+            }
+        }
+        if let item = store.activeNoteItem, item.editsBackingMarkdownFile {
+            Button(store.ui("文件位置", "File location")) {
+                detail = store.resolvedLibraryURL(for: item)?.path ?? store.ui("找不到文件，请在课程设置里重新连接。", "Reconnect the missing folder in course settings.")
+            }
         }
     }
 }
@@ -482,11 +602,29 @@ private final class AgentPaneWidthRelay {
 }
 
 enum AgentChatLayoutMetrics {
-    static let wideMaxWidth: CGFloat = 960, wideTypographyMinContentWidth: CGFloat = 620
+    static let wideTypographyMinContentWidth: CGFloat = 620
+    static let wideBodyFontSize: CGFloat = 16
+    // Keep the composer and the reply on the same reading measure at every text size.
+    static func readingWidth(_ scale: CGFloat) -> CGFloat { (46 * wideBodyFontSize * scale).rounded() }
     static let compactSideGutter: CGFloat = 12, wideSideGutter: CGFloat = 28
-    static let composerHeight: CGFloat = 44, composerFontSize: CGFloat = 15
-    static let floatingBodyFontSize: CGFloat = 11, floatingUserFontSize: CGFloat = 12
-    static func contentWidth(availableWidth: CGFloat, wide: Bool) -> CGFloat { min(max(availableWidth - (wide ? wideSideGutter : compactSideGutter) * 2, 1), wideMaxWidth) }
+    static let composerHeight: CGFloat = 44, composerFontSize: CGFloat = 15, composerPadding: CGFloat = 6
+
+    // Long pastes scroll within the draft. Keep at least half the available
+    // reading area for the conversation, and grow in complete lines.
+    static func draftLines(availableHeight: CGFloat, scale: CGFloat) -> ClosedRange<Int> {
+#if targetEnvironment(macCatalyst)
+        let line = UIFont.systemFont(ofSize: composerFontSize * scale).lineHeight
+#else
+        let font = NSFont.systemFont(ofSize: composerFontSize * scale)
+        let line = font.ascender - font.descender + font.leading
+#endif
+        let budget = availableHeight / 2 - 2 * composerPadding
+        return 1...max(1, Int(budget / ceil(line)))
+    }
+    static let floatingBodyFontSize: CGFloat = 13.5, floatingUserFontSize: CGFloat = 13.5
+    static func contentWidth(availableWidth: CGFloat, wide: Bool, scale: CGFloat) -> CGFloat {
+        min(max(availableWidth - (wide ? wideSideGutter : compactSideGutter) * 2, 1), readingWidth(scale))
+    }
 }
 
 struct AgentPaneView: View {
@@ -498,7 +636,7 @@ struct AgentPaneView: View {
     var showsPaneHeader = true, reorderRole: WorkspacePaneRole? = nil
     @FocusState private var draftFocused: Bool
     @State private var ui = (
-        composerFocusTrigger: 0, transitionSeq: 0, visibleLimit: AgentHistoryRevealPolicy.pageSize,
+        composerFocusTrigger: 0, trayHeight: CGFloat(0), hoverTitleHeight: CGFloat(0), transitionSeq: 0, visibleLimit: AgentHistoryRevealPolicy.pageSize,
         activeRailID: nil as String?, followsLatest: true, widthMotionActive: false,
         showsJumpToLatest: false, revealingHistory: false, historyHovered: false,
         measuredWidth: CGFloat(0), lastReadableWidth: CGFloat(360), heldWidth: nil as CGFloat?,
@@ -522,8 +660,8 @@ struct AgentPaneView: View {
         GeometryReader { paneGeo in
             let liveWidth = max(paneGeo.size.width, 1)
             let railOnly = ContentRailMetrics.isRailOnly(availableWidth: liveWidth, allowed: !wide)
-            let contentWidth = AgentChatLayoutMetrics.contentWidth(availableWidth: liveWidth, wide: wide)
-            let markdownWidth = AgentChatLayoutMetrics.contentWidth(availableWidth: ui.heldWidth ?? agentPaneWidth, wide: wide)
+            let contentWidth = AgentChatLayoutMetrics.contentWidth(availableWidth: liveWidth, wide: wide, scale: textScale)
+            let markdownWidth = AgentChatLayoutMetrics.contentWidth(availableWidth: ui.heldWidth ?? agentPaneWidth, wide: wide, scale: textScale)
 #if targetEnvironment(macCatalyst)
             let typographyWidth = ui.widthMotionActive ? markdownWidth : contentWidth
 #else
@@ -531,7 +669,13 @@ struct AgentPaneView: View {
 #endif
             let (comfy, composerHeight) = (wide || typographyWidth >= AgentChatLayoutMetrics.wideTypographyMinContentWidth, AgentChatLayoutMetrics.composerHeight)
             let headerHeight: CGFloat = showsPaneHeader ? (liveWidth < 420 ? 44 : 54) : 0
-            let initialOffset: CGFloat = paneState.centersInitialAgentComposer && store.messages.isEmpty ? -(max(paneGeo.size.height - headerHeight, composerHeight + 16) - (composerHeight + 16)) * 0.45 : 0
+            let trayHeight = max(composerHeight + 16, ui.trayHeight)
+            let availableHeight = paneGeo.size.height - headerHeight
+            let initialOffset: CGFloat = paneState.centersInitialAgentComposer && store.messages.isEmpty ? -max(availableHeight - trayHeight, 0) * 0.45 : 0
+            // The title still owns this area while hidden. Keep return and search buttons below its hit region.
+            let estimatedTitleHeight = PaneTitleMetrics.slipHeight(textScale) + PaneTitleMetrics.height(textScale) + paneGeo.safeAreaInsets.top
+            let titleRoom = showsPaneHeader || railOnly ? 0 : (ui.hoverTitleHeight > 0 ? ui.hoverTitleHeight : estimatedTitleHeight)
+            let draftLines = AgentChatLayoutMetrics.draftLines(availableHeight: availableHeight - titleRoom - 16, scale: textScale)
             let hasContext = store.hasSelectionAttachments || !store.conversationQuotes(in: store.activeStudySessionID).isEmpty
 
             ScrollViewReader { proxy in
@@ -542,29 +686,35 @@ struct AgentPaneView: View {
                                              subtitle: store.agentConversationSubtitle, appearanceMode: store.appearanceMode,
                                              reorderRole: reorderRole, availableWidth: liveWidth < 300 ? 299 : (liveWidth < 420 ? 419 : 960)) { sessionMenu }
                         }
+                        if store.memoryReturnLocation != nil || activeChatMatch != nil {
+                            conversationNavigation.padding(.top, titleRoom)
+                        }
 #if targetEnvironment(macCatalyst)
                         CatalystConversationView(wideTypography: comfy, bodyWidth: railOnly ? markdownWidth : contentWidth,
-                                                 onFocusComposer: { ui.composerFocusTrigger &+= 1 }, onReadingMessage: updateAgentRailPosition)
+                                                 hasHoverTitle: !showsPaneHeader && !railOnly, onFocusComposer: { ui.composerFocusTrigger &+= 1 }, onReadingMessage: updateAgentRailPosition)
                             .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea(.container, edges: .top)
 #else
                         messageFeed(proxy: proxy, wide: wide, comfy: comfy, railOnly: railOnly, liveWidth: liveWidth,
                                     contentWidth: contentWidth, markdownWidth: markdownWidth, railTurnStartIDs: railSnapshot?.startIDs ?? [])
 #endif
                         VStack(alignment: .leading, spacing: 8) {
-                            AgentUnconfiguredHint(store: store)
+                            if hasContext || !store.messages.isEmpty || !store.agentDraft.isEmpty {
+                                AgentUnconfiguredHint(store: store)
+                            }
                             ComposerView(
-                                prompt: store.agentInputPrompt, focused: $draftFocused, fontSize: AgentChatLayoutMetrics.composerFontSize, lineLimit: nil,
+                                prompt: store.agentInputPrompt, focused: $draftFocused, fontSize: AgentChatLayoutMetrics.composerFontSize, lineLimit: draftLines,
                                 height: composerHeight, sendButtonSize: 32, trailingPadding: 44, sendTrailing: 6,
-                                horizontalPadding: 16, verticalPadding: 6, focusTrigger: ui.composerFocusTrigger,
+                                horizontalPadding: 16, verticalPadding: AgentChatLayoutMetrics.composerPadding, focusTrigger: ui.composerFocusTrigger, sessionID: store.activeStudySessionID,
                                 attachedHeader: hasContext ? AnyView(ComposerContextStrip(sessionID: store.activeStudySessionID, includesSelections: true, placement: .insideComposer)) : nil
-                            ) {
+                            ) { sessionID in
                                 if !store.agentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { paneState.dockInitialAgentComposer() }
-                                store.submitAgentDraft()
+                                store.submitAgentDraft(sessionID: sessionID)
                             }
                         }
-                        .weiBeiText(AgentChatLayoutMetrics.composerFontSize).frame(maxWidth: AgentChatLayoutMetrics.wideMaxWidth, alignment: .bottom)
+                        .weiBeiText(AgentChatLayoutMetrics.composerFontSize).frame(maxWidth: AgentChatLayoutMetrics.readingWidth(textScale), alignment: .bottom)
                         .padding(.top, 4).padding(.bottom, 12).frame(maxWidth: .infinity)
                         .accessibilityElement(children: .contain).accessibilityIdentifier(wide ? "agent-input-tray-wide" : "agent-input-tray-compact")
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { ui.trayHeight = $0 }
                         .background(WeiBeiTheme.paper).zIndex(1).offset(y: initialOffset)
                         .animation(reduceMotion ? nil : WeiBeiMotionTokens.easeInOut.animation(WeiBeiMotionTokens.durationLg), value: paneState.centersInitialAgentComposer)
                         .animation(WeiBeiMotion.layout, value: wide)
@@ -579,7 +729,7 @@ struct AgentPaneView: View {
                                     .frame(width: 34, height: 34).background(Circle().fill(WeiBeiTheme.paperRaised))
                                     .overlay(Circle().stroke(WeiBeiTheme.hairline.opacity(0.6), lineWidth: 1)).shadow(color: WeiBeiTheme.ink.opacity(0.14), radius: 9, y: 2)
                             }
-                            .buttonStyle(.plain).accessibilityLabel(store.ui("回到最新消息", "Jump to latest")).padding(.bottom, composerHeight + 34)
+                            .buttonStyle(.plain).accessibilityLabel(store.ui("回到最新消息", "Jump to latest")).padding(.bottom, trayHeight + 18)
                             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
                         }
                     }
@@ -605,6 +755,7 @@ struct AgentPaneView: View {
 #if targetEnvironment(macCatalyst)
                             .modifier(CatalystPaneToolbarPlacement())
 #endif
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { ui.hoverTitleHeight = $0 }
                     }
                 }
                 .onChange(of: store.messages.map(\.id)) { oldIDs, newIDs in
@@ -620,6 +771,16 @@ struct AgentPaneView: View {
                     (ui.visibleLimit, ui.revealingHistory, ui.activeRailID) = (AgentHistoryRevealPolicy.pageSize, false, nil)
                     ui.turnReadingPositions.passedByMessageID.removeAll()
                 }
+#if !targetEnvironment(macCatalyst)
+                .onChange(of: store.conversationRevealMessageID ?? store.chatSearch?.messageID, initial: true) { _, id in
+                    guard let id, let index = store.messages.firstIndex(where: { $0.id == id }) else { return }
+                    ui.visibleLimit = max(ui.visibleLimit, store.messages.count - index)
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(id, anchor: .top)
+                        if store.conversationRevealMessageID == id { store.conversationRevealMessageID = nil }
+                    }
+                }
+#endif
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
                 guard w > 1 else { return }
@@ -637,6 +798,46 @@ struct AgentPaneView: View {
             if usesWideChatLayout, ui.measuredWidth < 700 { ui.measuredWidth = max(ui.measuredWidth, 1100) }
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("stable-document-slot-agent").accessibilityLabel(Text(store.ui("对话窗格", "Chat pane")))
+    }
+
+    private var activeChatMatch: ChatSearch? {
+        guard let match = store.chatSearch, match.sessionID == store.activeStudySessionID, match.messageID != nil else { return nil }
+        return match
+    }
+
+    private var conversationNavigation: some View {
+        VStack(spacing: 0) {
+            if let location = store.memoryReturnLocation {
+                HStack {
+                    Button { store.showCourseMemory(location) } label: {
+                        Label(store.ui("返回学习记忆", "Back to study memory"), systemImage: "chevron.backward")
+                    }
+                    .buttonStyle(WeiBeiTextActionButtonStyle()).accessibilityIdentifier("chat-memory-return")
+                    Spacer()
+                    Button { store.memoryReturnLocation = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(WeiBeiIconButtonStyle(active: false, size: 24))
+                        .accessibilityLabel(store.ui("关闭返回提示", "Dismiss return link"))
+                }.padding(.horizontal, 12)
+            }
+            if let match = activeChatMatch { chatMatchBar(match) }
+        }
+    }
+
+    private func chatMatchBar(_ match: ChatSearch) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+            Text(match.query).lineLimit(1).truncationMode(.middle).help(match.query)
+            Spacer(minLength: 0)
+            Text("\(match.index + 1) / \(match.messageIDs.count)").monospacedDigit()
+            Button { store.chatSearch?.move(by: -1) } label: { Image(systemName: "chevron.up") }
+                .disabled(match.index == 0).accessibilityLabel(store.ui("上一条匹配消息", "Previous matching message"))
+            Button { store.chatSearch?.move(by: 1) } label: { Image(systemName: "chevron.down") }
+                .disabled(match.index + 1 == match.messageIDs.count).accessibilityLabel(store.ui("下一条匹配消息", "Next matching message"))
+            Button { store.chatSearch = nil } label: { Image(systemName: "xmark") }
+                .accessibilityLabel(store.ui("结束查找", "Close search"))
+        }
+        .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).buttonStyle(.borderless)
+        .padding(.horizontal, 14).padding(.vertical, 7).background(WeiBeiTheme.accentSoft.opacity(0.25))
     }
 
 #if !targetEnvironment(macCatalyst)
@@ -670,7 +871,7 @@ struct AgentPaneView: View {
                             AgentBubble(message: message, liveStreamingText: liveText, liveActivityText: message.completionState == .generating ? liveActivity : nil,
                                         isStreaming: isStreaming, isChatWideTypography: wide || contentWidth >= AgentChatLayoutMetrics.wideTypographyMinContentWidth)
                         }
-                        .frame(maxWidth: AgentChatLayoutMetrics.wideMaxWidth, alignment: message.role == .user ? .trailing : .leading)
+                        .frame(maxWidth: AgentChatLayoutMetrics.readingWidth(textScale), alignment: message.role == .user ? .trailing : .leading)
                         .frame(maxWidth: .infinity, alignment: .center).id(message.id).transition(WeiBeiTransition.message)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                             AgentFinalizedMarkdownHeightCache.store($0, for: AgentFinalizedMarkdownHeightCache.cacheKey(
@@ -692,7 +893,7 @@ struct AgentPaneView: View {
                 }
                 if store.isAgentRunningInActiveChat && !store.hasPersistedGeneratingAgentReply {
                     AgentLiveResponse(streaming: store.agentStreaming, isChatWideTypography: comfy)
-                        .frame(maxWidth: AgentChatLayoutMetrics.wideMaxWidth, alignment: .leading).frame(maxWidth: .infinity, alignment: .center).transition(WeiBeiTransition.message)
+                        .frame(maxWidth: AgentChatLayoutMetrics.readingWidth(textScale), alignment: .leading).frame(maxWidth: .infinity, alignment: .center).transition(WeiBeiTransition.message)
                 }
                 Color.clear.frame(height: wide ? 16 : 12).id(bottomAnchorID).background { AgentScrollDistanceProbe { handleScrollMetrics($0, proxy: proxy) } }
             }
@@ -702,7 +903,7 @@ struct AgentPaneView: View {
     }
 
     private func handleScrollMetrics(_ m: AgentScrollMetrics, proxy: ScrollViewProxy) {
-        let width = AgentChatLayoutMetrics.contentWidth(availableWidth: ui.heldWidth ?? agentPaneWidth, wide: usesWideChatLayout)
+        let width = AgentChatLayoutMetrics.contentWidth(availableWidth: ui.heldWidth ?? agentPaneWidth, wide: usesWideChatLayout, scale: textScale)
         let next = AgentMessageViewportWindow.placeholderIDs(
             enabled: AgentChatOffscreenUnloadFlag.isEnabled, messages: Array(visibleMessages), layoutWidth: width,
             wideTypography: usesWideChatLayout || width >= AgentChatLayoutMetrics.wideTypographyMinContentWidth,
@@ -1303,7 +1504,7 @@ struct FloatingSelectionAgentView: View {
                             let text = liveText ?? store.agentDisplayText(for: message)
                             FloatingSelectionMessageBubble(
                                 message: message, text: text, isError: WorkspaceStore.isAgentFailureMessage(message.text),
-                                isStreaming: isStreaming, showsThinking: message.isAwaitingFirstToken(displayedText: text), activityText: liveActivity
+                                isStreaming: isStreaming, activityText: liveActivity
                             ).contextMenu {
                                 Button {
                                     guard let threadID = interaction.activeSelectionAskThreadID else { return }
@@ -1366,7 +1567,7 @@ struct FloatingSelectionAgentView: View {
                     sendButtonSize: 24, trailingPadding: 30, sendTrailing: 5, horizontalPadding: 8, verticalPadding: 4,
                     isFloating: true, focusesOnAppear: true, focusTrigger: ui.composerFocusTrigger,
                     sessionID: interaction.activeSelectionAskThreadID
-                ) { if let threadID = store.activeSelectionAskThreadID { store.submitAgentDraft(sessionID: threadID) } }
+                ) { store.submitAgentDraft(sessionID: $0) }
                     .id(interaction.activeSelectionAskThreadID)
             }.padding(.horizontal, 14).padding(.vertical, 6)
         }
@@ -1585,37 +1786,151 @@ private extension AgentMessage {
     }
 }
 
+private struct ChatCopyButton: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    let label: String
+    var icon = "doc.on.doc"
+    let value: () -> String
+    @State private var copied = false
+    @State private var hovering = false
+    @State private var generation = 0
+
+    var body: some View {
+        let hint = copied ? store.ui("已复制", "Copied") : label
+        Button {
+            let text = value()
+            guard !text.isEmpty else { return }
+#if targetEnvironment(macCatalyst)
+            UIPasteboard.general.string = text
+#else
+            NSPasteboard.general.clearContents()
+            guard NSPasteboard.general.setString(text, forType: .string) else { return }
+#endif
+            copied = true
+            generation += 1
+        } label: {
+            Image(systemName: copied ? "checkmark" : icon)
+                .weiBeiText(12.5, weight: .medium)
+                .foregroundStyle(copied || hovering ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk)
+                .frame(width: 26, height: 26)
+                .background(WeiBeiTheme.accent.opacity(hovering ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(hint).accessibilityLabel(hint)
+        .onHover { hovering = $0 }
+        .task(id: generation) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+            copied = false
+        }
+    }
+}
+
+#if targetEnvironment(macCatalyst)
+/// A read-only text view keeps arbitrary selections and Cmd-C native. Its intrinsic
+/// height must come from the same text container that actually wraps the question.
+private struct QuestionText: UIViewRepresentable {
+    @Environment(\.weiBeiTextScale) private var scale
+    let text: String, size: CGFloat
+    let appearance: WeiBeiAppearanceMode
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        (view.isEditable, view.isSelectable, view.isScrollEnabled) = (false, true, false)
+        (view.backgroundColor, view.textContainerInset, view.textContainer.lineFragmentPadding) = (.clear, .zero, 0)
+        view.accessibilityIdentifier = "chat-question-text"
+        view.adjustsFontForContentSizeCategory = false
+        view.textContainer.lineBreakMode = .byCharWrapping
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        let font = UIFont.systemFont(ofSize: size * scale), color = WeiBeiNativePalette.ink(for: appearance)
+        let storage = view.textStorage
+        // Read the actual run. UITextView's typing color can change before the displayed text.
+        if storage.length > 0, storage.string == text, storage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont == font {
+            if storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor != color {
+                storage.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: storage.length))
+            }
+            return
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = font.pointSize * 0.34
+        paragraph.lineBreakMode = .byWordWrapping
+        view.attributedText = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let natural = view.attributedText.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                                      options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        let fit = min(width, ceil(natural.width) + 1)
+        return CGSize(width: fit, height: ceil(view.sizeThatFits(CGSize(width: fit, height: .greatestFiniteMagnitude)).height))
+    }
+}
+#endif
+
+private struct QuestionBubble: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    let text: String, compact: Bool
+    var onQuote: ((String) -> Void)?
+
+    var body: some View {
+        let size = compact ? AgentChatLayoutMetrics.floatingUserFontSize : 15
+        let shape = RoundedRectangle(cornerRadius: compact ? 12 : 15, style: .continuous)
+        HStack(alignment: .bottom, spacing: 6) {
+            ChatCopyButton(label: store.ui("复制提问原文", "Copy question")) { text }
+                .accessibilityIdentifier("chat-copy-question").fixedSize()
+            Group {
+#if targetEnvironment(macCatalyst)
+                QuestionText(text: text, size: size, appearance: store.appearanceMode)
+                    .transaction { $0.animation = nil }
+#else
+                Text(verbatim: text).weiBeiText(size).lineSpacing(size * 0.34)
+                    .foregroundStyle(WeiBeiTheme.ink).textSelection(.enabled)
+#endif
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, compact ? 12 : 15).padding(.vertical, compact ? 9 : 11)
+            .background {
+                shape.fill(WeiBeiTheme.paperInset.opacity(store.appearanceMode.isDark ? 0.74 : 0.64))
+                    .overlay { shape.strokeBorder(WeiBeiTheme.hairline.opacity(0.34), lineWidth: 0.7) }
+            }
+#if targetEnvironment(macCatalyst)
+            // The quote menu belongs to the message, not to its adjacent copy button.
+            .contextMenu {
+                if let onQuote {
+                    Button { onQuote(text) } label: { Label(store.ui("引用到输入框", "Quote into the input"), systemImage: "text.quote") }
+                }
+            }
+#endif
+        }
+        .frame(maxWidth: 552, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.vertical, compact ? 4 : 7)
+    }
+}
+
 struct FloatingSelectionMessageBubble: View {
     @EnvironmentObject private var store: WorkspaceStore
     var message: AgentMessage
     var text: String
-    var isError = false, isStreaming = false, showsThinking = false
+    var isError = false, isStreaming = false
     var activityText: String?
 
     var body: some View {
-        let isUser = message.role == .user
-        HStack(spacing: 0) {
-            if isUser { Spacer(minLength: 32) }
-            ZStack(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if isError {
-                        Text(text).weiBeiText(AgentChatLayoutMetrics.floatingBodyFontSize).foregroundStyle(WeiBeiTheme.failure)
-                            .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true).allowsHitTesting(false)
-                    } else {
-                        AgentMessageMarkdownText(
-                            text: isUser ? text : AgentNativeMessageContent.markdown(text: text, blocks: message.contentBlocks, activities: message.toolActivities),
-                            rendersRichMarkdown: !isUser, compact: true, isChatWideTypography: false, isStreaming: isStreaming, messageID: message.id,
-                            sources: message.sources, onActivateSource: { _ = store.openAgentReplySource($0) },
-                            contentBlocks: message.contentBlocks
-                        )
-                    }
-                    if message.needsConnectionRecovery(isError: isError, in: store) { AgentConnectionRecoveryView(failureKind: message.failureKind) }
-                }
-                if showsThinking { AgentThinkingIndicator(activityText: activityText, compact: true).padding(.vertical, 4) }
+        if message.role == .user {
+            QuestionBubble(text: text, compact: true)
+        } else if isError {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(verbatim: text).weiBeiText(AgentChatLayoutMetrics.floatingBodyFontSize).foregroundStyle(WeiBeiTheme.failure)
+                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if message.needsConnectionRecovery(isError: true, in: store) { AgentConnectionRecoveryView(failureKind: message.failureKind) }
+                ChatCopyButton(label: store.ui("复制错误信息", "Copy error details")) { text }
             }
-            .padding(.horizontal, isUser ? 10 : 0).padding(.vertical, isUser ? 8 : 0)
-            .background { if isUser { RoundedRectangle(cornerRadius: WeiBeiMetric.controlRadius).fill(WeiBeiTheme.paperInset.opacity(0.38)) } }
-        }.frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading).padding(.vertical, 3)
+        } else {
+            AgentBubble(message: message, liveStreamingText: text, liveActivityText: activityText, isStreaming: isStreaming, compact: true)
+        }
     }
 }
 
@@ -1653,82 +1968,46 @@ struct AgentBubble: View {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
     var message: AgentMessage
     var liveStreamingText: String? = nil, liveActivityText: String? = nil
-    var isStreaming = false, isChatWideTypography = false, showsBody = true
-    @State private var ui = (hovering: false, copied: false, moreSources: false, copyGen: 0)
-
-    private var isUser: Bool { message.role == .user }
+    var isStreaming = false, isChatWideTypography = false, showsBody = true, compact = false
+    var plainText: (() -> String)?, markdown: (() -> String)?, onQuote: ((String) -> Void)?
     private var isFailureMessage: Bool { message.role == .assistant && WorkspaceStore.isAgentFailureMessage(message.text) }
+    private var visibleText: String { AgentCitationMarkup.visibleText(liveStreamingText ?? message.text, streaming: message.completionState == .generating) }
 
     var body: some View {
-        Group {
-            if !showsBody { regularMessageContent.padding(.bottom, 28) }
-            else if isUser { userTurn }
-            else {
-                regularMessageContent.padding(.vertical, 10).padding(.leading, 20).padding(.trailing, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }
-        }
-        .overlay(alignment: .bottomLeading) {
-            if !isUser && message.completionState != .generating {
-                HStack(spacing: 5) {
-                    copyButton
-                    if message.id == store.lastRegeneratableAgentReplyID {
-                        bubbleActionButton("arrow.clockwise", color: WeiBeiTheme.secondaryInk,
-                                           label: store.ui("重新生成最后一条回答", "Regenerate last response")) { store.regenerateLastAssistantReply() }
-                    }
+        if message.role == .user {
+            QuestionBubble(text: message.text, compact: compact, onQuote: onQuote)
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                regularMessageContent
+                if !visibleText.isEmpty {
+                    HStack(spacing: 5) {
+                        let partial = message.completionState == .generating
+                        let hint = partial ? store.ui("复制已显示的文字", "Copy visible text") : store.ui("复制整条回答", "Copy the whole answer")
+                        ChatCopyButton(label: hint) { plainText?() ?? visibleText }
+                            .accessibilityIdentifier("chat-copy-answer")
+                        ChatCopyButton(label: store.ui("复制 Markdown", "Copy Markdown"), icon: "chevron.left.forwardslash.chevron.right") {
+                            markdown?() ?? visibleText
+                        }.accessibilityIdentifier("chat-copy-markdown")
+                        if let onQuote {
+                            let label = store.ui("引用到输入框", "Quote into the input")
+                            Button { onQuote(plainText?() ?? visibleText) } label: {
+                                Image(systemName: "text.quote").frame(width: 26, height: 26).contentShape(Rectangle())
+                            }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+                        }
+                        if partial {
+                            Text(store.ui("复制已显示部分", "Copy visible part")).weiBeiText(11)
+                        } else if !compact && message.id == store.lastRegeneratableAgentReplyID {
+                            let label = store.ui("重新生成最后一条回答", "Regenerate last response")
+                            Button { store.regenerateLastAssistantReply() } label: {
+                                Image(systemName: "arrow.clockwise").frame(width: 26, height: 26).contentShape(Rectangle())
+                            }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+                        }
+                    }.weiBeiText(12.5, weight: .medium).foregroundStyle(WeiBeiTheme.secondaryInk)
                 }
-                .opacity(ui.hovering || !showsBody ? 1 : 0).offset(y: ui.hovering ? 0 : -1)
-                .allowsHitTesting(ui.hovering || !showsBody).animation(reduceMotion ? nil : WeiBeiMotion.hover, value: ui.hovering).offset(x: 16, y: 2)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, compact ? 4 : 10)
         }
-        .onHover { active in if !isUser { withAnimation(WeiBeiMotion.hover) { ui.hovering = active } } }
-        .task(id: ui.copyGen) {
-            guard ui.copied else { return }
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            if !Task.isCancelled { ui.copied = false }
-        }
-    }
-
-    private func bubbleActionButton(_ icon: String, color: Color, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).weiBeiText(12, weight: .medium).foregroundStyle(color).frame(width: 24, height: 24).contentShape(Rectangle())
-        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
-    }
-
-    private var copyButton: some View {
-        bubbleActionButton(ui.copied ? "checkmark" : "doc.on.doc", color: ui.copied ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk,
-                           label: store.ui(ui.copied ? "已复制" : "复制消息", ui.copied ? "Copied" : "Copy message"), action: copyMessage)
-    }
-
-    private func copyMessage() {
-        let markdown = isUser ? message.text : AgentCitationParser.parse(store.agentDisplayText(for: message)).displayText
-        guard !markdown.isEmpty else { return }
-#if targetEnvironment(macCatalyst)
-        UIPasteboard.general.string = markdown
-        let copied = true
-#else
-        NSPasteboard.general.clearContents()
-        let copied = NSPasteboard.general.setString(markdown, forType: .string)
-#endif
-        if copied { (ui.copied, ui.copyGen) = (true, ui.copyGen + 1) }
-    }
-
-    private var userTurn: some View {
-        let dark = store.appearanceMode.isDark, h = ui.hovering
-        let fill = WeiBeiTheme.paperRaised.opacity(dark ? (h ? 0.58 : 0.46) : (h ? 1.0 : 0.96))
-        let stroke = ui.copied ? WeiBeiTheme.accent.opacity(0.52) : WeiBeiTheme.hairline.opacity(dark ? (h ? 0.58 : 0.42) : (h ? 0.52 : 0.38))
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return AgentMessageMarkdownText(text: message.text, rendersRichMarkdown: false)
-            .padding(.horizontal, 15).padding(.vertical, 11)
-            .background {
-                shape.fill(fill).overlay { shape.strokeBorder(stroke, lineWidth: 1) }
-                    .shadow(color: WeiBeiTheme.ink.opacity(dark ? 0 : (h ? 0.06 : 0.04)), radius: h ? 6 : 4, y: h ? 2 : 1.2)
-            }
-            .contentShape(shape).overlay(alignment: .topLeading) { if h { copyButton.offset(x: -4, y: -4) } }
-            .accessibilityLabel(message.text).accessibilityAction(named: Text(store.ui("复制消息", "Copy message")), copyMessage)
-            .weibeiHoverLift(active: h || ui.copied, amount: 0.6)
-            .onHover { value in withAnimation(WeiBeiMotion.hover) { ui.hovering = value } }
-            .frame(maxWidth: 520, alignment: .trailing).frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var regularMessageContent: some View {
@@ -1740,8 +2019,8 @@ struct AgentBubble: View {
             if showsBody {
                 ZStack(alignment: .topLeading) {
                     AgentMessageMarkdownText(
-                        text: AgentNativeMessageContent.markdown(text: answerText, blocks: message.contentBlocks, activities: message.toolActivities),
-                        rendersRichMarkdown: true, isChatWideTypography: isChatWideTypography, isStreaming: isStreaming, messageID: message.id,
+                        text: AgentNativeMessageContent.markdown(text: answerText, blocks: message.contentBlocks),
+                        compact: compact, isChatWideTypography: isChatWideTypography, isStreaming: isStreaming, messageID: message.id,
                         sources: message.sources, onActivateSource: activateSource, contentBlocks: message.contentBlocks
                     )
                     if message.isAwaitingFirstToken(displayedText: answerText) {
@@ -1749,52 +2028,24 @@ struct AgentBubble: View {
                     }
                 }
             }
-            if !message.sources.isEmpty { sourceTagRow }
+            if !message.toolActivities.isEmpty {
+                AgentToolActivityGroup(message: message, autoOpen: false)
+            } else if !message.sources.isEmpty {
+                AgentReplySourceTags(sources: message.sources)
+            }
             if !legacyCitations.isEmpty { citationTagRow(legacyCitations) }
             ForEach(message.actions) { AgentReplyActionCard(messageID: message.id, action: $0) }
             if message.origin?.courseID != nil, let update = message.memoryUpdate, !update.memoryIDs.isEmpty {
                 AgentReplyMemoryUpdateTag(message: message, update: update).transition(WeiBeiTransition.floating)
             }
-            if message.origin?.courseID != nil, let update = message.profileUpdate, !update.entryIDs.isEmpty {
-                AgentReplyProfileUpdateTag(update: update).transition(WeiBeiTransition.floating)
+            if let courseID = message.origin?.courseID, let update = message.profileUpdate, !update.entryIDs.isEmpty {
+                AgentReplyProfileUpdateTag(courseID: courseID, update: update).transition(WeiBeiTransition.floating)
             }
             footerStatusRow
             if message.needsConnectionRecovery(isError: isFailureMessage, in: store) { AgentConnectionRecoveryView(failureKind: message.failureKind) }
         }
         .animation(reduceMotion ? nil : WeiBeiMotion.visibility(message.memoryUpdate != nil), value: message.memoryUpdate)
         .animation(reduceMotion ? nil : WeiBeiMotion.visibility(message.profileUpdate != nil), value: message.profileUpdate)
-    }
-
-    private var sourceTagRow: some View {
-        HStack(spacing: 6) {
-            if let first = message.sources.first {
-                let short = first.title.count > 18 ? String(first.title.prefix(16)) + "…" : first.title
-                let pos = first.positionLabel(language: store.interfaceLanguage)
-                let label = pos.map { "\(short) · \($0)" } ?? short
-                let detail = [first.title, pos, first.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-                let icon = first.kind == .discussion ? "bubble.left.and.bubble.right" : first.kind == .material ? "doc.text" : first.kind == .note ? "note.text" : "text.quote"
-                AgentTagChip(
-                    icon: icon, label: label, help: detail, accessibilityLabel: store.ui("打开原文：\(label)", "Open source: \(label)"),
-                    style: { h in (h ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk, WeiBeiTheme.paperInset.opacity(h ? 0.58 : 0.40), h ? WeiBeiTheme.accent.opacity(0.28) : WeiBeiTheme.hairline.opacity(0.40)) }
-                ) { activateSource(first) }
-            }
-            if message.sources.count > 1 {
-                let extra = message.sources.count - 1
-                AgentTagChip(
-                    label: "+\(extra)", help: store.ui("查看另外 \(extra) 个来源", "View \(extra) more sources"),
-                    accessibilityLabel: store.ui("展开另外 \(extra) 个来源", "Expand \(extra) more sources"),
-                    style: { _ in (WeiBeiTheme.secondaryInk, WeiBeiTheme.paperInset.opacity(0.48), WeiBeiTheme.hairline.opacity(0.42)) }
-                ) { ui.moreSources.toggle() }
-                    .weiBeiChoicePanel(isPresented: $ui.moreSources, width: 286) {
-                        ScrollView {
-                            AgentReplySourceList(sources: Array(message.sources.dropFirst())) {
-                                ui.moreSources = false
-                                activateSource($0)
-                            }
-                        }.frame(height: min(CGFloat(extra) * 58, 320)).padding(.vertical, 4)
-                    }
-            }
-        }.padding(.top, 2)
     }
 
     private func citationTagRow(_ citations: [AgentCitation]) -> some View {
@@ -2023,14 +2274,23 @@ private struct AgentReplyActionCard: View {
 }
 
 final class AgentMessageMarkdownMemo {
-    private var key: String?
+    private struct Input: Equatable {
+        let text: String
+        let sources: [AgentReplySource]
+        let language: WeiBeiInterfaceLanguage
+        let streaming: Bool
+    }
+
+    private var key: Input?
     private var display = "", finalized = ""
 
-    func outputs(text: String, sources: [AgentReplySource], language: WeiBeiInterfaceLanguage) -> (display: String, finalized: String) {
-        let nextKey = "\(language.rawValue)|\(sources.map(\.id.uuidString).joined(separator: ","))|\(text)"
+    func outputs(text: String, sources: [AgentReplySource], language: WeiBeiInterfaceLanguage, streaming: Bool = false) -> (display: String, finalized: String) {
+        // A source can gain a title or page while its identifier stays the same.
+        let nextKey = Input(text: text, sources: sources, language: language, streaming: streaming)
         if nextKey != key {
-            display = AgentCitationParser.parse(AgentReplySourceInlinePresentation(text: text, sources: sources, language: language).markdown).displayText
-            finalized = AgentChatKaTeXMarkdown.protectInlineMath(AgentChatKaTeXMarkdown.prepare(display))
+            let visible = AgentCitationMarkup.visibleText(text, streaming: streaming)
+            display = AgentReplySourceInlinePresentation(text: visible, sources: sources, language: language).markdown
+            finalized = AgentChatKaTeXMarkdown.formatted(display)
             key = nextKey
         }
         return (display, finalized)
@@ -2039,7 +2299,6 @@ final class AgentMessageMarkdownMemo {
 
 private enum AgentCitationParser {
     private static let regex = try? NSRegularExpression(pattern: #"\[(材料|笔记|选区|学习记录|学习记忆|会话|问答)[：:]\s*([^\]\n]{1,300})\]"#)
-    private static let trailingOpen = try? NSRegularExpression(pattern: #"\[(?:(?:材|材料|笔|笔记|选|选区|学|学习|学习记|学习记录|学习记忆|会|会话|问|问答)[：:]?[^\]\n]*)?$"#)
     private static let kindByToken: [String: AgentCitationKind] = [
         "学习记录": .learningRecord, "学习记忆": .learningMemory, "会话": .session, "问答": .discussion,
     ]
@@ -2047,11 +2306,7 @@ private enum AgentCitationParser {
     static func parse(_ text: String) -> (displayText: String, citations: [AgentCitation]) {
         guard let regex, text.contains("[") else { return (text, []) }
         let literals = MarkdownLiteralRanges.ranges(in: text)
-        var working = text
-        if let trailingOpen, let match = trailingOpen.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
-           !literals.contains(where: { NSIntersectionRange($0, match.range).length > 0 }), let range = Range(match.range, in: working) {
-            working = String(working[..<range.lowerBound])
-        }
+        let working = text
         let matches = regex.matches(in: working, range: NSRange(working.startIndex..., in: working)).filter { m in
             !literals.contains { NSIntersectionRange($0, m.range).length > 0 }
         }
@@ -2070,6 +2325,49 @@ private enum AgentCitationParser {
     }
 }
 
+struct AgentReplySourceTags: View {
+    @EnvironmentObject private var store: WorkspaceStore
+    @State private var moreSources = false
+    let sources: [AgentReplySource]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let first = sources.first {
+                let pos = first.positionLabel(language: store.interfaceLanguage)
+                let label = pos.map { "\(first.title) · \($0)" } ?? first.title
+                let detail = [first.title, pos, first.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+                let icon = first.kind == .discussion ? "bubble.left.and.bubble.right" : first.kind == .material ? "doc.text" : first.kind == .note ? "note.text" : "text.quote"
+                AgentTagChip(
+                    icon: icon, label: label, help: detail, accessibilityLabel: store.ui("打开原文：\(label)", "Open source: \(label)"),
+                    style: { h in (h ? WeiBeiTheme.accent : WeiBeiTheme.secondaryInk, WeiBeiTheme.paperInset.opacity(h ? 0.58 : 0.40), h ? WeiBeiTheme.accent.opacity(0.28) : WeiBeiTheme.hairline.opacity(0.40)) }
+                ) { activateSource(first) }
+                    .accessibilityIdentifier("chat-first-source")
+            }
+            if sources.count > 1 {
+                let extra = sources.count - 1
+                AgentTagChip(
+                    label: "+\(extra)", help: store.ui("查看另外 \(extra) 个来源", "View \(extra) more sources"),
+                    accessibilityLabel: store.ui("展开另外 \(extra) 个来源", "Expand \(extra) more sources"),
+                    style: { _ in (WeiBeiTheme.secondaryInk, WeiBeiTheme.paperInset.opacity(0.48), WeiBeiTheme.hairline.opacity(0.42)) }
+                ) { moreSources.toggle() }
+                    .fixedSize()
+                    .weiBeiChoicePanel(isPresented: $moreSources, width: 286) {
+                        ScrollView {
+                            AgentReplySourceList(sources: Array(sources.dropFirst())) {
+                                moreSources = false
+                                activateSource($0)
+                            }
+                        }.frame(height: min(CGFloat(extra) * 58, 320)).padding(.vertical, 4)
+                    }
+            }
+        }
+    }
+
+    private func activateSource(_ source: AgentReplySource) {
+        withAnimation(WeiBeiMotion.layout) { _ = store.openAgentReplySource(source) }
+    }
+}
+
 private struct AgentTagChip: View {
     var icon: String? = nil
     let label, help: String
@@ -2083,9 +2381,9 @@ private struct AgentTagChip: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 if let icon { Image(systemName: icon).weiBeiText(9.5, weight: .semibold) }
-                Text(label).weiBeiText(10.5, weight: .semibold).lineLimit(1)
+                Text(label).weiBeiText(10.5, weight: .semibold).lineLimit(1).truncationMode(.middle)
             }
-            .foregroundStyle(colors.fg).padding(.horizontal, 8).frame(height: 22)
+            .foregroundStyle(colors.fg).padding(.horizontal, 8).padding(.vertical, 2).frame(minHeight: 22)
             .background(colors.bg, in: shape).overlay { shape.strokeBorder(colors.border, lineWidth: 1) }
         }
         .buttonStyle(.plain).help(help).accessibilityLabel(Text(accessibilityLabel ?? help))
@@ -2160,7 +2458,7 @@ private struct AgentScrollDistanceProbe: NSViewRepresentable {
             removeObservers()
             guard window != nil, let sv = enclosingScrollView else { return }
             sv.contentView.postsBoundsChangedNotifications = true
-            let add: (Notification.Name, Any?, @escaping (ProbeView) -> Void) -> NSObjectProtocol = { name, obj, fn in
+            let add: (Notification.Name, Any?, @escaping (ProbeView) -> Void) -> NSObjectProtocol = { [weak self] name, obj, fn in
                 NotificationCenter.default.addObserver(forName: name, object: obj, queue: .main) { [weak self] _ in if let self { fn(self) } }
             }
             observers = [
@@ -2204,7 +2502,6 @@ private struct AgentMessageMarkdownText: View {
     @EnvironmentObject private var store: WorkspaceStore
     @Environment(\.weiBeiTextScale) private var textScale
     var text: String
-    var rendersRichMarkdown: Bool
     var compact = false, isChatWideTypography = false, isStreaming = false
     var messageID: UUID? = nil
     var sources: [AgentReplySource] = []
@@ -2217,21 +2514,13 @@ private struct AgentMessageMarkdownText: View {
 #endif
 
     var body: some View {
-        let plain = Text((try? AttributedString(markdown: text)) ?? AttributedString(text))
-            .weiBeiText(compact ? AgentChatLayoutMetrics.floatingUserFontSize : 14.5)
-            .lineSpacing(compact ? 4.2 : 4.5).foregroundStyle(WeiBeiTheme.ink)
-            .fixedSize(horizontal: false, vertical: true).textSelection(.disabled)
 #if targetEnvironment(macCatalyst)
-        let fontSize = (compact ? AgentChatLayoutMetrics.floatingBodyFontSize : (isChatWideTypography ? 16 : 14)) * textScale
-        Group {
-            if rendersRichMarkdown {
-                CatalystRichAnswer(
-                    markdown: markdownMemo.outputs(text: text, sources: sources, language: store.interfaceLanguage).finalized,
-                    fontSize: fontSize, appearanceMode: store.appearanceMode, messageID: messageID, contentBlocks: contentBlocks, openLink: openLink
-                )
-            } else { plain }
-        }
-        .frame(maxWidth: rendersRichMarkdown ? .infinity : nil, alignment: .leading)
+        let fontSize = (compact ? AgentChatLayoutMetrics.floatingBodyFontSize : (isChatWideTypography ? 16 : 15)) * textScale
+        CatalystRichAnswer(
+            markdown: markdownMemo.outputs(text: text, sources: sources, language: store.interfaceLanguage, streaming: isStreaming).finalized,
+            fontSize: fontSize, appearanceMode: store.appearanceMode, messageID: messageID, contentBlocks: contentBlocks, openLink: openLink
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
         .weiBeiChoicePanel(isPresented: Binding(get: { expandedSourceURL != nil }, set: { if !$0 { expandedSourceURL = nil } }), width: 286) {
             AgentReplySourceList(sources: expandedSourceURL.flatMap(sourcePresentation.additionalSources(for:)) ?? []) {
                 expandedSourceURL = nil
@@ -2239,7 +2528,9 @@ private struct AgentMessageMarkdownText: View {
             }.padding(.vertical, 4)
         }
 #else
-        plain.frame(maxWidth: rendersRichMarkdown ? .infinity : nil, alignment: .leading)
+        Text(verbatim: text).weiBeiText(compact ? AgentChatLayoutMetrics.floatingBodyFontSize : 15)
+            .lineSpacing(5).foregroundStyle(WeiBeiTheme.ink).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
 #endif
     }
 
@@ -2247,14 +2538,20 @@ private struct AgentMessageMarkdownText: View {
     private func openLink(_ url: URL) {
         if let source = sourcePresentation.source(for: url) { onActivateSource(source) }
         else if !sourcePresentation.additionalSources(for: url).isEmpty { expandedSourceURL = url.absoluteString }
-        else if url.scheme == "weibei-note" { store.openOrCreateWikiNote(title: String(url.absoluteString.dropFirst(12)).removingPercentEncoding ?? url.path) }
-        else if url.scheme == "weibei-source" { store.openSourceReference(String(url.absoluteString.dropFirst(14)).removingPercentEncoding ?? url.path) }
+        else if url.scheme == "weibei-note" { store.openOrCreateWikiNote(title: String(url.absoluteString.dropFirst("weibei-note:".count)).removingPercentEncoding ?? url.path) }
+        else if url.scheme == "weibei-source" || url.scheme == "weibei-source-group" { store.openSourceReference(url) }
         else if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { UIApplication.shared.open(url, options: [:], completionHandler: nil) }
         else {
             let handler = MarkdownImageSchemeHandler()
             handler.update(markdownBaseURLString: store.currentMarkdownBaseURL?.absoluteString ?? "", attachmentDirectory: store.currentAttachmentDirectory,
                            appearanceMode: store.appearanceMode, interfaceLanguage: store.interfaceLanguage)
-            if let imageURL = handler.validatedLocalImageURL(source: url.absoluteString) { _ = CatalystDesktopWindow.shared.open(imageURL) }
+            Task { @MainActor in
+                if let imageURL = await handler.validatedLocalImageURL(source: url.absoluteString) {
+                    _ = CatalystDesktopWindow.shared.open(imageURL)
+                } else {
+                    store.showTransientNoteStatus(store.ui("图片无法读取，请检查文件位置。", "The image could not be read. Check its location."))
+                }
+            }
         }
     }
 #endif
@@ -2270,7 +2567,7 @@ private struct AgentLiveResponse: View {
             AgentThinkingIndicator(activityText: streaming.activityText, chatWideTypography: isChatWideTypography, compact: compact)
                 .id(compact ? "selection-float-thinking" : "agent-thinking").padding(.vertical, compact ? 4 : 0)
         } else {
-            AgentMessageMarkdownText(text: streaming.text, rendersRichMarkdown: true, compact: compact, isChatWideTypography: isChatWideTypography, isStreaming: true)
+            AgentMessageMarkdownText(text: streaming.text, compact: compact, isChatWideTypography: isChatWideTypography, isStreaming: true)
                 .padding(.vertical, compact ? 0 : 10).padding(.leading, compact ? 0 : 20).padding(.trailing, compact ? 0 : 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onAppear { WeiBeiPerf.event("agent.mdrow", extra: "where=liveRow textlen=\(streaming.text.count) compact=\(compact ? 1 : 0)") }

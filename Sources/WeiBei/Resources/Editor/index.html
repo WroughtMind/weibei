@@ -230,8 +230,8 @@
       overflow: auto;
       scrollbar-width: thin;
       scrollbar-color: transparent transparent;
-      padding: calc(28px + env(safe-area-inset-top)) 34px 64px;
-      scroll-padding-top: env(safe-area-inset-top);
+      padding: max(calc(28px + env(safe-area-inset-top)), var(--weibei-document-top, 0px)) 34px 64px;
+      scroll-padding-top: max(env(safe-area-inset-top), var(--weibei-document-top, 0px));
       background: transparent;
     }
 
@@ -1325,7 +1325,13 @@
     :root[data-weibei-glass] .weibei-slash-menu { -webkit-backdrop-filter: blur(10px) saturate(120%); backdrop-filter: blur(10px) saturate(120%); }
     .weibei-line-plus { position: fixed; z-index: 110; width: 24px; height: 24px; transform: translateY(-50%); padding: 0; color: var(--faint); background: transparent; border: 0; border-radius: 4px; font: 17px/24px -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; }
     .weibei-line-plus:hover, .weibei-line-plus:focus-visible { color: var(--ink); background: color-mix(in srgb, var(--paper-raised) 72%, transparent); outline: none; }
-    .weibei-table-toolbar { position: fixed; z-index: 115; display: flex; gap: 2px; padding: 3px; color: var(--floating-ink); background: var(--floating-surface); border: 1px solid var(--floating-line); border-radius: 7px; box-shadow: var(--floating-toolbar-shadow); opacity: 0; pointer-events: none; transition: var(--editor-reduced-opacity, opacity var(--duration-sm-exit) var(--ease-in)); }
+    .weibei-table-menu {
+      position: fixed; z-index: 115; width: 26px; height: 26px; transform: translateY(-50%);
+      padding: 0; color: var(--floating-muted); background: transparent; border: 0;
+      border-radius: 6px; font: 600 15px/26px -apple-system, sans-serif; cursor: pointer;
+    }
+    .weibei-table-menu:is(:hover,:focus-visible,[aria-expanded="true"]) { color: var(--ink); background: var(--floating-line); }
+    .weibei-table-toolbar { flex-wrap: wrap; max-width: calc(100vw - 16px); box-sizing: border-box; position: fixed; z-index: 115; display: flex; gap: 2px; padding: 3px; color: var(--floating-ink); background: var(--floating-surface); border: 1px solid var(--floating-line); border-radius: 7px; box-shadow: var(--floating-toolbar-shadow); opacity: 0; pointer-events: none; transition: var(--editor-reduced-opacity, opacity var(--duration-sm-exit) var(--ease-in)); }
     .weibei-table-toolbar[data-state="open"] { opacity: 1; pointer-events: auto; transition: var(--editor-reduced-opacity, opacity var(--duration-sm) var(--ease-out)); }
     .weibei-table-toolbar button { min-width: 34px; height: 22px; padding: 0 6px; color: var(--floating-muted); background: transparent; border: 0; border-radius: 4px; font: 11px/22px -apple-system, BlinkMacSystemFont, sans-serif; }
     .weibei-table-toolbar button:hover, .weibei-table-toolbar button:focus-visible { color: var(--floating-ink); background: color-mix(in srgb, var(--floating-line) 25%, transparent); outline: none; }
@@ -1338,7 +1344,10 @@
     .weibei-slash-error { margin: 3px 4px 5px; padding: 6px 7px; color: var(--default-accent); background: var(--default-accent-soft); border-radius: 5px; font-size: 11px; }
     .weibei-editor-notice { position: fixed; z-index: 130; top: 14px; left: 50%; transform: translateX(-50%); max-width: min(420px, calc(100vw - 32px)); box-sizing: border-box; padding: 8px 12px; color: var(--floating-ink); background: var(--floating-surface); border: 1px solid var(--floating-line); border-radius: 8px; box-shadow: var(--floating-menu-shadow); font: 12px/1.5 -apple-system, BlinkMacSystemFont, "Songti SC", serif; }
     :root[data-weibei-glass] .weibei-editor-notice { -webkit-backdrop-filter: blur(10px) saturate(120%); backdrop-filter: blur(10px) saturate(120%); }
-    .weibei-slash-table-panel { position: fixed; z-index: 121; width: 164px; box-sizing: border-box; padding: 8px; color: var(--floating-ink); background: var(--floating-surface); border: 1px solid var(--floating-line); border-radius: 9px; box-shadow: var(--floating-menu-shadow); }
+    .weibei-slash-menu { max-width: calc(100vw - 16px); }
+    .weibei-slash-menu[data-table-stack] :is(.weibei-slash-group,.weibei-slash-command:not(#weibei-slash-command-table),.weibei-slash-section:not(:has(#weibei-slash-command-table))) { display: none; }
+    .weibei-slash-menu[data-table-stack] .weibei-slash-command-button::before { content: '‹  '; }
+    .weibei-slash-table-panel { max-height: calc(100vh - 16px); overflow: auto; position: fixed; z-index: 121; width: 164px; box-sizing: border-box; padding: 8px; color: var(--floating-ink); background: var(--floating-surface); border: 1px solid var(--floating-line); border-radius: 9px; box-shadow: var(--floating-menu-shadow); }
     :root[data-weibei-glass] .weibei-table-toolbar,
     :root[data-weibei-glass] .weibei-slash-table-panel { -webkit-backdrop-filter: blur(10px) saturate(120%); backdrop-filter: blur(10px) saturate(120%); }
     .weibei-slash-stepper { display: grid; grid-template-columns: minmax(24px, 1fr) 28px 38px 28px; align-items: center; gap: 4px; width: 100%; min-height: 34px; box-sizing: border-box; padding: 0 4px; color: var(--floating-muted); font-size: 12px; border-radius: 6px; }
@@ -1461,7 +1470,7 @@
       --weibei-writing-font: "Mplus1p", sans-serif;
     }
     body[data-editable="true"] #editor {
-      padding: calc(36px + env(safe-area-inset-top)) 36px 64px;
+      padding: max(calc(36px + env(safe-area-inset-top)), var(--weibei-document-top, 0px)) 36px 64px;
     }
     body[data-editable="true"] :is(.milkdown, #frontmatter-panel, .editor-status) {
       box-sizing: border-box;
@@ -1553,6 +1562,52 @@
     body:is([data-editable="true"], [data-weibei-note-pdf="true"]) .ProseMirror h4 { font-size: 1.25rem; }
     body:is([data-editable="true"], [data-weibei-note-pdf="true"]) .ProseMirror h5 { font-size: 1.15rem; }
     body:is([data-editable="true"], [data-weibei-note-pdf="true"]) .ProseMirror blockquote:not(.weibei-callout) { margin-left: 1rem; margin-right: 0; padding: .5em; }
+  </style>
+  <style media="screen">
+    body:not([data-weibei-note-pdf="true"]) .ProseMirror :is(h1,h2,h3,h4,h5,h6) {
+      line-break: strict;
+      text-wrap: balance;
+      overflow-wrap: anywhere;
+      text-align: start;
+    }
+    /* In a split pane, scale the title hierarchy with the available measure.
+       Keep body text tied to the reader's font preference and print styles independent. */
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror h1 {
+      font-size: clamp(1.85rem, 1rem + 4vw, 3rem); line-height: 1.34; margin-bottom: 1.05rem;
+    }
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror > h1:first-child {
+      margin-top: clamp(0.75rem, 5vw - 0.25rem, 2.75rem);
+    }
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror h2 {
+      font-size: clamp(1.4rem, 1.1rem + 1.5vw, 1.8rem); line-height: 1.4; margin-bottom: 0.75rem;
+    }
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror h3 { font-size: clamp(1.22rem, 1rem + 1.15vw, 1.6rem); }
+    body[data-editable="true"]:not([data-weibei-note-pdf="true"]) .ProseMirror h4 { font-size: clamp(1.15rem, 1rem + 0.8vw, 1.4rem); }
+    /* The edit view wraps a resizable table. Only that wrapper scrolls.
+       The reader has no wrapper and scrolls the table itself. */
+    body[data-editable="true"] .ProseMirror .tableWrapper {
+      max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; margin: 0 0 1.25rem;
+    }
+    body[data-editable="true"] .ProseMirror .tableWrapper > table {
+      display: table; width: 100%; max-width: none; margin: 0;
+    }
+    body:not([data-weibei-note-pdf="true"]) .ProseMirror :is(th,td) { min-width: 6.5em; }
+    body:not([data-weibei-note-pdf="true"]) .ProseMirror :is(th,td),
+    body:not([data-weibei-note-pdf="true"]) .ProseMirror :is(th,td) > p {
+      text-align: start; word-break: normal; overflow-wrap: break-word;
+    }
+    body:not([data-weibei-note-pdf="true"]) .ProseMirror :is(.weibei-math-block,.tableWrapper,table)::-webkit-scrollbar {
+      height: 6px;
+    }
+    body:not([data-weibei-note-pdf="true"]) .ProseMirror :is(.weibei-math-block,.tableWrapper,table)::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--ink) 25%, transparent); border: 0; border-radius: 3px;
+    }
+    body:not([data-weibei-note-pdf="true"]) .ProseMirror :is(.weibei-math-block,.tableWrapper,table):hover::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--ink) 46%, transparent);
+    }
+    body:not([data-weibei-note-pdf="true"]) .weibei-math-block .katex-display {
+      min-width: max-content;
+    }
   </style>
 </head>
 <body>

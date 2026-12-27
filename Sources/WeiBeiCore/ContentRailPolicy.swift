@@ -3,6 +3,14 @@ import Foundation
 public enum ContentRailPresentation: Equatable, Sendable { case railOnly, content }
 
 public enum ContentRailPolicy {
+    /// Once pressed, a compressed rail moves by the normal full-size tick interval.
+    public static let tickSpacing: CGFloat = 11
+    public static func scrubIndex(start: Int, translation: CGFloat, count: Int) -> Int? {
+        guard count > 0, translation.isFinite else { return nil }
+        let offset = Int((translation / tickSpacing).rounded())
+        return min(max(0, start + offset), count - 1)
+    }
+
     public static let dormantWidth: CGFloat = 28, magneticSnapDistance: CGFloat = 10
     public static let railOnlyThreshold: CGFloat = dormantWidth + magneticSnapDistance, snapThreshold: CGFloat = railOnlyThreshold
     public static let readableWidth: CGFloat = 240, defaultReadableWidth: CGFloat = 420

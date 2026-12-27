@@ -130,9 +130,20 @@ final class LibraryBootstrapSafetyTests: XCTestCase {
         withIsolatedWorkspaceOverride(workspace) { store.bootstrapDefaultLibraryIfNeeded() }
         XCTAssertTrue(store.needsInitialLibrarySetup)
         XCTAssertEqual(store.importantOperationNotice, .defaultLibraryBootstrapFailed)
-
+        store.paneState.setDocumentPanes(reader: false, agent: false, notes: false)
+        let failure = try XCTUnwrap(store.launcherLibraryFailure)
+        // The provisional root can still roll back if the workspace cannot be saved.
         let selected = base.appendingPathComponent("选择的位置", isDirectory: true)
         try FileManager.default.createDirectory(at: selected, withIntermediateDirectories: true)
+        store.courseLibraryRootURL = selected
+        XCTAssertFalse(store.needsInitialLibrarySetup)
+        XCTAssertEqual(store.launcherLibraryFailure, failure)
+        store.showReader = true
+        XCTAssertNil(store.launcherLibraryFailure)
+        XCTAssertEqual(store.importantOperationError, failure)
+        store.showReader = false
+        store.courseLibraryRootURL = nil
+
         let unrelated = selected.appendingPathComponent("保留.txt")
         try original.write(to: unrelated)
         try store.waitForCourseFileOperation { try await store.placeLibrary(at: selected) }

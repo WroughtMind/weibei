@@ -40,7 +40,7 @@ save_evidence() {
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/connection-cards.png" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/confirmed-import.png" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/contextual-pickers.png" \
-    "${CHECK_SUPPORT:-$CHECK_DIR}/Results/selection-rich-answer-11pt.png" \
+    "${CHECK_SUPPORT:-$CHECK_DIR}/Results/selection-rich-answer.png" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/floating-rich-diagnostic.json" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/reasoning-composer.png" \
     "${CHECK_SUPPORT:-$CHECK_DIR}/Results/composer-prediction.png" \
@@ -203,26 +203,26 @@ required_business_checks = {
     'note_pdf_export_keeps_note_selection', 'note_pdf_export_saves_preview_to_disk',
     'waiting_status_not_clipped', 'return_clears_original_composer',
     'status_disappears_at_first_text', 'original_http_agent_tools_and_uikit_stream',
-    'composer_prediction_enabled_by_default', 'composer_prediction_fills_draft_without_sending',
+    'composer_prediction_enabled_by_default', 'single_pass_to_focused_composer', 'composer_prediction_fills_draft_without_sending',
     'original_source_navigation', 'original_attachment_loader',
     'image_mounted_in_visible_message', 'original_answer_to_note',
     'selection_chat_composers_and_citation', 'stop_preserves_received_text',
     'divider_batches_widths_and_reflows_during_drag',
     'conversation_appearance_and_scale_after_resize',
     'history_and_long_answer_through_original_messages',
-    'floating_11pt_math_diagram_and_layout',
+    'floating_math_diagram_and_layout',
     'divider_interface_language_updates',
 }
 # Require all baseline, floating, language, import, and connection gates; verify() above
 # rejects failures in additional gates as well.
 assert required_business_checks <= business['checks'].keys(), business
-assert business['floating_rich_answer']['body_font_size_pt'] == 11, business
+assert business['floating_rich_answer']['body_font_size_pt'] == 13.5, business
 assert business['floating_rich_answer']['math_images'] == 2, business
 shutil.copy2(business_path, evidence / 'ci-business.json')
 shutil.copy2(support / 'Results/workspace.png', evidence / 'ci-business-window.png')
-for filename in ['onboarding-library-failure.png', 'onboarding-library-recovered.png', 'onboarding-chat-credentials.png', 'onboarding-chat-rejected.png', 'onboarding-chat-models.png', 'onboarding-chat-ready.png', 'selection-composers.png', 'selection-discussion.png', 'selection-capsule-main.png', 'selection-capsule-floating.png', 'connection-cards.png', 'confirmed-import.png', 'selection-rich-answer-11pt.png', 'reasoning-composer.png', 'toolbar-navigation.png', 'toolbar-panes.png', 'toolbar-actions.png']:
+for filename in ['onboarding-library-failure.png', 'onboarding-library-recovered.png', 'onboarding-chat-credentials.png', 'onboarding-chat-rejected.png', 'onboarding-chat-models.png', 'onboarding-chat-ready.png', 'selection-composers.png', 'selection-discussion.png', 'selection-capsule-main.png', 'selection-capsule-floating.png', 'connection-cards.png', 'confirmed-import.png', 'selection-rich-answer.png', 'reasoning-composer.png', 'toolbar-navigation.png', 'toolbar-panes.png', 'toolbar-actions.png']:
     shutil.copy2(support / 'Results' / filename, evidence / ('ci-' + filename))
-print(f"{len(conversation['checks']) if conversation else 0} 项会话检查与 {len(business['checks'])} 项原业务保存重开检查通过；含选区胶囊、浮窗 11pt 公式与图示、原生工具栏、选区双输入框与引用定位，不替代鼠标、输入法及触控板体验验收。")
+print(f"{len(conversation['checks']) if conversation else 0} 项会话检查与 {len(business['checks'])} 项原业务保存重开检查通过；含选区胶囊、浮窗 13.5pt 公式与图示、原生工具栏、选区双输入框与引用定位，不替代鼠标、输入法及触控板体验验收。")
 if scenario == 'business':
     print('业务定向诊断通过；不替代完整合并检查。')
     sys.exit(0)

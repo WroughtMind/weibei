@@ -252,7 +252,10 @@ final class ContextualListReturnTests: XCTestCase {
         XCTAssertTrue(store.notePickerPresented)
         XCTAssertEqual(store.activeNoteItem?.id, noteB.id)
         XCTAssertEqual(store.noteText, "选择器打开前的编辑内容")
-        store.notePickerPresented = false
+        store.closeContextualBrowser(.note)
+        XCTAssertFalse(store.notePickerPresented)
+        XCTAssertEqual(store.focusedPane, .notes)
+        XCTAssertEqual(store.noteText, "选择器打开前的编辑内容")
         XCTAssertEqual(store.activeNoteItem?.id, noteB.id)
         XCTAssertEqual(store.selectedMaterialItem?.id, material.id, "回到笔记列表不应清掉资料选择")
     }
@@ -269,7 +272,9 @@ final class ContextualListReturnTests: XCTestCase {
         XCTAssertTrue(store.materialPickerPresented)
         XCTAssertEqual(store.selectedMaterialItem?.id, material.id)
         XCTAssertFalse(store.canSearchCurrentDocument)
-        store.materialPickerPresented = false
+        store.closeContextualBrowser(.material)
+        XCTAssertFalse(store.materialPickerPresented)
+        XCTAssertEqual(store.focusedPane, .reader)
         XCTAssertEqual(store.readerPageIndex, 7)
         XCTAssertEqual(store.readerLocationID, "chapter-two")
         XCTAssertEqual(store.activeNoteItem?.id, noteB.id)

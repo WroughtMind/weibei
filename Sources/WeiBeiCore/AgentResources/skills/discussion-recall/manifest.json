@@ -1,8 +1,8 @@
 {
   "id": "discussion-recall",
   "name": "历史讨论回顾与纠错",
-  "version": "1.0.0",
-  "description": "回顾之前的问答、核对谁说过什么、综合讨论结论或处理前后矛盾；读取真实消息和后续修正，不凭模糊记忆认错或归因。",
+  "version": "1.0.1",
+  "description": "在当前上下文不足、回顾其他会话或核对原话时，查阅实际消息和后续修正。普通追问直接承接上文。",
   "modelInvocable": true,
   "userInvocable": true,
   "tools": [

@@ -2106,6 +2106,9 @@ enum CourseProjectRootSelfCheck {
             try check(sealedAfterCrash.portableExport != nil, "workspace 保存前后崩溃窗口暴露了普通 manifest")
         }
         let recoveredCrashStore = makeStore(fixture: fixture, workspaceDirectory: crashWorkspace)
+        let recovery = try require(recoveredCrashStore.pendingCourseRecovery, "重开后没有异步核对未消费的导出封印")
+        try check(recoveredCrashStore.courseRootURL(for: courseA) == nil, "核验完成前不得暴露导入的课程目录")
+        try recoveredCrashStore.waitForCourseFileOperation { await recovery.value }
         let recoveredCrashManifest = try CourseProjectManifest.read(from: importedCrash.courseRoot.appendingPathComponent(".weibei/course.json"))
         try check(
             recoveredCrashStore.course(withID: courseA) != nil
@@ -2326,7 +2329,10 @@ enum CourseProjectRootSelfCheck {
         store = nil
 
         store = makeStore(fixture: fixture)
-        try check(store?.retryWorkspaceSave() == true, "重试没有重读课程文件夹并保存本机投影")
+        if let store {
+            let saved = try store.waitForCourseFileOperation { await store.retryWorkspaceSave() }
+            try check(saved, "重试没有重读课程文件夹并保存本机投影")
+        } else { throw CheckError.failed("重试前没有重新打开工作区") }
         try check(
             store?.course(withID: courseID)?.title == "课程文件夹标题"
                 && store?.importedItems.first(where: { $0.url?.canonicalFileURL == extraFile.canonicalFileURL })?.id == extraItem.id,

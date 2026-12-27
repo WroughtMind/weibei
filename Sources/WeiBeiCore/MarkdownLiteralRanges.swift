@@ -3,8 +3,23 @@ import Markdown
 
 /// Source ranges whose spelling must survive display-only prose cleanup.
 public enum AgentCitationMarkup {
+    private static let referenceLimit = 300
+    private static let partialReference = try? NSRegularExpression(
+        pattern: #"\[(?:材料|笔记|选区|学习记录|学习记忆|会话|问答)[：:][^\]\n]{0,\#(referenceLimit)}\z"#
+    )
+
+    public static func visibleText(_ text: String, streaming: Bool) -> String {
+        guard streaming else { return text }
+        // Only a trailing reference can be incomplete. Match ICU's scalar count, including emoji.
+        let tail = text.unicodeScalars.suffix(referenceLimit + "[学习记录：".unicodeScalars.count)
+        guard tail.contains("["), let match = partialReference?.firstMatch(in: text, range: NSRange(tail.startIndex..., in: text)),
+              let range = Range(match.range, in: text),
+              !MarkdownLiteralRanges.ranges(in: text).contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { return text }
+        return String(text[..<range.lowerBound])
+    }
+
     private static let regex = try? NSRegularExpression(
-        pattern: #"\[(材料|笔记|选区|学习记录|学习记忆|会话|问答)[：:]\s*([^\]\n]{1,300})\]"#
+        pattern: #"\[(材料|笔记|选区|学习记录|学习记忆|会话|问答)[：:]\s*([^\]\n]{1,\#(referenceLimit)})\]"#
     )
 
     public static func displayText(from text: String) -> String {

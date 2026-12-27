@@ -15,11 +15,15 @@ struct NotePDFExportMenuItem: View {
 
 struct NotePDFExportView: View {
     private enum Section: CaseIterable { case style, page }
-    private struct Rendered { let options: NotePDFOptions, file: ExportFile, document: PDFDocument }
+    private struct Rendered {
+        let options: NotePDFOptions, file: ExportFile, document: PDFDocument
+        let issues: [NotePDFRenderer.Issue]
+    }
     private struct RenderRequest: Equatable { let options: NotePDFOptions, retry: Int }
     private struct UIState {
         var source: NotePDFSource?, rendered: Rendered?, section: Section = .style, showsLayoutOptions = false
         var showsFileExporter = false, renderError: String?, saveError = false, retry = 0
+        var jump: NotePDFJump?
     }
 
     @EnvironmentObject private var store: WorkspaceStore
@@ -84,24 +88,68 @@ struct NotePDFExportView: View {
     private var previewColumn: some View {
         VStack(spacing: 0) {
             ZStack {
-                if let rendered = ui.rendered { NotePDFPreview(document: rendered.document) }
+                if let rendered = ui.rendered { NotePDFPreview(document: rendered.document, jump: ui.jump) }
                 if let renderError = ui.renderError {
                     VStack(spacing: 10) {
                         Text(renderError).weiBeiText(13).multilineTextAlignment(.center).accessibilityIdentifier("note-pdf-render-error")
-                        Button(store.ui("重试", "Try Again")) { ui.retry += 1 }.buttonStyle(WeiBeiDialogButtonStyle(prominence: .secondary))
+                        Button(store.ui("重试", "Try Again"), action: refreshPreview).buttonStyle(WeiBeiDialogButtonStyle(prominence: .secondary))
                     }.padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).padding(12)
                 } else if ui.rendered == nil { ProgressView(store.ui("正在排版…", "Preparing PDF…")).controlSize(.small) }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             Group {
                 if let rendered = ui.rendered, ui.renderError == nil, canSave {
                     let count = rendered.document.pageCount
-                    Text(store.ui("\(count) 页", count == 1 ? "1 page" : "\(count) pages"))
-                        .weiBeiText(12).monospacedDigit().foregroundStyle(WeiBeiTheme.secondaryInk).accessibilityIdentifier("note-pdf-page-count")
+                    HStack(spacing: 12) {
+                        Text(store.ui("\(count) 页", count == 1 ? "1 page" : "\(count) pages"))
+                            .weiBeiText(12).monospacedDigit().foregroundStyle(WeiBeiTheme.secondaryInk).accessibilityIdentifier("note-pdf-page-count")
+                        if !rendered.issues.isEmpty {
+                            issueMenu(rendered.issues)
+                            Button(action: refreshPreview) { Image(systemName: "arrow.clockwise") }
+                                .buttonStyle(WeiBeiIconButtonStyle(active: false, size: 24))
+                                .accessibilityLabel(store.ui("重新读取笔记并更新预览", "Reload note and refresh preview"))
+                                .help(store.ui("重新读取笔记并更新预览", "Reload note and refresh preview"))
+                        }
+                    }.padding(.horizontal, 8)
                 } else if ui.rendered != nil, ui.renderError == nil {
                     ProgressView(store.ui("正在更新预览…", "Updating Preview…")).controlSize(.small).labelsHidden().accessibilityLabel(store.ui("正在更新预览", "Updating Preview"))
                 } else { Color.clear.accessibilityHidden(true) }
             }.frame(height: 28)
         }.background(WeiBeiTheme.paperInset.opacity(0.48)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func refreshPreview() {
+        ui.source = nil
+        ui.rendered = nil
+        ui.jump = nil
+        ui.retry += 1
+    }
+
+    private func issueMenu(_ issues: [NotePDFRenderer.Issue]) -> some View {
+        let grouped = Dictionary(grouping: issues, by: { $0 })
+        return Menu {
+            ForEach(grouped.keys.sorted { ($0.page, $0.kind.rawValue) < ($1.page, $1.kind.rawValue) }, id: \.self) { issue in
+                let count = grouped[issue]?.count ?? 1
+                let page = issue.page + 1
+                let label = switch issue.kind {
+                case .image: store.ui("图片未找到", "Missing image")
+                case .diagram: store.ui("图示渲染失败", "Diagram failed to render")
+                case .math: store.ui("公式渲染失败", "Formula failed to render")
+                case .tallRow: store.ui("表格行高超过一页，请检查分页", "Tall table row. Check the page break")
+                case .table: store.ui("宽表格，建议横向或更大纸张", "Wide table. Try landscape or larger paper")
+                }
+                let detail = label + (count > 1 ? " × \(count)" : "")
+                Button(store.ui("第 \(page) 页 · \(detail)", "Page \(page) · \(detail)")) {
+                    ui.jump = NotePDFJump(page: issue.page)
+                }
+            }
+        } label: {
+            let missing = issues.filter { $0.kind == .image }.count
+            let title = missing == issues.count
+                ? store.ui("缺少 \(missing) 张图片", "\(missing) missing image\(missing == 1 ? "" : "s")")
+                : store.ui("\(issues.count) 处需核对", "\(issues.count) items to review")
+            Label(title, systemImage: "exclamationmark.triangle").weiBeiText(12).foregroundStyle(WeiBeiTheme.accent)
+        }
+        .fixedSize().accessibilityIdentifier("note-pdf-issues")
     }
 
     private var inspector: some View {
@@ -255,10 +303,11 @@ struct NotePDFExportView: View {
                 try Task.checkCancellation()
                 ui.source = note
             }
-            let data = try await NotePDFRenderer().render(note, options: current, language: store.interfaceLanguage)
+            let result = try await NotePDFRenderer().render(note, options: current, language: store.interfaceLanguage)
             try Task.checkCancellation()
-            guard let doc = PDFDocument(data: data), doc.pageCount > 0 else { throw NotePDFRenderer.Failure.page }
-            ui.rendered = Rendered(options: current, file: ExportFile(data: data), document: doc)
+            guard let doc = PDFDocument(data: result.data), doc.pageCount > 0 else { throw NotePDFRenderer.Failure.page }
+            ui.jump = nil
+            ui.rendered = Rendered(options: current, file: ExportFile(data: result.data), document: doc, issues: result.issues)
         } catch {
             guard !Task.isCancelled else { return }
             ui.renderError = ui.source == nil
@@ -311,24 +360,33 @@ private struct ExportFile: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
 
+private struct NotePDFJump { let id = UUID(), page: Int }
+
 private struct NotePDFPreview: ReaderPlatformRepresentable {
     typealias Coordinator = Void
     let document: PDFDocument
+    let jump: NotePDFJump?
     func makePlatformView(context: Context) -> NotePDFPageView {
         let view = NotePDFPageView()
         (view.displayMode, view.displaysPageBreaks, view.backgroundColor) = (.singlePageContinuous, true, .clear)
         return view
     }
     func updatePlatformView(_ view: NotePDFPageView, context: Context) {
-        guard view.document !== document else { return }
-        let index = view.currentPage.flatMap { view.document?.index(for: $0) } ?? 0
-        view.document = document
-        view.fitPage(reset: true)
-        if index > 0, let page = document.page(at: min(index, document.pageCount - 1)) { view.go(to: page) }
+        if view.document !== document {
+            let index = view.currentPage.flatMap { view.document?.index(for: $0) } ?? 0
+            view.document = document
+            view.fitPage(reset: true)
+            if index > 0, let page = document.page(at: min(index, document.pageCount - 1)) { view.go(to: page) }
+        }
+        if let jump, view.lastJump != jump.id, let page = document.page(at: jump.page) {
+            view.lastJump = jump.id
+            view.go(to: page)
+        }
     }
 }
 
 private final class NotePDFPageView: PDFView {
+    var lastJump: UUID?
     private var lastFit: CGFloat?
 #if targetEnvironment(macCatalyst)
     override func layoutSubviews() {

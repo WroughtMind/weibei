@@ -4,14 +4,32 @@ import WeiBeiCore
 
 @MainActor
 final class LabMessage {
-    enum State: String { case complete, streaming, stopped }
+    enum State: String {
+        case complete, streaming, stopped
+
+        init(_ state: AgentReplyCompletionState) {
+            switch state {
+            case .generating: self = .streaming
+            case .completed: self = .complete
+            case .interrupted: self = .stopped
+            }
+        }
+    }
     let id: String, author: String, markdownMemo = AgentMessageMarkdownMemo()
     var markdown: String, revision = 0, displayedRevision = -1, parsedRevision = -1, preparedTheme = -1
-    var state: State = .complete { didSet { if (oldValue == .streaming) != (state == .streaming) { revision += 1 } } }
+    var state: State = .complete { didSet { if oldValue != state { revision += 1 } } }
     var blocks: [PreparedBlock] = [], original: AgentMessage?, parsed: MarkdownParser.ParseResult?, auxiliaryHeight: CGFloat = 32
     var copyableMarkdown: String {
         let raw = original?.text ?? markdown
-        return original?.role == .user ? raw : AgentCitationMarkup.displayText(from: raw)
+        return original?.role == .user ? raw : AgentCitationMarkup.visibleText(raw, streaming: state == .streaming)
+    }
+    var copyableText: String {
+        guard original?.role != .user else { return copyableMarkdown }
+        let text = blocks.compactMap { block -> String? in
+            if case .workspaceAttachment = block.kind { return nil }
+            return block.node.chatText
+        }.joined(separator: "\n\n")
+        return text.isEmpty ? copyableMarkdown : text
     }
     init(id: String = UUID().uuidString, author: String, markdown: String) {
         (self.id, self.author, self.markdown) = (id, author, markdown)
@@ -19,6 +37,75 @@ final class LabMessage {
     func append(_ text: String) {
         markdown += text
         revision += 1
+    }
+}
+
+private extension Array where Element == MarkdownInlineNode {
+    var chatText: String {
+        map { node in
+            switch node {
+            case let .text(text), let .code(text), let .html(text): text
+            case let .math(text, _): "$\(text)$"
+            case .softBreak, .lineBreak: "\n"
+            case .strong, .emphasis, .strikethrough, .image, .link: node.children.chatText
+            }
+        }.joined()
+    }
+}
+
+extension MarkdownBlockNode {
+    // The renderer can add paragraph separators around an attachment.
+    // Preserve the parsed content independently of the label's UTF-16 length.
+    var attachmentText: String? {
+        switch self {
+        case let .table(_, rows):
+            return rows.map { $0.cells.map { $0.content.chatText }.joined(separator: "\t") }.joined(separator: "\n")
+        case let .paragraph(nodes):
+            var formula: String?
+            for node in nodes {
+                switch node {
+                case let .math(text, _) where formula == nil: formula = text
+                case let .text(text) where text.allSatisfy(\.isWhitespace): continue
+                case .softBreak, .lineBreak: continue
+                default: return nil
+                }
+            }
+            return formula.map { "$$\n\($0.trimmingCharacters(in: .whitespacesAndNewlines))\n$$" }
+        default: return nil
+        }
+    }
+
+    /// Copy the parsed document, including offscreen paragraphs. No view creation
+    /// or reparsing, and pasting a table into a spreadsheet keeps its columns.
+    var chatText: String {
+        func lines(_ parts: [MarkdownBlockNode]) -> String { parts.map(\.chatText).joined(separator: "\n") }
+        switch self {
+        case let .paragraph(content): return attachmentText ?? content.chatText
+        case let .heading(_, content): return content.chatText
+        case .table: return attachmentText ?? ""
+        case let .codeBlock(_, text): return text
+        case let .blockquote(items): return lines(items)
+        case let .bulletedList(_, items): return items.map { "• " + lines($0.children) }.joined(separator: "\n")
+        case let .numberedList(_, start, items):
+            return items.enumerated().map { "\($0.offset + start). " + lines($0.element.children) }.joined(separator: "\n")
+        case let .taskList(_, items):
+            return items.map { ($0.isCompleted ? "☑ " : "☐ ") + lines($0.children) }.joined(separator: "\n")
+        case .thematicBreak: return ""
+        }
+    }
+
+    var copyAction: (title: String, value: String)? {
+        switch self {
+        case .table: return (CatalystInterfaceCopy.text("复制表格（分列）", "Copy table as TSV"), chatText)
+        case .codeBlock: return (CatalystInterfaceCopy.text("复制代码", "Copy code"), chatText)
+        case let .paragraph(nodes):
+            let formulas = nodes.compactMap { node -> String? in
+                if case let .math(text, _) = node { return text }
+                return nil
+            }
+            return formulas.isEmpty ? nil : (CatalystInterfaceCopy.text("复制 LaTeX", "Copy LaTeX"), formulas.joined(separator: "\n"))
+        default: return nil
+        }
     }
 }
 

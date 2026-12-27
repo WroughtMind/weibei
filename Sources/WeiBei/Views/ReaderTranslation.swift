@@ -31,16 +31,24 @@ struct ReaderTranslationContext: Equatable { let itemID: String, revision: UInt6
 
 enum ReaderTranslationProblem: Error, Equatable {
     case missingConnection, connectionChanged, missingModel, unauthorized, rateLimited, insufficientQuota, offline, incomplete, failed
+    case transport(AgentFailureKind)
 
     init(_ error: Error) {
         switch error {
         case let error as ReaderTranslationService.Failure: self = error == .missingModel ? .missingModel : .incomplete
-        case let error as NativeLLMFailure:
-            self = ([.unauthorized: .unauthorized, .rateLimited: .rateLimited, .insufficientQuota: .insufficientQuota,
-                     .modelUnavailable: .missingModel, .offline: .offline, .timedOut: .offline, .truncated: .incomplete] as [AgentFailureKind: Self])[error.asAgentFailureKind] ?? .failed
-        case let error as URLError where error.code == .notConnectedToInternet: self = .offline
         case is AgentProviderEndpointError: self = .missingConnection
-        default: self = .failed
+        default:
+            let kind = AgentFailureKind.classify(error)
+            self = switch kind {
+            case .unauthorized: .unauthorized
+            case .rateLimited: .rateLimited
+            case .insufficientQuota: .insufficientQuota
+            case .modelUnavailable: .missingModel
+            case .offline: .offline
+            case .truncated: .incomplete
+            case .certificateRejected, .secureConnectionFailed, .timedOut, .serverError: .transport(kind)
+            default: .failed
+            }
         }
     }
 
@@ -54,7 +62,10 @@ enum ReaderTranslationProblem: Error, Equatable {
         case .unauthorized: ("翻译服务未通过验证，请检查连接凭据。", "The translation service could not authenticate. Check the connection credentials.")
         case .rateLimited: ("翻译服务请求过多，请稍后重试。", "The translation service is receiving too many requests. Try again shortly.")
         case .insufficientQuota: ("翻译服务额度不足，请查看服务商账户。", "The translation service has run out of quota. Check your provider account.")
-        case .offline: ("翻译服务暂时无法连接。", "The translation service is unreachable.")
+        case .offline: ("翻译服务暂时无法连接。请检查网络后重试。", "The translation service is unreachable. Check the network and retry.")
+        case .transport(let kind):
+            (kind.title(language: .chinese) + "。" + kind.guidance(language: .chinese),
+             kind.title(language: .english) + ". " + kind.guidance(language: .english))
         case .incomplete: ("模型返回的译文不完整。", "The model returned an incomplete translation.")
         case .failed: ("翻译失败，请检查服务或重试。", "Translation failed. Check the service or try again.")
         }
@@ -70,7 +81,7 @@ struct ReaderTranslationProblemView: View {
 
     var body: some View {
         let action: (String, () -> Void)? = problem.needsConnection
-            ? (offersSettings ? (store.ui("打开设置", "Open Settings"), { store.settingsPresented = true }) : nil)
+            ? (offersSettings ? (store.ui("打开设置", "Open Settings"), { store.openConnectionSettings(at: .translation) }) : nil)
             : (problem == .connectionChanged ? store.ui("用当前连接继续", "Continue with current connection") : store.ui("重试", "Try again"), retry)
         VStack(alignment: .leading, spacing: 6) {
             Text(problem.message(store.interfaceLanguage)).foregroundStyle(WeiBeiTheme.secondaryInk)

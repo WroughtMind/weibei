@@ -96,7 +96,7 @@ struct ImmersiveHoverTitleView<Actions: View>: View {
         }
         .frame(minWidth: 0, maxWidth: 320 * textScale)
         .readerLayerVisible(showsTitle)
-        .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", activationHeight: rowHeight, controlsInteractive: showsTitle, visible: $visible))
+        .modifier(ToolbarHoverRegion(identifier: "\(mark)-title-hover", activationHeight: rowHeight, slipHeight: hasSlips ? PaneTitleMetrics.slipHeight(textScale) : 0, controlsInteractive: showsTitle, visible: $visible))
         // Reserve the same space above each title, outside the pointer region.
         // Removing the last extra tab must not move any of the three titles.
         .padding(.top, hasSlips ? 0 : PaneTitleMetrics.slipHeight(textScale))
@@ -244,7 +244,7 @@ private struct ReaderMaterialTabs: View {
         .overlay(alignment: .trailing) {
             Button(action: close) { Image(systemName: "xmark").weiBeiText(9, weight: .medium) }
                 .buttonStyle(WeiBeiIconButtonStyle(size: closeSize)).accessibilityLabel(closeLabel).help(closeLabel)
-                .opacity(hovered ? 1 : 0).allowsHitTesting(hovered).padding(.trailing, 3)
+                .opacity(hovered ? 1 : 0.55).padding(.trailing, 3)
         }
         .frame(height: PaneTitleMetrics.slipHeight(textScale))
         .background {
@@ -333,7 +333,7 @@ struct ReaderView: View {
         var contentRailItems: [ContentRailItem] = [], railTargetPageIndex: Int?, railHoveredPageIndex: Int?
     }
     private struct HTMLState {
-        var resourceIssues: [String] = [], issueDetailsPresented = false, contentRailItems: [ContentRailItem] = []
+        var resourceIssues: [String] = [], sourceHasMoved = false, issueDetailsPresented = false, contentRailItems: [ContentRailItem] = []
         var contentRailActiveID: String?, contentRailTarget: WebReaderContentRailTarget?
         var pendingVisibleLocation: WebReaderContentRailActiveChange?, pendingActiveCommit: Task<Void, Never>?
     }
@@ -531,6 +531,9 @@ struct ReaderView: View {
 
     private func readerPresentation(asked: [SelectionAskThread], remarks: [SelectionRemarkRecord]) -> some View {
         readerPane(asked: asked, remarks: remarks)
+#if targetEnvironment(macCatalyst)
+            .environment(\.documentHoverTitleScale, showsFloatingTitle && measuredPaneSize.width >= PaneTitleMetrics.minimumWidth(textScale) ? textScale : nil)
+#endif
             .overlay(alignment: .topLeading) {
                 if let request = visibleSelectionTranslation {
                     ReaderSelectionTranslationAnnotation(request: request) {
@@ -543,11 +546,10 @@ struct ReaderView: View {
                 if store.materialPickerPresented {
                     ContextualContentPicker(kind: .material).overlay(alignment: .topTrailing) {
                         Button(store.ui("返回当前文稿", "Back to current document")) {
-                            store.materialPickerPresented = false
-                            store.focus(.reader)
+                            store.closeContextualBrowser(.material)
                         }
                         .buttonStyle(.plain).weiBeiText(11.5).foregroundStyle(WeiBeiTheme.secondaryInk)
-                        .keyboardShortcut(.cancelAction).padding(.horizontal, 16).padding(.top, 4)
+                        .padding(.horizontal, 16).padding(.top, 4)
                     }
                 }
             }
@@ -641,19 +643,27 @@ struct ReaderView: View {
 
     @ViewBuilder
     private var htmlIssueIndicator: some View {
-        if store.selectedMaterialItem?.kind.isWebDocument == true, !html.resourceIssues.isEmpty {
+        if store.selectedMaterialItem?.kind.isWebDocument == true, !html.resourceIssues.isEmpty || html.sourceHasMoved {
             let isOffice = store.selectedMaterialItem?.kind.isOffice == true
-            let title = isOffice ? store.ui("原文位置已变化", "Source location changed") : store.ui("部分网页资源未能带入", "Some webpage resources could not be imported")
+            let title = !isOffice ? store.ui("部分网页资源未能带入", "Some webpage resources could not be imported")
+                : (html.resourceIssues.isEmpty ? store.ui("摘录位置需要确认", "Check excerpt location") : store.ui("部分文稿内容未能显示", "Some document content is unavailable"))
+            let moved = store.ui("原文已更新，摘录仍保留在笔记中。请在文稿中重新查找摘录原句。", "The source changed. The excerpt is still in your notes. Search for the quoted text in the document.")
             Button { html.issueDetailsPresented.toggle() } label: { Circle().fill(.orange).frame(width: 7, height: 7).frame(width: 24, height: 24) }
                 .buttonStyle(.plain).accessibilityLabel(title)
-                .help(isOffice ? html.resourceIssues.joined(separator: "\n") : store.ui("部分图片、排版或交互未能加载，正文已导入。", "Some images, styles or interactions are unavailable. The document was imported."))
+                .help(isOffice ? (html.sourceHasMoved ? [moved] + html.resourceIssues : html.resourceIssues).joined(separator: "\n") : store.ui("部分图片、排版或交互未能加载，正文已导入。", "Some images, styles or interactions are unavailable. The document was imported."))
                 .popover(isPresented: $html.issueDetailsPresented) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(title).font(.headline)
                         if !isOffice {
                             Text(store.ui("正文已保存。以下配套文件未能读取，部分排版、图片或交互可能不完整：", "The document is saved. These supporting files could not be read, so some styles, images or interactions may be incomplete:"))
                         }
-                        Text(html.resourceIssues.prefix(12).joined(separator: "\n")).font(.caption)
+                        if html.sourceHasMoved { Text(moved).font(.caption).textSelection(.enabled) }
+                        if !html.resourceIssues.isEmpty {
+                            ScrollView {
+                                Text(html.resourceIssues.joined(separator: "\n")).font(.caption).textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                            }.frame(maxHeight: 210)
+                        }
                     }.lineLimit(nil).fixedSize(horizontal: false, vertical: true).padding().frame(maxWidth: 320)
                 }.padding(6)
         }
@@ -691,7 +701,7 @@ struct ReaderView: View {
     private func activateContentRailItem(_ item: ContentRailItem, railOnly: Bool) {
         if railOnly { store.requestPaneExpansion(.reader) }
         if store.selectedMaterialItem?.kind == .pdf {
-            if let page = Self.pdfPageIndex(fromContentRailID: item.id) { pdf.railTargetPageIndex = page }
+            if let page = Self.pdfPageIndex(fromContentRailID: item.id) { jumpToPage(page) }
         } else if store.selectedMaterialItem?.kind.isWebDocument == true {
             html.contentRailTarget = WebReaderContentRailTarget(id: item.id)
         }
@@ -724,7 +734,7 @@ struct ReaderView: View {
                 id: Self.pdfContentRailID(pageIndex: i), position: CGFloat(i) / CGFloat(denom),
                 level: (i == 0 || i == pdf.pageCount - 1) ? 1 : (n.isMultiple(of: 10) ? 2 : 4),
                 title: store.ui("第 \(n) 页", "Page \(n)"),
-                excerpt: store.ui("悬停以预览真实页面内容。", "Hover to preview the real page content."),
+                excerpt: store.ui("悬停预览，按住上下微调，松开跳页。", "Hover to preview. Drag to fine-tune, release to jump."),
                 metadata: "\(n) / \(pdf.pageCount) · PDF"
             )
         }
@@ -981,15 +991,10 @@ struct ReaderView: View {
             .accessibilityLabel(store.ui("章节目录", "Table of contents")).help(store.ui("章节目录", "Table of contents"))
         }
         if pdf.pageCount > 1 {
-            let arrows = pdf.browseMode == .page || pdfBilingualEnabled
-            if arrows {
-                pdfPageButton("chevron.left", shortcut: "[", label: store.ui("上一页", "Previous page"), to: PageNavigator.previous(pdf.pageIndex))
-            }
+            pdfPageButton("chevron.left", shortcut: "[", label: store.ui("上一页", "Previous page"), to: PageNavigator.previous(pdf.pageIndex))
             PDFPageInput(index: pdf.pageIndex, count: pdf.pageCount, label: store.ui("跳转到页码", "Go to page")) { jumpToPage($0) }
                 .id(store.selectedMaterialItem?.id)
-            if arrows {
-                pdfPageButton("chevron.right", shortcut: "]", label: store.ui("下一页", "Next page"), to: PageNavigator.next(pdf.pageIndex, pageCount: pdf.pageCount))
-            }
+            pdfPageButton("chevron.right", shortcut: "]", label: store.ui("下一页", "Next page"), to: PageNavigator.next(pdf.pageIndex, pageCount: pdf.pageCount))
         }
     }
 
@@ -1093,6 +1098,7 @@ struct ReaderView: View {
             html: html, htmlLoadID: htmlLoadID, url: url, contentRevision: item.contentRevision, search: ReaderSearchBridge(store: store, material: item),
             appearanceMode: store.appearanceMode, adaptsDocumentColors: url != nil ? store.adaptImportedDocumentColors : nil,
             hidesHostedDocument: store.materialPickerPresented, onResourceIssuesChange: { self.html.resourceIssues = $0 },
+            onOfficeSourceChanged: { self.html.sourceHasMoved = true },
             contentRailTarget: url != nil ? self.html.contentRailTarget : nil,
             selectionAskMarks: marksMemo.askJSON(for: item.id, threads: asked),
             selectionRemarkMarks: url != nil ? marksMemo.remarkJSON(for: item.id, records: remarks, activeID: activeRemarkID, revealRequest: store.excerptRevealRequest) : "[]",
@@ -1142,9 +1148,8 @@ struct ReaderView: View {
                         let doc = position.bilingualDocument(url: url, revision: item.contentRevision) {
                             Self.plainTextBilingualHTML(text, revision: item.contentRevision, openingOffset: position.openingOffset)
                         }
-                        makeWebReader(item: item, html: doc.html, htmlLoadID: doc.id, asked: asked, clearHighlight: clearHighlight) {
-                            if position.materialID == item.id { position.offset = $0 }
-                        }
+                        makeWebReader(item: item, html: doc.html, htmlLoadID: doc.id, asked: asked, clearHighlight: clearHighlight,
+                                      onPlainTextPositionChange: { if position.materialID == item.id { position.offset = $0 } })
                     } else {
                         SelectablePlainTextReader(
                             text: text, search: ReaderSearchBridge(store: store, material: item),
@@ -1183,8 +1188,8 @@ struct ReaderView: View {
         )
     }
 
-    static let gb18030TextEncoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-    static func decodeTextMaterial(_ data: Data) -> String? {
+    nonisolated static let gb18030TextEncoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+    nonisolated static func decodeTextMaterial(_ data: Data) -> String? {
         String(data: data, encoding: .utf8) ?? String(data: data, encoding: ReaderView.gb18030TextEncoding)
     }
 
@@ -1473,6 +1478,9 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
 
     func updatePlatformView(_ view: ReaderPDFView, context: Context) {
         let c = context.coordinator, paletteChanged = c.sync(from: self)
+#if targetEnvironment(macCatalyst)
+        view.titleScale = context.environment.documentHoverTitleScale
+#endif
         (view.isHidden, view.backgroundColor) = (hidesHostedDocument, WeiBeiNativePalette.paper(for: appearanceMode))
         view.configureDocumentColorAdaptation(enabled: adaptsDocumentColors, appearanceMode: appearanceMode)
 
@@ -1680,7 +1688,8 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
         }
 
         private func runForCurrentLoad<T>(generation: Int, in view: PDFView, work: @escaping () -> T, apply: @escaping (Coordinator, PDFView, T) -> Void) {
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak view] in
+                guard self != nil, view != nil else { return }
                 let value = work()
                 DispatchQueue.main.async { [weak self, weak view] in
                     guard let self, let view, self.loadGeneration == generation else { return }
@@ -2070,7 +2079,7 @@ struct PDFReaderRepresentable: ReaderPlatformRepresentable {
             }
         }
 
-        func handleAskUnderlineHover(at viewPoint: CGPoint, in view: PDFView) {
+        @MainActor func handleAskUnderlineHover(at viewPoint: CGPoint, in view: PDFView) {
             let threadID = askUnderlineHit(at: viewPoint, in: view)?.threadID
             guard threadID != hoveredAskThreadID else { return }
             hoveredAskThreadID = threadID
@@ -2430,16 +2439,25 @@ enum ReaderWebSearch {
           const style = Object.assign(document.createElement('style'), { id: 'weibei-search-style', textContent: '::highlight(weibei-search){background:color-mix(in srgb,var(--weibei-note-accent,var(--accent)) 24%,transparent)}::highlight(weibei-search-current){background:color-mix(in srgb,var(--weibei-note-accent,var(--accent)) 55%,transparent)}' });
           document.head.append(style);
           const hits = [], rows = []; if (!query) { window.weiBeiSearchHits = hits; return rows; }
-          const sel = 'p,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,pre,div,section,article', nodes = Array.from(root.querySelectorAll(sel));
-          if (!nodes.length) nodes.push(root);
-          let blockIndex = 0, heading = '';
-          for (const block of nodes) {
-            if (block.closest('script,style,nav,button,[hidden],[aria-hidden="true"],[data-weibei-annotation-ui]') || block.querySelector(sel) || !block.getClientRects().length) continue;
-            const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT), parts = []; let text = '', node;
-            while (node = walker.nextNode()) {
-              if (!node.textContent || node.parentElement?.closest('script,style,button,[hidden],[aria-hidden="true"]')) continue;
-              parts.push({node, start: text.length, end: text.length + node.textContent.length}); text += node.textContent;
+          const sel = 'p,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,pre,div,section,article';
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          const groups = [];
+          let node, lastGroup;
+          while (node = walker.nextNode()) {
+            const parent = node.parentElement;
+            if (!parent || !node.length || parent.closest('script,style,nav,button,[hidden],[aria-hidden="true"],[data-weibei-annotation-ui]')) continue;
+            const owner = parent.closest(sel), block = owner && root.contains(owner) ? owner : root;
+            if (!block.getClientRects().length || !parent.getClientRects().length) continue;
+            if (block !== lastGroup?.block) {
+              lastGroup = {block, parts: [], text: ''};
+              groups.push(lastGroup);
             }
+            const start = lastGroup.text.length;
+            lastGroup.text += node.data;
+            lastGroup.parts.push({node, start, end: lastGroup.text.length});
+          }
+          let blockIndex = 0, heading = '';
+          for (const {block, parts, text} of groups) {
             if (!text.trim()) continue;
             blockIndex++;
             if (/^H[1-6]$/.test(block.tagName) || /heading|标题/i.test(block.className)) heading = text.trim().split(/[：:]/)[0].slice(0, 8);
@@ -2463,10 +2481,26 @@ enum ReaderWebSearch {
     static func activate(_ index: Int, captureOrigin: Bool = false) -> String {
         """
         (() => {
-          if (\(captureOrigin)) window.weiBeiSearchOrigin = { x: window.scrollX, y: window.scrollY, scrollers: Array.from(document.querySelectorAll('*')).filter(el => el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1).map(el => ({element: el, left: el.scrollLeft, top: el.scrollTop})) };
+          if (\(captureOrigin)) window.weiBeiSearchOrigin = { x: window.scrollX, y: window.scrollY, scrollers: [] };
           if (window.WeiBeiOffice?.isPresentation) { window.WeiBeiOffice.activateSearchResult(\(index)); return; }
           const range = window.weiBeiSearchHits?.[\(index)]; CSS.highlights.delete('weibei-search-current');
-          if (range) { CSS.highlights.set('weibei-search-current', new Highlight(range)); range.startContainer.parentElement?.scrollIntoView({block:'center',behavior:'instant'}); }
+          if (!range || !range.startContainer.isConnected) return;
+          CSS.highlights.set('weibei-search-current', new Highlight(range));
+          const origin = window.weiBeiSearchOrigin;
+          const target = () => range.getClientRects()[0] || range.getBoundingClientRect();
+          for (let el = range.startContainer.parentElement; el && el !== document.scrollingElement; el = el.parentElement) {
+            const style = getComputedStyle(el);
+            const y = /auto|scroll/.test(style.overflowY) && el.scrollHeight > el.clientHeight;
+            const x = /auto|scroll/.test(style.overflowX) && el.scrollWidth > el.clientWidth;
+            if (!x && !y) continue;
+            if (origin && !origin.scrollers.some(s => s.element === el)) origin.scrollers.push({element: el, left: el.scrollLeft, top: el.scrollTop});
+            const r = target(), b = el.getBoundingClientRect();
+            el.scrollBy({top: y ? r.top + r.height/2 - b.top - el.clientHeight/2 : 0,
+                         left: x ? r.left + r.width/2 - b.left - el.clientWidth/2 : 0, behavior:'instant'});
+          }
+          const r = target();
+          window.scrollBy({top: r.top + r.height/2 - innerHeight/2,
+                           left: r.right > innerWidth || r.left < 0 ? r.left + r.width/2 - innerWidth/2 : 0, behavior:'instant'});
         })();
         """
     }
@@ -2518,6 +2552,7 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
     var onSelectionAskMark: (String, SelectionPopoverAnchor?) -> Void = { _, _ in }
     var onSelectionRemarkMark: (String, SelectionPopoverAnchor?) -> Void = { _, _ in }
     var onDocumentTap: () -> Void = {}, onResourceIssuesChange: ([String]) -> Void = { _ in }
+    var onOfficeSourceChanged: () -> Void = {}
     var onPlainTextPositionChange: (Int) -> Void = { _ in }
     var translationContext: ReaderTranslationContext?, onTranslationStatus: (ReaderTranslationStatus) -> Void = { _ in }
     var interfaceLanguage: WeiBeiInterfaceLanguage = .chinese
@@ -2533,7 +2568,7 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
         html: String? = nil, htmlLoadID: UUID? = nil, url: URL? = nil, contentRevision: UInt64 = 0,
         search: ReaderSearchBridge = .init(), appearanceMode: WeiBeiAppearanceMode = .paper,
         adaptsDocumentColors: Bool? = nil, hidesHostedDocument: Bool = false,
-        onResourceIssuesChange: @escaping ([String]) -> Void = { _ in },
+        onResourceIssuesChange: @escaping ([String]) -> Void = { _ in }, onOfficeSourceChanged: @escaping () -> Void = {},
         contentRailTarget: WebReaderContentRailTarget? = nil, selectionAskMarks: String = "[]", selectionRemarkMarks: String = "[]",
         onContentRailChange: @escaping ([WebReaderContentRailSection]) -> Void = { _ in },
         onContentRailActiveChange: @escaping (WebReaderContentRailActiveChange) -> Void = { _ in },
@@ -2547,6 +2582,7 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
     ) {
         (self.html, self.htmlLoadID, self.url, self.contentRevision, self.search) = (html, htmlLoadID, url, contentRevision, search)
         (self.appearanceMode, self.adaptsDocumentColors, self.hidesHostedDocument) = (appearanceMode, adaptsDocumentColors ?? (url == nil), hidesHostedDocument)
+        self.onOfficeSourceChanged = onOfficeSourceChanged
         (self.onResourceIssuesChange, self.contentRailTarget, self.selectionAskMarks, self.selectionRemarkMarks) = (onResourceIssuesChange, contentRailTarget, selectionAskMarks, selectionRemarkMarks)
         (self.onContentRailChange, self.onContentRailActiveChange, self.onContentRailTargetUnavailable) = (onContentRailChange, onContentRailActiveChange, onContentRailTargetUnavailable)
         (self.onSelectionAskMark, self.onSelectionRemarkMark, self.onDocumentTap, self.onPlainTextPositionChange) = (onSelectionAskMark, onSelectionRemarkMark, onDocumentTap, onPlainTextPositionChange)
@@ -2571,7 +2607,12 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
         config.userContentController = controller
         WeiBeiWebViewConfiguration.installConsoleErrorBridge(on: controller, surface: .reader)
         config.setURLSchemeHandler(context.coordinator.htmlResourceSchemeHandler, forURLScheme: WebReaderResourceSchemeHandler.scheme)
+#if targetEnvironment(macCatalyst)
+        let view = ReadingWebView(frame: .zero, configuration: config)
+        view.titleScale = context.environment.documentHoverTitleScale
+#else
         let view = WKWebView(frame: .zero, configuration: config)
+#endif
         configureReaderWebViewTransparency(view, transparent: true, topScrollEdges: true)
         (context.coordinator.webView, view.navigationDelegate) = (view, context.coordinator)
         return view
@@ -2579,6 +2620,9 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
 
     func updatePlatformView(_ view: WKWebView, context: Context) {
         let c = context.coordinator
+#if targetEnvironment(macCatalyst)
+        (view as? ReadingWebView)?.titleScale = context.environment.documentHoverTitleScale
+#endif
         let styleChanged = c.parent.appearanceMode != appearanceMode || c.parent.customAccent != customAccent || c.parent.adaptsDocumentColors != adaptsDocumentColors
         let languageChanged = c.parent.interfaceLanguage != interfaceLanguage
         (c.parent, c.contentRailTarget, view.isHidden) = (self, contentRailTarget, hidesHostedDocument)
@@ -2959,7 +3003,7 @@ struct WebReaderRepresentable: ReaderPlatformRepresentable {
                 let handler = isAsk ? parent.onSelectionAskMark : parent.onSelectionRemarkMark
                 onMain { handler(id, anchor) }
             case "officeSourceChanged":
-                if validToken { parent.onResourceIssuesChange(["原文已更新，这条摘录的原位置需要重新确认。摘录内容仍保留在笔记中。"]) }
+                if validToken { parent.onOfficeSourceChanged() }
             case "officeReady":
                 guard validToken, let body else { return }
                 if body["loaded"] as? Bool == true {

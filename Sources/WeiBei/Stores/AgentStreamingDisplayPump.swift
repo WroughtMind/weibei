@@ -1,98 +1,46 @@
 import Foundation
 
+/// Publish the first fragment immediately, coalesce bursts to the renderer's cadence,
+/// and let completion, cancellation or a hidden surface land the exact provider text.
 @MainActor
 final class AgentStreamingDisplayPump {
-    static let bufferNanoseconds: UInt64 = 80_000_000, tickNanoseconds: UInt64 = 33_000_000
-    static let charactersPerTick = 4, catchUpCharactersPerTick = 6, catchUpBacklogThreshold = 120, normalBacklogThreshold = 40
-
-    struct Hooks {
-        let append, replace: @MainActor (String) -> Void
-        let didDrain: @MainActor () -> Void
-    }
-
-    private let hooks: Hooks
+    private let publish: @MainActor (String) -> Void
+    private let didDrain: @MainActor () -> Void
     private var task: Task<Void, Never>?
-    private var receivedText = ""
-    private var pending: [Character] = []
-    private var pendingOffset = 0
-    private var inputFinished = false, isCatchingUp = false
+    private var pending: String?
 
-    init(hooks: Hooks) { self.hooks = hooks }
-    var isRunning: Bool { task != nil }
-    var pendingCharacterCount: Int { pending.count - pendingOffset }
+    init(publish: @escaping @MainActor (String) -> Void, didDrain: @escaping @MainActor () -> Void) {
+        self.publish = publish
+        self.didDrain = didDrain
+    }
 
     func enqueue(cumulativeText: String) {
-        guard cumulativeText != receivedText else { return }
-        guard cumulativeText.hasPrefix(receivedText) else {
-            replaceImmediately(cumulativeText: cumulativeText)
-            return
-        }
-        pending.append(contentsOf: cumulativeText.dropFirst(receivedText.count))
-        receivedText = cumulativeText
-        scheduleAfterBufferIfNeeded()
-    }
-
-    func finish(cumulativeText: String) {
-        enqueue(cumulativeText: cumulativeText)
-        inputFinished = true
-        if pendingCharacterCount == 0 {
-            task?.cancel()
-            task = nil
-            hooks.didDrain()
+        guard task == nil else { pending = cumulativeText; return }
+        publish(cumulativeText)
+        task = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                guard let self else { return }
+                guard let latest = self.pending else { self.task = nil; return }
+                self.pending = nil
+                self.publish(latest)
+            }
         }
     }
 
     func replaceImmediately(cumulativeText: String) {
-        resetQueue(receivedText: cumulativeText)
-        hooks.replace(cumulativeText)
-        if inputFinished { hooks.didDrain() }
+        stopAndReset()
+        publish(cumulativeText)
     }
 
-    func settleImmediately(cumulativeText: String) {
-        resetQueue(receivedText: cumulativeText)
-        inputFinished = true
-        hooks.replace(cumulativeText)
-        hooks.didDrain()
+    func finish(cumulativeText: String) {
+        replaceImmediately(cumulativeText: cumulativeText)
+        didDrain()
     }
 
     func stopAndReset() {
-        resetQueue(receivedText: "")
-        inputFinished = false
-    }
-
-    func stepOnce() {
-        guard pendingCharacterCount > 0 else { return }
-        if isCatchingUp {
-            if pendingCharacterCount < Self.normalBacklogThreshold { isCatchingUp = false }
-        } else if pendingCharacterCount > Self.catchUpBacklogThreshold {
-            isCatchingUp = true
-        }
-        let end = min(pending.count, pendingOffset + (isCatchingUp ? Self.catchUpCharactersPerTick : Self.charactersPerTick))
-        hooks.append(String(pending[pendingOffset..<end]))
-        pendingOffset = end
-        guard pendingOffset == pending.count else { return }
-        pending.removeAll(keepingCapacity: true)
         task?.cancel()
-        (pendingOffset, task) = (0, nil)
-        if inputFinished { hooks.didDrain() }
-    }
-
-    private func resetQueue(receivedText: String) {
-        task?.cancel()
-        pending.removeAll(keepingCapacity: true)
-        (task, self.receivedText, pendingOffset, isCatchingUp) = (nil, receivedText, 0, false)
-    }
-
-    private func scheduleAfterBufferIfNeeded() {
-        guard pendingCharacterCount > 0, task == nil else { return }
-        task = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: Self.bufferNanoseconds) } catch { return }
-            while !Task.isCancelled {
-                guard let self else { return }
-                self.stepOnce()
-                if self.pendingCharacterCount == 0 { return }
-                do { try await Task.sleep(nanoseconds: Self.tickNanoseconds) } catch { return }
-            }
-        }
+        task = nil
+        pending = nil
     }
 }

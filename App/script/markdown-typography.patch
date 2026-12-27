@@ -62,7 +62,7 @@ index 173e8b1..6a5aef2 100644
                  )
                  if !styled.isEqual(to: cell.attributedText) {
 diff --git a/Sources/MarkdownView/MarkdownTextBuilder/BlockProcessor.swift b/Sources/MarkdownView/MarkdownTextBuilder/BlockProcessor.swift
-index b13b063..f4791e8 100644
+index b13b063..5b577cf 100644
 --- a/Sources/MarkdownView/MarkdownTextBuilder/BlockProcessor.swift
 +++ b/Sources/MarkdownView/MarkdownTextBuilder/BlockProcessor.swift
 @@ -36,26 +36,28 @@ final class BlockProcessor {
@@ -72,7 +72,7 @@ index b13b063..f4791e8 100644
 -    func processHeading(level _: Int, contents: [MarkdownInlineNode]) -> NSAttributedString {
 -        let font: PlatformFont = theme.fonts.title
 +    func processHeading(level: Int, contents: [MarkdownInlineNode]) -> NSAttributedString {
-+        let scale: CGFloat = [1.7, 1.45, 1.25, 1.12, 1.05, 1][min(5, max(0, level - 1))]
++        let scale: CGFloat = [1.28, 1.18, 1.105, 1.065, 1.035, 1][min(5, max(0, level - 1))]
 +        let font = theme.fonts.title.withSize(theme.fonts.body.pointSize * scale)
 +        var headingTheme = theme
 +        headingTheme.align(to: font.pointSize)
@@ -96,7 +96,7 @@ index b13b063..f4791e8 100644
          buildWithParagraphSync { paragraph in
              paragraph.paragraphSpacing = theme.spacings.paragraph
 -            paragraph.lineSpacing = 4
-+            paragraph.lineSpacing = theme.fonts.body.pointSize * 0.3
++            paragraph.lineSpacing = theme.fonts.body.pointSize * 0.38
 +            if contents.count == 1, case .math = contents[0] {
 +                paragraph.alignment = .center
 +            }
@@ -150,7 +150,7 @@ index f3a7f5c..1490464 100644
 
          var monospaced: UIFont {
 diff --git a/Sources/MarkdownView/Supplements/InlineNode+Render.swift b/Sources/MarkdownView/Supplements/InlineNode+Render.swift
-index 3c11d8a..86f6438 100644
+index 3c11d8a..d31d4c7 100644
 --- a/Sources/MarkdownView/Supplements/InlineNode+Render.swift
 +++ b/Sources/MarkdownView/Supplements/InlineNode+Render.swift
 @@ -66,42 +66,22 @@ extension MarkdownInlineNode {
@@ -205,6 +205,20 @@ index 3c11d8a..86f6438 100644
          case let .strikethrough(children):
              let ans = NSMutableAttributedString()
              children
+@@ -208,10 +188,12 @@ extension MarkdownInlineNode {
+                     .mathLatexContent: latexContent, // Store LaTeX content for on-demand rendering
+                 ]
+
+-                return NSAttributedString(
++                let math = NSMutableAttributedString(
+                     string: TextLabel.Attachment.replacementText,
+                     attributes: attributes
+                 )
++                math.addAttribute(.init("weibeiMathImage"), value: image, range: NSRange(location: 0, length: math.length))
++                return decoration?(math) ?? math
+             } else {
+                 // Fallback: render failed, show original LaTeX as inline code
+                 return NSAttributedString(
 diff --git a/Sources/MarkdownView/Supplements/MathRenderer.swift b/Sources/MarkdownView/Supplements/MathRenderer.swift
 index 3441a99..0a6d8bc 100644
 --- a/Sources/MarkdownView/Supplements/MathRenderer.swift

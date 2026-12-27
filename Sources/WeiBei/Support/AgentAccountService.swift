@@ -28,6 +28,20 @@ final class AgentAccountService: ObservableObject {
     }
     enum ModelListFailure: Error, Equatable {
         case missingCredential, missingBaseURL, rejected, signInExpired, http(Int), offline, unreadable, superseded
+        case secureConnection(AgentFailureKind), timedOut
+
+        var serviceFailure: AgentFailureKind? {
+            switch self {
+            case .secureConnection(let kind): kind
+            case .timedOut: .timedOut
+            case .offline: .offline
+            case .http(402): .insufficientQuota
+            case .http(429): .rateLimited
+            case .http(408), .http(504): .timedOut
+            case .http(500...599): .serverError
+            default: nil
+            }
+        }
     }
 
     @Published private(set) var catalog: CatalogInfo?
@@ -311,7 +325,11 @@ final class AgentAccountService: ObservableObject {
             isRefreshingModels = false
             if failure != .superseded {
                 (modelListFailure, modelListCanRetry) = (failure, true)
-                modelListMessage = Self.msg("模型名单获取失败，当前选择没有改变。请重试，或手动输入模型 ID。", "Could not load the model list. Your selection is unchanged. Try again, or enter a model ID manually.")
+                if let kind = failure.serviceFailure {
+                    modelListMessage = Self.msg(kind.title(language: .chinese) + "。" + kind.guidance(language: .chinese), kind.title(language: .english) + ". " + kind.guidance(language: .english))
+                } else {
+                    modelListMessage = Self.msg("模型名单获取失败，当前选择没有改变。请重试，或手动输入模型 ID。", "Could not load the model list. Your selection is unchanged. Try again, or enter a model ID manually.")
+                }
             }
             return .failure(failure)
         }
@@ -322,8 +340,24 @@ final class AgentAccountService: ObservableObject {
         case is CancellationError: .superseded
         case let f as NativeLLMFailure where f.code == "oauth_timeout": .signInExpired
         case let f as NativeLLMFailure where f.code == "unauthorized" || f.status == 401 || f.status == 403: .rejected
-        case let f as NativeLLMFailure: f.status.map(ModelListFailure.http) ?? .signInExpired
-        case is URLError: .offline
+        case let f as NativeLLMFailure:
+            switch f.asAgentFailureKind {
+            case .certificateRejected, .secureConnectionFailed: .secureConnection(f.asAgentFailureKind)
+            case .timedOut: .timedOut
+            case .offline: .offline
+            case .cancelled: .superseded
+            case .insufficientQuota: .http(402)
+            case .rateLimited: .http(429)
+            default: f.status.map(ModelListFailure.http) ?? .unreadable
+            }
+        case let error as URLError:
+            switch AgentFailureKind.classify(error) {
+            case .certificateRejected: .secureConnection(.certificateRejected)
+            case .secureConnectionFailed: .secureConnection(.secureConnectionFailed)
+            case .timedOut: .timedOut
+            case .cancelled: .superseded
+            default: .offline
+            }
         case ModelListError.missingCredential: .missingCredential
         case ModelListError.missingBaseURL: .missingBaseURL
         case ModelListError.http(let s, _) where s == 401 || s == 403: .rejected

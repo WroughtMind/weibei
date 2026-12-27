@@ -17,7 +17,45 @@ public enum MarkdownStreamingDisplay {
         }
         offset += max(0, start.column - 1)
         guard offset <= bytes.count else { return source }
-        return String(decoding: bytes.prefix(offset), as: UTF8.self) + mend(String(decoding: bytes.dropFirst(offset), as: UTF8.self))
+        let prefix = String(decoding: bytes.prefix(offset), as: UTF8.self)
+        let tail = String(decoding: bytes.dropFirst(offset), as: UTF8.self)
+        if last is Paragraph {
+            // Keep TeX out of the emphasis/link repair below. Only defer the
+            // current paragraph, never a later paragraph or a literal code block.
+            if tail.hasPrefix("$$") || tail.hasPrefix("\\[") {
+                let closing = tail.hasPrefix("$$") ? "$$" : "\\]"
+                let formula = tail.dropFirst(2)
+                if formula.contains(closing) { return source }
+                // A new line after an unterminated one-line equation can be prose.
+                if let newline = formula.firstIndex(where: \.isNewline),
+                   !formula[..<newline].allSatisfy(\.isWhitespace),
+                   !formula[newline...].allSatisfy(\.isWhitespace) { return source }
+                return prefix
+            }
+            if isPendingTableHeader(tail) { return prefix }
+        }
+        return prefix + mend(tail)
+    }
+
+    /// Preserve all received content on interruption. Only keep a display repair
+    /// that closes inline formatting, never a hidden fragment or a placeholder link.
+    public static func interruptedSource(_ text: String) -> String {
+        let repaired = source(text)
+        guard repaired != text, repaired.hasPrefix(text),
+              repaired.dropFirst(text.count).allSatisfy({ "*_`~".contains($0) }) else { return text }
+        return repaired
+    }
+
+    private static func isPendingTableHeader(_ tail: String) -> Bool {
+        guard tail.first == "|" else { return false }
+        // Once the separator is valid, Markdown returns a Table instead of
+        // a Paragraph and subsequent rows can stream normally.
+        let lines = tail.split(maxSplits: 2, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let header = lines[0].dropFirst()
+        guard header.isEmpty || header.first?.isWhitespace == true || header.lazy.filter({ $0 == "|" }).prefix(2).count == 2 else { return false }
+        return lines.count == 1 || (lines.count == 2 && lines[1].allSatisfy {
+            $0 == "|" || $0 == "-" || $0 == ":" || $0.isWhitespace
+        })
     }
 
     private static func mend(_ text: String) -> String {

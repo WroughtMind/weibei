@@ -206,7 +206,7 @@ public enum NativeBuiltinTools {
             let page = try args["page"].map { try positiveCount($0, default: 1, maximum: Int.max) }
             return .courseRead(itemID: resolveItemID(id, in: ctx), page: page, location: page == nil ? string(args["location"]) : nil, cursor: string(args["cursor"]), maximumCharacters: try positiveCount(args["maximumCharacters"], default: 12_000, maximum: 12_000))
         },
-        hostTool("weibei_find_discussions", "查找之前的聊天和原文旁的问答。用户提到刚才、之前的解释或需要综合几段讨论时使用。省略 query 列出当前主会话及当前资料的相关讨论，按用户提问时间倒序；query 按文字查找，itemID 指定资料，allChats=true 查找其他会话。用返回的 id 读取实际问答。",
+        hostTool("weibei_find_discussions", "查找历史聊天和原文旁的问答。当前对话能回答的追问直接承接上文。需要补齐缺失内容、回顾其他会话或核对原话时使用。省略 query 列出当前主会话及当前资料的相关讨论，按用户提问时间倒序。query 按文字查找，itemID 指定资料，allChats=true 查找其他会话。用返回的 id 读取实际问答。",
                  obj(["query": str(), "itemID": str(), "allChats": boolSchema])) { args, ctx in
             .discussionSearch(query: string(args["query"]), itemID: string(args["itemID"]).flatMap { ctx.aliases.itemID(for: $0) ?? $0 }, allChats: args["allChats"] as? Bool ?? false)
         },
@@ -427,6 +427,12 @@ public enum NativeToolActivityPresentation {
             return activity
         }
         if let host = result.decodedHostResult {
+            if name == "weibei_course_read", host.coverage?.first?.availability == "indexing" {
+                activity.resultSummary = host.items.isEmpty
+                    ? ui("图片文字仍在识别，暂未读到正文。可稍后重试。", "Image text recognition is still in progress. No text yet. Try again shortly.")
+                    : ui("已读取部分正文，图片文字仍在后台识别。", "Read the available text. Image text recognition continues in the background.")
+                return activity
+            }
             let more = host.nextCursor == nil ? "" : ui(" · 还有内容可继续读取", " · more remains"), titles = host.items.map(\.item.title).filter { !$0.isEmpty }.prefix(3).joined(separator: "、")
             if name == "weibei_read_discussion" { activity.detail = short((host.discussions ?? []).map(\.title).joined(separator: "、")) }
             if name == "weibei_web_open" { activity.sourceURLs = host.webPages.map(\.url) }

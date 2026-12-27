@@ -44,7 +44,9 @@ struct ContentView: View {
 #if !targetEnvironment(macCatalyst)
                     topBar(contentInset: safeTop)
 #endif
-                    if store.isCourseLibraryRootVolatile {
+                    if let phase = store.libraryMigrationProgress, !store.settingsPresented {
+                        LibraryMigrationStatus(phase: phase).padding(.horizontal, 16).padding(.vertical, 8).padding(.top, catalystSafeTop(safeTop))
+                    } else if store.isCourseLibraryRootVolatile {
                         CourseLibraryVolatilityBanner().padding(.top, catalystSafeTop(safeTop))
                     }
                     ZStack(alignment: .top) {
@@ -96,7 +98,8 @@ struct ContentView: View {
                 }
             }
             .weiBeiChoicePanelHost()
-            .contentShape(Rectangle()).allowsHitTesting(!store.settingsPresented).accessibilityHidden(store.settingsPresented)
+            .contentShape(Rectangle()).disabled(store.settingsPresented)
+            .allowsHitTesting(!store.settingsPresented).accessibilityHidden(store.settingsPresented)
 #if targetEnvironment(macCatalyst)
             .ignoresSafeArea(.container, edges: .top)
             .background {
@@ -162,7 +165,9 @@ struct ContentView: View {
         if size.width > 1, size.height > 1, abs(documentCanvas.width - size.width) > 0.5 || abs(documentCanvas.height - size.height) > 0.5 { documentCanvas = size }
     }
     private var statusMessages: [String?] { [store.importantOperationError, store.noteEditorCommandFailureMessage, store.noteSelectionStatusMessage, store.transientNoteStatus] }
-    private var hasStatusBanner: Bool { statusMessages.contains { $0 != nil } }
+    private var hasStatusBanner: Bool {
+        store.launcherLibraryFailure == nil && statusMessages.contains { $0 != nil }
+    }
     private var statusBannerKey: String { statusMessages.map { $0 ?? "" }.joined(separator: "|") }
     private var dropCourseID: UUID? { store.courseWorkspacePresented ? store.courseWorkspaceCourseID : nil }
 
@@ -265,13 +270,11 @@ private struct WorkspaceChromeBridges: View {
     }
 
     private var escapeAction: (() -> Void)? {
-        guard !store.courseWorkspacePresented else { return nil }
-        if store.notePickerPresented {
-            return {
-                store.notePickerPresented = false
-                store.focus(.notes)
-            }
+        guard !store.courseWorkspacePresented, !store.commandPalettePresented else { return nil }
+        if store.notePickerPresented && (!store.materialPickerPresented || paneState.focusedPane == .notes) {
+            return { store.closeContextualBrowser(.note) }
         }
+        if store.materialPickerPresented { return { store.closeContextualBrowser(.material) } }
         guard !libraryDrawer.isOpen else { return nil }
         if isFloatingSelectionAgentVisible(interaction) { return store.dismissFloatingSelectionAgent }
         if interaction.readerSelectionTranslation != nil { return { interaction.readerSelectionTranslation = nil } }
@@ -357,6 +360,7 @@ private struct WorkspaceStatusBanner: View {
     private var isEditorFailure: Bool { !isImportant && store.noteEditorCommandFailureMessage != nil }
     private var isNoteFailure: Bool { !isImportant && !isEditorFailure && store.canRetryPendingNoteSelection }
     private var isAlert: Bool { isImportant || isEditorFailure || isNoteFailure }
+    private var showsUndo: Bool { !isAlert && store.noteSelectionStatusMessage == nil && !store.pendingDeletions.isEmpty }
     private var showsBackupReveal: Bool { !isAlert && store.noteSelectionStatusMessage == nil && store.transientNoteStatusRevealURL != nil }
     private var message: String { store.importantOperationError ?? store.noteEditorCommandFailureMessage ?? store.noteSelectionStatusMessage ?? store.transientNoteStatus ?? "" }
 
@@ -386,7 +390,7 @@ private struct WorkspaceStatusBanner: View {
 #if targetEnvironment(macCatalyst) && WEIBEI_ACCEPTANCE_CHECKS
         .background(AccessibilityFrameProbe(identifier: "workspace-status-surface-layout"))
 #endif
-        .allowsHitTesting(isAlert || showsBackupReveal || store.pendingDeletionUndo != nil)
+        .allowsHitTesting(isAlert || showsBackupReveal || showsUndo)
         .accessibilityElement(children: .contain).accessibilityLabel(Text(store.ui("工作台状态提示", "Workspace status")))
         .frame(maxWidth: workspaceStatusMaximumWidth, maxHeight: workspaceHeight / 2, alignment: .top).padding(.horizontal, 12)
     }
@@ -409,8 +413,6 @@ private struct WorkspaceStatusBanner: View {
             actionButton(store.ui("重试", "Retry"), label: store.ui("重试应用编辑内容", "Retry applying editor content"), action: store.retryRejectedNoteEditorCommand)
         } else if isNoteFailure {
             actionButton(store.ui("重试", "Retry"), label: store.ui("重试保存并切换笔记", "Retry saving and switching notes"), action: store.retryPendingNoteSelection)
-        } else if store.pendingDeletionUndo != nil {
-            actionButton(store.ui("撤销", "Undo"), label: store.ui("撤销删除", "Undo delete"), action: store.undoPendingDeletion)
         } else if isImportant {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if case .noteWriteSafetyHold = store.importantOperationNotice, let id = store.activeNoteItemID, store.noteOperationErrorsByItemID[id] != nil {
@@ -423,6 +425,11 @@ private struct WorkspaceStatusBanner: View {
                 }
                 dismissButton(store.ui("关闭错误提示", "Dismiss error"), action: store.dismissImportantOperationError)
             }
+        } else if showsUndo {
+            let latest = store.pendingDeletions.count > 1
+            actionButton(latest ? store.ui("撤销最近一项", "Undo latest") : store.ui("撤销", "Undo"),
+                         label: latest ? store.ui("撤销最近一次删除", "Undo latest deletion") : store.ui("撤销删除", "Undo delete"),
+                         action: store.undoPendingDeletion)
         } else if showsBackupReveal {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 actionButton(store.ui("在访达中显示", "Show in Finder"), label: store.ui("在访达中显示备份", "Show backup in Finder")) {
@@ -508,7 +515,7 @@ private struct CatalystSearchFieldBridge: UIViewRepresentable {
         func textFieldDidBeginEditing(_ textField: UITextField) { if !spec.isFocused.wrappedValue { spec.isFocused.wrappedValue = true } }
         func textFieldDidEndEditing(_ textField: UITextField) { if spec.isFocused.wrappedValue { spec.isFocused.wrappedValue = false } }
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            guard let onSubmit = spec.onSubmit else { return true }
+            guard textField.markedTextRange == nil, let onSubmit = spec.onSubmit else { return true }
             onSubmit()
             return false
         }
@@ -555,6 +562,8 @@ private final class WeiBeiSearchTextField: UITextField {
     override func editingRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
     override func placeholderRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
     override var keyCommands: [UIKeyCommand]? {
+        // Let the input method handle candidate selection and dismissal.
+        guard markedTextRange == nil else { return super.keyCommands }
         let pairs: [(String, Selector)] = (onMove == nil ? [] : [(UIKeyCommand.inputUpArrow, #selector(moveUp)), (UIKeyCommand.inputDownArrow, #selector(moveDown))])
             + (onEscape == nil ? [] : [(UIKeyCommand.inputEscape, #selector(escape))])
         return pairs.isEmpty ? nil : pairs.map {
@@ -709,7 +718,7 @@ private struct UnifiedTopBarView: View {
 #if targetEnvironment(macCatalyst)
         let leading = toolbarContent(leftPrimaryControls), center = toolbarContent(paneToggleCluster), trailing = toolbarContent(trailingControls)
         CatalystTopBar(leading: leading, center: center, trailing: trailing, overflowMenus: toolbarOverflowMenus,
-                       isVisible: !store.courseWorkspacePresented, isFullScreen: isFullScreen, revealingUpdate: revealingUpdate)
+                       isVisible: !store.courseWorkspacePresented, isFullScreen: isFullScreen, revealingUpdate: revealingUpdate, modalPresented: store.settingsPresented)
             .allowsHitTesting(false)
             .frame(height: isFullScreen && !store.courseWorkspacePresented ? barHeight : 0)
             .overlay(alignment: .top) {
@@ -847,7 +856,7 @@ private struct UnifiedTopBarView: View {
             updateService.showsToolbarControl ? toolbarAction(updateService.actionLabel(english: store.interfaceLanguage == .english), id: "update", enabled: !updateService.isBusy, action: updateService.installAvailableUpdate) : nil,
             store.canSearchCurrentDocument ? toolbarAction(searchPrompt, id: "search", selected: paneState.showDocumentSearch, action: toggleReaderSearch) : nil,
             toolbarAction(store.ui("切换深浅外观", "Toggle Light / Dark"), id: "appearance") { store.appearancePreference = store.appearanceMode.isDark ? .light : .dark },
-            store.lastPersistState == .failed ? toolbarAction(store.ui("重试保存", "Retry save"), id: "retry-save") { _ = store.retryWorkspaceSave() } : nil,
+            store.lastPersistState == .failed ? toolbarAction(store.ui("重试保存", "Retry save"), id: "retry-save") { Task { await store.retryWorkspaceSave() } } : nil,
             toolbarAction(store.ui("打开设置", "Open Settings"), id: "settings") { store.settingsPresented = true },
         ].compactMap { $0 }
         return [
@@ -869,7 +878,7 @@ private struct UnifiedTopBarView: View {
     }
 
     private func toolbarContent<Content: View>(_ content: Content) -> AnyView {
-        AnyView(content.disabled(store.settingsPresented).foregroundStyle(WeiBeiTheme.secondaryInk)
+        AnyView(content.disabled(store.settingsPresented).accessibilityHidden(store.settingsPresented).foregroundStyle(WeiBeiTheme.secondaryInk)
             .environmentObject(store).environmentObject(updateService).environmentObject(libraryDrawer)
             .environmentObject(paneState).environmentObject(interaction).environment(\.weiBeiTextScale, textScale))
     }
@@ -965,7 +974,9 @@ private struct UnifiedTopBarView: View {
             }
             .animation(WeiBeiMotion.feedback, value: store.appearanceMode.isDark)
             WorkspacePersistStatusDot()
-            topIconButton("gearshape", help: store.ui("打开设置", "Open Settings"), actionID: "settings") { store.settingsPresented = true }
+            SettingsTrigger { open in
+                topIconButton("gearshape", help: store.ui("打开设置", "Open Settings"), actionID: "settings", action: open)
+            }
         }
         .background { WeiBeiToolbarGroupBackground() }
     }

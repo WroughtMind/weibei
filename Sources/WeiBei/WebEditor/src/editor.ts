@@ -41,7 +41,9 @@ import {
   joinFrontmatter,
   looksLikeMarkdownSyntax,
   normalizeMarkdownSource,
+  parseTSV,
   splitFrontmatter,
+  tsvToMarkdown,
 } from './markdownRules';
 import {
   addEditorMetric,
@@ -225,7 +227,7 @@ const editorLabels = {
     slashNoResults: '没有匹配命令', slashStructure: '结构', slashLists: '列表', slashContent: '内容', slashRichContent: '丰富内容', slashFonts: '字体',
     slashHeading1: '一级标题', slashHeading2: '二级标题', slashHeading3: '三级标题', slashHeading4: '四级标题', slashHeading5: '五级标题', slashHeading6: '六级标题', slashBulletList: '无序列表', slashOrderedList: '有序列表', slashTaskList: '待办列表', slashQuote: '引用', slashCallout: '提示块', slashCode: '代码块', slashDivider: '分隔线', slashTable: '表格', slashImage: '图片', slashMermaid: 'Mermaid 图表', slashLink: '链接', slashWikiLink: '笔记链接', slashFootnote: '脚注', slashInlineMath: '行内公式', slashBlockMath: '块级公式',
     slashFontSystem: '字体：SF Pro / PingFang SC', slashFontSerif: '字体：Songti SC', slashFontLiterary: '字体：WeiBeiStele',
-    slashRows: '行', slashColumns: '列', slashInsertTable: '插入表格', slashImageFailed: '图片读取或保存失败', tableAddRow: '＋行', tableDeleteRow: '−行', tableAddColumn: '＋列', tableDeleteColumn: '−列', tableDelete: '删除表格', linkPlaceholder: '链接文字', wikiLinkPlaceholder: '笔记标题', footnotePlaceholder: '脚注内容', codeLanguage: '代码语言', codeLanguagePlaceholder: 'text',
+    tableActions: '表格操作', slashRows: '行', slashColumns: '列', slashInsertTable: '插入表格', slashImageFailed: '图片读取或保存失败', tableAddRow: '＋行', tableDeleteRow: '−行', tableAddColumn: '＋列', tableDeleteColumn: '−列', tableDelete: '删除表格', linkPlaceholder: '链接文字', wikiLinkPlaceholder: '笔记标题', footnotePlaceholder: '脚注内容', codeLanguage: '代码语言', codeLanguagePlaceholder: 'text',
     slashCommands: '斜杠命令', insertContent: '插入内容', imageReplace: '更换', imageDelete: '删除', imageReplaceFull: '更换图片', imageDeleteFull: '删除图片', imageSize: '图片尺寸', imageSizeOriginal: '原尺寸', imageSizeSmall: '小', imageSizeMedium: '中', imageSizeLarge: '大', structuredFootnote: '脚注', structuredTarget: '目标', structuredTitle: '标题', calloutTitle: '标题',
   },
   en: {
@@ -243,7 +245,7 @@ const editorLabels = {
     slashNoResults: 'No matching commands', slashStructure: 'Structure', slashLists: 'Lists', slashContent: 'Content', slashRichContent: 'Rich content', slashFonts: 'Fonts',
     slashHeading1: 'Heading 1', slashHeading2: 'Heading 2', slashHeading3: 'Heading 3', slashHeading4: 'Heading 4', slashHeading5: 'Heading 5', slashHeading6: 'Heading 6', slashBulletList: 'Bulleted list', slashOrderedList: 'Numbered list', slashTaskList: 'To-do list', slashQuote: 'Quote', slashCallout: 'Callout', slashCode: 'Code block', slashDivider: 'Divider', slashTable: 'Table', slashImage: 'Image', slashMermaid: 'Mermaid diagram', slashLink: 'Link', slashWikiLink: 'Note link', slashFootnote: 'Footnote', slashInlineMath: 'Inline formula', slashBlockMath: 'Block formula',
     slashFontSystem: 'Font: SF Pro / PingFang SC', slashFontSerif: 'Font: Songti SC', slashFontLiterary: 'Font: WeiBeiStele',
-    slashRows: 'Rows', slashColumns: 'Columns', slashInsertTable: 'Insert table', slashImageFailed: 'Image could not be read or saved', tableAddRow: '+ Row', tableDeleteRow: '− Row', tableAddColumn: '+ Column', tableDeleteColumn: '− Column', tableDelete: 'Delete table', linkPlaceholder: 'Link text', wikiLinkPlaceholder: 'Note title', footnotePlaceholder: 'Footnote', codeLanguage: 'Code language', codeLanguagePlaceholder: 'text',
+    tableActions: 'Table actions', slashRows: 'Rows', slashColumns: 'Columns', slashInsertTable: 'Insert table', slashImageFailed: 'Image could not be read or saved', tableAddRow: '+ Row', tableDeleteRow: '− Row', tableAddColumn: '+ Column', tableDeleteColumn: '− Column', tableDelete: 'Delete table', linkPlaceholder: 'Link text', wikiLinkPlaceholder: 'Note title', footnotePlaceholder: 'Footnote', codeLanguage: 'Code language', codeLanguagePlaceholder: 'text',
     slashCommands: 'Slash commands', insertContent: 'Insert content', imageReplace: 'Replace', imageDelete: 'Delete', imageReplaceFull: 'Replace image', imageDeleteFull: 'Delete image', imageSize: 'Image size', imageSizeOriginal: 'Original', imageSizeSmall: 'Small', imageSizeMedium: 'Medium', imageSizeLarge: 'Large', structuredFootnote: 'Footnote', structuredTarget: 'Target', structuredTitle: 'Title', calloutTitle: 'Title',
   },
 };
@@ -420,6 +422,7 @@ const post = (name: any, body: any = {}) => {
 const slashMenuElement = (WEIBEI_EDITOR_RUNTIME ? document.createElement('div') : null) as HTMLDivElement;
 const slashStatusElement = (WEIBEI_EDITOR_RUNTIME ? document.createElement('div') : null) as HTMLDivElement;
 const linePlusElement = (WEIBEI_EDITOR_RUNTIME ? document.createElement('button') : null) as HTMLButtonElement;
+const tableMenuButton = (WEIBEI_EDITOR_RUNTIME ? document.createElement('button') : null) as HTMLButtonElement;
 const tableToolbarElement = (WEIBEI_EDITOR_RUNTIME ? document.createElement('div') : null) as HTMLDivElement;
 if (WEIBEI_EDITOR_RUNTIME) {
   slashMenuElement.className = 'weibei-slash-menu';
@@ -435,7 +438,15 @@ if (WEIBEI_EDITOR_RUNTIME) {
   linePlusElement.textContent = '＋';
   linePlusElement.setAttribute('aria-label', editorLabel('insertContent'));
   linePlusElement.hidden = true;
+  tableMenuButton.className = 'weibei-table-menu';
+  tableMenuButton.type = 'button';
+  tableMenuButton.textContent = '•••';
+  tableMenuButton.hidden = true;
+  tableMenuButton.setAttribute('aria-controls', 'weibei-table-actions');
+  tableMenuButton.setAttribute('aria-expanded', 'false');
+  tableToolbarElement.id = 'weibei-table-actions';
   tableToolbarElement.className = 'weibei-table-toolbar';
+  tableToolbarElement.inert = true;
   tableToolbarElement.dataset.state = 'closed';
   tableToolbarElement.setAttribute('aria-hidden', 'true');
   tableToolbarElement.setAttribute('role', 'toolbar');
@@ -814,7 +825,10 @@ const buildSlashMenuList = () => {
         updateSlashActiveItem();
         syncSlashTablePanel();
       });
-      button.addEventListener('click', () => { if (command.id !== 'table') executeSlashCommand(command.id); });
+      button.addEventListener('click', () => {
+        if (command.id !== 'table') executeSlashCommand(command.id);
+        else if (slashMenuElement.hasAttribute('data-table-stack')) returnToSlashMenu();
+      });
       row.appendChild(button);
       section.appendChild(row);
     }
@@ -847,6 +861,8 @@ type SlashTablePanelParts = {
 let slashTablePanelParts: SlashTablePanelParts | null = null;
 
 const dismissSlashTablePanel = () => {
+  delete slashMenuElement.dataset.tableStack;
+  slashMenuElement.style.translate = '';
   slashTablePanelElement?.remove();
   slashTablePanelElement = null;
   slashTablePanelParts = null;
@@ -854,6 +870,13 @@ const dismissSlashTablePanel = () => {
     slashMenuElement.style.left = slashRuntime.tableMenuBaseLeft;
     slashRuntime.tableMenuBaseLeft = '';
   }
+};
+
+const returnToSlashMenu = () => {
+  slashRuntime.tableOpen = false;
+  dismissSlashTablePanel();
+  slashRuntime.view?.focus();
+  updateSlashActiveItem();
 };
 
 /** Keeps exactly one table submenu instance alive while open; stepper handlers
@@ -869,6 +892,13 @@ const syncSlashTablePanel = () => {
     const panel = document.createElement('div');
     panel.className = 'weibei-slash-table-panel';
     panel.setAttribute('role', 'group');
+    panel.setAttribute('aria-label', editorLabel('slashInsertTable'));
+    panel.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      returnToSlashMenu();
+    }, true);
     const makeStepper = (kind: 'rows' | 'columns') => {
       const isRows = kind === 'rows';
       const stepper = document.createElement('div');
@@ -967,7 +997,23 @@ const syncSlashTablePanel = () => {
   const inset = 8;
   const gap = 6;
   const panelWidth = parts.panel.offsetWidth;
+  const stacked = slashMenuElement.offsetWidth + gap + panelWidth > window.innerWidth - inset * 2;
+  slashMenuElement.toggleAttribute('data-table-stack', stacked);
+  slashMenuElement.style.translate = '';
+  parts.panel.style.maxHeight = '';
   let menuRect = slashMenuElement.getBoundingClientRect();
+  if (stacked) {
+    // Keep the current command as a back button. Moving across unrelated commands
+    // to reach a submenu below the list would dismiss it on pointer movement.
+    parts.panel.dataset.side = 'below';
+    const left = Math.min(Math.max(inset, menuRect.left), window.innerWidth - menuRect.width - inset);
+    parts.panel.style.maxHeight = `${Math.max(0, window.innerHeight - menuRect.height - gap - 2 * inset)}px`;
+    const top = Math.max(inset, Math.min(menuRect.top, window.innerHeight - inset - menuRect.height - gap - parts.panel.offsetHeight));
+    slashMenuElement.style.translate = `${left - menuRect.left}px ${top - menuRect.top}px`;
+    parts.panel.style.left = `${left}px`;
+    parts.panel.style.top = `${top + menuRect.height + gap}px`;
+    return;
+  }
   const fitsRight = menuRect.right + gap + panelWidth <= window.innerWidth - inset;
   const fitsLeft = menuRect.left - gap - panelWidth >= inset;
   if (!fitsRight && !fitsLeft && menuRect.width + gap + panelWidth <= window.innerWidth - inset * 2) {
@@ -1017,6 +1063,7 @@ const renderSlashMenu = () => {
 const handleSlashMenuKeyDown = (view: any, event: any) => {
   const context = slashContextForView(view);
   if (slashMenuElement.dataset.show !== 'true' || !context || event.isComposing || event.keyCode === 229) return false;
+  if (event.key === 'Escape' && slashRuntime.tableOpen) { returnToSlashMenu(); event.preventDefault(); return true; }
   if (event.key === 'Escape') { slashRuntime.dismissedContext = context.key; slashRuntime.provider?.hide(); event.preventDefault(); return true; }
   if (slashRuntime.tableOpen) {
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { const delta = event.key === 'ArrowLeft' ? -1 : 1; if (slashRuntime.tableFocus === 'rows') slashRuntime.tableRows = Math.min(20, Math.max(1, slashRuntime.tableRows + delta)); else slashRuntime.tableColumns = Math.min(12, Math.max(1, slashRuntime.tableColumns + delta)); syncSlashTablePanel(); event.preventDefault(); return true; }
@@ -2646,33 +2693,45 @@ const runTableToolbarAction = (view: any, action: string) => {
 };
 
 const setTableToolbarState = (open: boolean) => {
-  if (open) {
-    tableToolbarElement.dataset.state = 'open';
-    tableToolbarElement.setAttribute('aria-hidden', 'false');
-  } else if (tableToolbarElement.dataset.state !== 'closed') {
-    // Closing blocks hits and assistive tech immediately, then rests at closed
-    // after the ~150ms fade. Reopening flips straight back to open.
-    tableToolbarElement.dataset.state = 'closed';
-    tableToolbarElement.setAttribute('aria-hidden', 'true');
-  }
+  tableMenuButton.setAttribute('aria-expanded', String(open));
+  tableToolbarElement.dataset.state = open ? 'open' : 'closed';
+  tableToolbarElement.setAttribute('aria-hidden', String(!open));
+  tableToolbarElement.inert = !open;
 };
 
 const syncTableToolbar = (view: any) => {
-  tableToolbarElement.querySelectorAll('button').forEach((button) => {
-    const label = editorLabel((button as HTMLElement).dataset.label);
-    button.textContent = label;
-    button.setAttribute('aria-label', label);
-  });
-  if (!isEditable || !isInTable(view.state)) { setTableToolbarState(false); return; }
+  const hide = () => {
+    tableMenuButton.hidden = true;
+    if (!tableToolbarElement.inert) setTableToolbarState(false);
+  };
+  if (!isEditable || !isInTable(view.state)) return hide();
   const dom = view.domAtPos(view.state.selection.from).node;
   const cell = (dom instanceof Element ? dom : dom.parentElement)?.closest('td, th');
-  if (!(cell instanceof HTMLElement)) { setTableToolbarState(false); return; }
+  if (!(cell instanceof HTMLElement)) return hide();
   const rect = cell.getBoundingClientRect();
-  // Position first, then enter open: moving between cells only updates the
-  // coordinates — the state stays open, so the entrance never replays.
-  tableToolbarElement.style.left = `${Math.max(8, Math.min(window.innerWidth - tableToolbarElement.offsetWidth - 8, rect.left))}px`;
-  tableToolbarElement.style.top = `${Math.max(8, rect.top - 32)}px`;
-  setTableToolbarState(true);
+  const table = cell.closest('.tableWrapper') || cell.closest('table')!;
+  const bounds = table.getBoundingClientRect();
+  const viewport = document.getElementById('editor')!.getBoundingClientRect();
+  const top = Math.max(viewport.top, 0, rect.top);
+  const bottom = Math.min(viewport.bottom, window.innerHeight, rect.bottom);
+  if (bottom <= top || rect.right <= bounds.left || rect.left >= bounds.right) return hide();
+  // A selection exposes a handle in the margin only. The cell above remains an edit target.
+  tableMenuButton.hidden = false;
+  tableMenuButton.title = editorLabel('tableActions');
+  tableMenuButton.setAttribute('aria-label', tableMenuButton.title);
+  tableMenuButton.style.left = `${Math.max(2, bounds.left - 31)}px`;
+  tableMenuButton.style.top = `${(top + bottom) / 2}px`;
+  if (tableToolbarElement.inert) return;
+  tableToolbarElement.setAttribute('aria-label', tableMenuButton.title);
+  tableToolbarElement.querySelectorAll('button').forEach((button) => {
+    button.textContent = editorLabel(button.dataset.label);
+  });
+  const height = tableToolbarElement.offsetHeight;
+  const y = bounds.top >= height + 14 ? bounds.top - height - 6
+    : bounds.bottom + height + 14 <= window.innerHeight ? bounds.bottom + 6
+    : top >= height + 14 ? top - height - 6 : bottom + 6;
+  tableToolbarElement.style.left = `${Math.max(8, Math.min(window.innerWidth - tableToolbarElement.offsetWidth - 8, bounds.left))}px`;
+  tableToolbarElement.style.top = `${Math.max(8, Math.min(window.innerHeight - height - 8, y))}px`;
 };
 
 let decorationCache: {
@@ -2815,9 +2874,36 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
       preventUnwantedAutomaticReplacement(view, event);
     };
     const keepTableSelection = (event: MouseEvent) => event.preventDefault();
+    const toggleTableToolbar = (event: MouseEvent) => {
+      const open = tableToolbarElement.inert;
+      setTableToolbarState(open);
+      syncTableToolbar(view);
+      if (open && !event.detail) tableToolbarElement.querySelector('button')?.focus();
+    };
+    const dismissTableToolbar = (event: Event) => {
+      if (tableToolbarElement.inert || !(event.target instanceof Node)) return;
+      if (tableToolbarElement.contains(event.target) || tableMenuButton.contains(event.target)) return;
+      setTableToolbarState(false);
+    };
+    const escapeTableToolbar = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || tableToolbarElement.inert) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setTableToolbarState(false);
+      view.focus();
+    };
+    const repositionTable = () => {
+      if (!tableMenuButton.hidden || isInTable(view.state)) syncTableToolbar(view);
+    };
+    const resizeTableControls = () => {
+      repositionTable();
+      if (slashRuntime.tableOpen) syncSlashTablePanel();
+    };
     const handleTableToolbarClick = (event: MouseEvent) => {
       const button = event.target instanceof Element ? event.target.closest('button[data-action]') : null;
       if (!(button instanceof HTMLElement)) return;
+      if (tableToolbarElement.inert) return;
+      setTableToolbarState(false);
       runTableToolbarAction(view, button.dataset.action || '');
       view.focus();
       window.requestAnimationFrame(() => syncTableToolbar(view));
@@ -2831,7 +2917,14 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
       view.dom.addEventListener('beforeinput', handleBeforeInput, true);
       tableToolbarElement.addEventListener('mousedown', keepTableSelection);
       tableToolbarElement.addEventListener('click', handleTableToolbarClick);
-      document.body.appendChild(tableToolbarElement);
+      tableMenuButton.addEventListener('mousedown', keepTableSelection);
+      tableMenuButton.addEventListener('click', toggleTableToolbar);
+      document.addEventListener('pointerdown', dismissTableToolbar, true);
+      document.addEventListener('focusin', dismissTableToolbar, true);
+      document.addEventListener('keydown', escapeTableToolbar, true);
+      document.addEventListener('scroll', repositionTable, true);
+      window.addEventListener('resize', resizeTableControls);
+      document.body.append(tableMenuButton, tableToolbarElement);
       synchronizeCodeInputAttributes(view);
       synchronizeEmptyPlaceholder(view);
       syncTableToolbar(view);
@@ -2842,6 +2935,7 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
         if (WEIBEI_EDITOR_RUNTIME) {
           synchronizeCodeInputAttributes(updatedView);
           synchronizeEmptyPlaceholder(updatedView);
+          if (!tableToolbarElement.inert && !updatedView.state.selection.eq(previousState.selection)) setTableToolbarState(false);
           syncTableToolbar(updatedView);
         }
         if (updatedView.state.doc.eq(previousState.doc)) return;
@@ -2858,6 +2952,14 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
           view.dom.removeEventListener('beforeinput', handleBeforeInput, true);
           tableToolbarElement.removeEventListener('mousedown', keepTableSelection);
           tableToolbarElement.removeEventListener('click', handleTableToolbarClick);
+          document.removeEventListener('pointerdown', dismissTableToolbar, true);
+          document.removeEventListener('focusin', dismissTableToolbar, true);
+          document.removeEventListener('keydown', escapeTableToolbar, true);
+          document.removeEventListener('scroll', repositionTable, true);
+          window.removeEventListener('resize', resizeTableControls);
+          tableMenuButton.removeEventListener('mousedown', keepTableSelection);
+          tableMenuButton.removeEventListener('click', toggleTableToolbar);
+          tableMenuButton.remove();
           tableToolbarElement.remove();
           for (const [name, value] of defaultCodeInputAttributes) {
             if (value === null) view.dom.removeAttribute(name);
@@ -2884,7 +2986,7 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
       // A clipboard that merely claims to be a table (HTML contains <table>) still
       // has to paste as a regular rectangular grid; ragged web selections fall
       // through to ProseMirror's HTML paste so paragraphs survive (X5).
-      const tsv = isInTable(view.state) ? parseTSV(text, true) : parseTSV(text, false);
+      const tsv = parseTSV(text, isInTable(view.state));
       if (tsv) {
         event.preventDefault();
         if (!pasteTSVIntoTable(view, tsv)) {
@@ -2896,6 +2998,8 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
       const normalized = normalizeMarkdownSource(text, 'userPaste');
       if (!text || (normalized === text && !looksLikeMarkdownSyntax(normalized))) return false;
       event.preventDefault();
+      if (isInTable(view.state) && pasteBlocksAfterTable(view, normalized)) return true;
+      view.dispatch(closeHistory(view.state.tr));
       replaceSelectionInternal(normalized);
       return true;
     } : () => false,
@@ -2933,7 +3037,6 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
       return activateSelectionRemarkMark(event.target, event)
         || activateSelectionAskMark(event.target, event)
         || activateWikiLink(event.target)
-        || activateSourceReference(event.target)
         || toggleFoldedCallout(event.target);
     },
     handleKeyDown(view, event) {
@@ -3024,7 +3127,17 @@ const weiBeiDialectPlugin = $prose(() => new Plugin({
           if (streamingMarkdownBuffer !== null) return true;
           decorateHtmlBreaks(decorations, text, textPos);
           decorateComments(decorations, text, textPos, commentState);
-          decorateSourceReferences(decorations, text, textPos);
+          // The rendered link's href is intentionally sanitized by Milkdown.
+          // Only resolve our local excerpt identifier from the parsed mark.
+          const href = node.marks.find(mark => mark.type.name === 'link')?.attrs.href;
+          if (typeof href === 'string' && /^weibei-source:\/\/excerpt\/[0-9a-f-]{36}$/i.test(href)) {
+            addRangeDecoration(decorations, textPos, textPos + text.length, 'weibei-source-reference', {
+              role: 'link', tabindex: '0', 'data-source-reference': href,
+              title: editorLabel('openSource', { value: text.replace(/^(?:来源：|Source:)\s*/, '') }),
+            });
+          } else {
+            decorateSourceReferences(decorations, text, textPos);
+          }
           decorateTagsAndBlocks(decorations, text, textPos);
 
         }
@@ -3509,21 +3622,20 @@ const pasteTargetIsCode = (view: any) => {
   return marks.some((mark: any) => String(mark?.type?.name || '').toLowerCase().includes('code'));
 };
 
-const parseTSV = (text: string, tableContext: boolean) => {
-  if (!text.includes('\t')) return null;
-  const rows = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map((row) => row.split('\t'));
-  // ponytail: infer plain-text tables only from a populated rectangular grid;
-  // sparse/single-row sheets need clipboard HTML or an existing table destination.
-  if (!tableContext && (rows.length < 2 || !rows.every(row => row.length === rows[0].length
-    && row[0].trim() && row.filter(cell => cell.trim()).length >= 2))) return null;
-  return rows;
-};
-
-const tsvToMarkdown = (rows: string[][]) => {
-  const width = Math.max(...rows.map((row) => row.length));
-  const line = (row: string[]) => `| ${Array.from({ length: width }, (_, index) => String(row[index] || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|')).join(' | ')} |`;
-  return [line(rows[0]), line(Array.from({ length: width }, () => '---')), ...rows.slice(1).map(line)].join('\n');
-};
+// The Markdown format cannot nest blocks inside a table cell. Pasting an
+// entire answer at the caret must not split the current row into two tables.
+const pasteBlocksAfterTable = (view: any, markdown: string) => editor.action(ctx => {
+  const parsed = ctx.get(parserCtx)(markdown);
+  if (!parsed?.childCount || (parsed.childCount === 1 && parsed.firstChild?.type.name === 'paragraph')) return false;
+  const { table, tableStart } = selectedRect(view.state);
+  const after = tableStart - 1 + table.nodeSize;
+  const tr = closeHistory(view.state.tr.insert(after, parsed.content));
+  if (!tr.docChanged) return false;
+  tr.setSelection(Selection.near(tr.doc.resolve(tr.mapping.map(after)), -1));
+  view.dispatch(tr.scrollIntoView());
+  lastSelectionRange = null;
+  return true;
+});
 
 const pasteTSVIntoTable = (view: any, rows: string[][]) => {
   if (!isInTable(view.state)) return false;

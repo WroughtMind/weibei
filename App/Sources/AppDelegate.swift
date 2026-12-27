@@ -50,11 +50,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         .selectionPrompt: { $0.setAgentSurface(.selectionFloat) }, .hideChatOverlay: { $0.dismissFloatingSelectionAgent() },
         .applyAgentAnswerToNote: { $0.applyLastAgentAnswerToNote() }, .replaceNoteSelection: { $0.replaceSelectionWithLastAgentAnswer() },
         .applyAgentPatchToEditor: { $0.applyAgentPatchToEditor() }, .copyCurrentReference: { $0.copyCurrentReference() },
-        .submitAgentDraft: { if agentComposerIsFirstResponder() { $0.submitAgentDraft() } }
+        .submitAgentDraft: { _ in focusedComposer()?.submitAgentDraft?() }
     ]
     private static let shortcutEnabled: [AppShortcutID: (WorkspaceStore) -> Bool] = [
         .commandPalette: { _ in !anyFirstResponder { sequence(first: $0, next: \.superview).contains { String(describing: type(of: $0)) == "MarkdownWebView" } } },
-        .submitAgentDraft: { _ in agentComposerIsFirstResponder() },
+        .submitAgentDraft: { _ in focusedComposer() != nil },
         .navigateBack: { $0.canNavigateBack }, .navigateForward: { $0.canNavigateForward },
         .searchInMaterial: { $0.canSearchCurrentDocument },
         .applyAgentAnswerToNote: { $0.canApplyAgentAnswer }, .applyAgentPatchToEditor: { $0.canApplyAgentAnswer },
@@ -91,7 +91,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let s = Self.workspace, action = #selector(CatalystWorkspaceCommandController.performWorkspaceCommand(_:))
         func keyCmd(_ title: String, _ key: String, _ id: String, mod: UIKeyModifierFlags = .command, hidden: Bool = false) -> UIKeyCommand {
             let cmd = UIKeyCommand(title: title, action: action, input: key, modifierFlags: mod, propertyList: id)
-            cmd.wantsPriorityOverSystemBehavior = id == AppShortcutID.searchInMaterial.rawValue
+            cmd.wantsPriorityOverSystemBehavior = id == AppShortcutID.searchInMaterial.rawValue || id == AppShortcutID.submitAgentDraft.rawValue
             if hidden { cmd.attributes = .hidden }
             return cmd
         }
@@ -166,14 +166,20 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         action()
     }
 
-    private static func anyFirstResponder(matching predicate: (UIView) -> Bool) -> Bool {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).compactMap(firstResponder).contains(where: predicate)
+    private static var workspaceWindows: [UIWindow] {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
     }
-    private static func agentComposerIsFirstResponder() -> Bool {
-        anyFirstResponder { ($0 as? AgentComposerTextEditor.ComposerTextView)?.submitsAgentDraft == true }
+    private static func anyFirstResponder(matching predicate: (UIView) -> Bool) -> Bool {
+        workspaceWindows.contains { firstResponder(in: $0).map(predicate) == true }
+    }
+    private static func focusedComposer() -> AgentComposerTextEditor.ComposerTextView? {
+        guard let window = workspaceWindows.first(where: \.isKeyWindow),
+              let editor = firstResponder(in: window) as? AgentComposerTextEditor.ComposerTextView,
+              editor.markedTextRange == nil, editor.submitAgentDraft != nil else { return nil }
+        return editor
     }
     fileprivate static func firstResponder(in view: UIView) -> UIView? {
-        view.isFirstResponder ? view : view.subviews.lazy.compactMap(firstResponder).first
+        view.firstViewResult { $0.isFirstResponder ? $0 : nil }
     }
 
     func saveWorkspace() {
@@ -192,7 +198,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         }
         saveTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            func stillCurrent() -> Bool { !Task.isCancelled && saveAttemptID == attemptID }
+            @MainActor func stillCurrent() -> Bool { !Task.isCancelled && saveAttemptID == attemptID }
             let s = Self.workspace, captured = await s.freshActiveNoteEditorSnapshot()
             guard stillCurrent() else { return }
             await s.flushPendingNotePersistenceAsync(flushWorkspace: false)

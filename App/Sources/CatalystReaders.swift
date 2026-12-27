@@ -1,4 +1,5 @@
 import UIKit
+import WebKit
 import SwiftUI
 import PDFKit
 import WeiBeiCore
@@ -6,6 +7,26 @@ import WeiBeiCore
 extension PDFView { var isFlipped: Bool { true } }
 
 extension UIView {
+    func ancestor<T: UIView>(of type: T.Type) -> T? {
+        var parent = superview
+        while let view = parent {
+            if let match = view as? T { return match }
+            parent = view.superview
+        }
+        return nil
+    }
+
+    // Stop on the first match. A recursive lazy.compactMap(...).first can
+    // evaluate the successful subtree twice at every level of the hierarchy.
+    func firstViewResult<Value>(skippingHidden: Bool = false, _ match: (UIView) -> Value?) -> Value? {
+        guard !skippingHidden || !isHidden else { return nil }
+        if let result = match(self) { return result }
+        for child in subviews {
+            if let result = child.firstViewResult(skippingHidden: skippingHidden, match) { return result }
+        }
+        return nil
+    }
+
     func walk(_ body: (UIView) -> Void) {
         body(self)
         subviews.forEach { $0.walk(body) }
@@ -19,7 +40,53 @@ private extension UITextView {
     }
 }
 
+// Keep the full viewport. Let the top margin scroll away with the first
+// page, without changing the page layout or the spaces between PDF pages.
+@MainActor private final class ReadingTopMargin {
+    private weak var target: UIScrollView?
+    private var original: CGFloat = 0
+    private var applied: CGFloat?
+
+    func update(_ scroll: UIScrollView, titleScale: CGFloat?, leadingPageAtEdge: Bool = false) {
+        guard scroll.window != nil, !scroll.bounds.isEmpty, titleScale != nil || applied != nil else { return }
+        if target !== scroll || scroll.contentInset.top != applied {
+            target = scroll
+            original = scroll.contentInset.top
+        }
+        let systemInset = scroll.adjustedContentInset.top - scroll.contentInset.top
+        let clearance = CatalystPaneToolbarPlacement.documentTop(in: scroll, titleScale: titleScale)
+        let top = max(original, clearance - systemInset)
+        let changed = scroll.contentInset.top != top
+        let wasAtStart = scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 1
+        if changed {
+            applied = top
+            scroll.contentInset.top = top
+        }
+        // PDFKit can reset the position to the page edge without changing
+        // the inset. Correct that placement, never an in-progress scroll.
+        guard (changed && wasAtStart) || (leadingPageAtEdge && titleScale != nil),
+              !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating, !scroll.isZooming else { return }
+        let start = -scroll.adjustedContentInset.top
+        if abs(scroll.contentOffset.y - start) > 1 { scroll.contentOffset.y = start }
+    }
+}
+
+final class ReadingWebView: WKWebView {
+    var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
+    private let margin = ReadingTopMargin()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        margin.update(scrollView, titleScale: titleScale)
+    }
+}
+
 final class ReaderPDFView: PDFView {
+    var titleScale: CGFloat? { didSet { if titleScale != oldValue { setNeedsLayout() } } }
+    private let margin = ReadingTopMargin()
+    private var marginUpdateScheduled = false
+    private weak var pageScroll: UIScrollView?
+    private var pagePosition: NSKeyValueObservation?
     var ocrTextHit: ((CGPoint) -> UIView?)?, onOCRInteraction: (() -> Void)?
     var reportCurrentSelection: (() -> Void)?, onUserScroll: (() -> Void)?, handleTapInDocument: (() -> Void)?
     var handleAskUnderlineHover: ((CGPoint) -> Void)?, handleAskUnderlineClick: ((CGPoint) -> Bool)?, onPointerEvent: ((CGPoint?, UIGestureRecognizer.State) -> Void)?
@@ -42,16 +109,55 @@ final class ReaderPDFView: PDFView {
         return super.hitTest(point, with: event)
     }
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if (gestureRecognizer === pointerPan || gestureRecognizer === documentTap),
-           ocrTextHit?(gestureRecognizer.location(in: self)) != nil {
-            onOCRInteraction?()
-            return false
+        if gestureRecognizer === pointerPan || gestureRecognizer === documentTap {
+            var start = gestureRecognizer.location(in: self)
+            if gestureRecognizer === pointerPan {
+                let delta = pointerPan.translation(in: self)
+                start = CGPoint(x: start.x - delta.x, y: start.y - delta.y)
+            }
+            if ocrTextHit?(start) != nil {
+                onOCRInteraction?()
+                return false
+            }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
     override func layoutSubviews() {
         super.layoutSubviews()
         configurePaneTopScrollEdges(in: self)
+        schedulePageMarginUpdate()
+    }
+    override func layoutDocumentView() {
+        super.layoutDocumentView()
+        schedulePageMarginUpdate()
+    }
+    private func schedulePageMarginUpdate() {
+        // PDFKit sizes the inner scroll view and replaces its insets *after*
+        // PDFView.layoutSubviews. Read the settled page, not an intermediate offset.
+        guard !marginUpdateScheduled, window != nil else { return }
+        marginUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            marginUpdateScheduled = false
+            guard let scroll = documentView?.ancestor(of: UIScrollView.self), scroll.isDescendant(of: self),
+                  let doc = document, doc.pageCount > 0, let currentPage else { return }
+            if pageScroll !== scroll {
+                pageScroll = scroll
+                // Opening a document can move from the reserved start to the
+                // PDF page after layout. Ignore ordinary scrolling and zoom.
+                pagePosition = scroll.observe(\.contentOffset, options: [.old, .new]) { [weak self] view, change in
+                    guard let from = change.oldValue?.y, let to = change.newValue?.y, from <= 0, to >= 0, to > from else { return }
+                    MainActor.assumeIsolated {
+                        guard !view.isTracking, !view.isDragging, !view.isDecelerating, !view.isZooming else { return }
+                        self?.schedulePageMarginUpdate()
+                    }
+                }
+            }
+            let leadingPage = displayMode == .singlePage || doc.index(for: currentPage) == 0
+            let pageTop = convert(currentPage.bounds(for: displayBox), from: currentPage).minY
+            let atPageEdge = leadingPage && abs(pageTop - bounds.minY) <= 1
+            margin.update(scroll, titleScale: titleScale, leadingPageAtEdge: atPageEdge)
+        }
     }
     override func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     @objc private func pointer(_ g: UIGestureRecognizer) {
@@ -111,6 +217,24 @@ final class PDFOCRPageOverlayView: UIView {
             return v
         }
         applySelectionTint(WeiBeiNativePalette.selectionFill(for: appearanceMode))
+        // Catalyst can collapse a drag on a transformed text view to the initial
+        // caret. Keep the anchor in page coordinates and resolve both ends in
+        // the line's own text system. Clicks and keyboard selection stay native.
+        let drag = PrimarySelectionPressObserver()
+        var anchor: CGPoint?
+        weak var line: OCRLine?
+        drag.pressed = { [weak self] point, target in
+            line = target as? OCRLine
+            anchor = point
+            if line != nil { self?.onInteraction?() }
+        }
+        drag.moved = { [weak self] point in
+            guard let self, let anchor, let line, line.superview === self,
+                  abs(point.x - anchor.x) > abs(point.y - anchor.y) else { return }
+            line.select(from: line.convert(anchor, from: self), to: line.convert(point, from: self))
+        }
+        drag.released = { anchor = nil; line = nil }
+        addGestureRecognizer(drag)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     func applySelectionTint(_ tint: UIColor) {
@@ -150,6 +274,22 @@ final class PDFOCRPageOverlayView: UIView {
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+        func select(from start: CGPoint, to end: CGPoint) {
+            func caret(_ x: CGFloat) -> UITextPosition? {
+                if x <= bounds.minX { return beginningOfDocument }
+                if x >= bounds.maxX { return endOfDocument }
+                return closestPosition(to: CGPoint(x: x, y: bounds.midY))
+            }
+            guard let first = caret(start.x), let last = caret(end.x) else { return }
+            let startIndex = offset(from: beginningOfDocument, to: first)
+            let delta = offset(from: first, to: last)
+            let range = NSRange(location: startIndex + min(0, delta), length: abs(delta))
+            guard selectedRange != range else { return }
+            if !isFirstResponder { becomeFirstResponder() }
+            selectedRange = range
+            textViewDidChangeSelection(self)
+        }
+
         func textViewDidChangeSelection(_ textView: UITextView) {
             if isFirstResponder { onInteraction() }
             guard let (sel, rawRect) = selectedContent, let overlay = superview else {
@@ -167,6 +307,27 @@ final class PDFOCRPageOverlayView: UIView {
 }
 
 struct SelectablePlainTextReader: UIViewRepresentable {
+    @Environment(\.weiBeiTextScale) private var textScale
+
+    @EnvironmentObject private var interaction: WorkspaceInteractionState
+
+    private final class ReadingTextView: UITextView {
+        private var laidOutWidth: CGFloat = 0
+        var titleScale: CGFloat? { didSet { if oldValue != titleScale { setNeedsLayout() } } }
+        override func layoutSubviews() {
+            let edge = min(50, (bounds.width * 0.075).rounded())
+            let clearance = CatalystPaneToolbarPlacement.documentTop(in: self, titleScale: titleScale)
+            let top = max(50, clearance - adjustedContentInset.top)
+            let reflow = laidOutWidth != bounds.width || top != textContainerInset.top
+            laidOutWidth = bounds.width
+            if edge > 0, textContainerInset.left != edge || textContainerInset.top != top {
+                textContainerInset = UIEdgeInsets(top: top, left: edge, bottom: textContainerInset.bottom, right: edge)
+            }
+            super.layoutSubviews()
+            if reflow { (delegate as? Coordinator)?.repositionSelection(in: self) }
+        }
+    }
+
     var text: String
     var search: ReaderSearchBridge
     var appearanceMode: WeiBeiAppearanceMode
@@ -178,7 +339,7 @@ struct SelectablePlainTextReader: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextView {
-        let v = UITextView(), tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.documentTapped))
+        let v = ReadingTextView(), tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.documentTapped))
         (v.isEditable, v.isSelectable, v.backgroundColor, v.delegate, v.textContainerInset, tap.cancelsTouchesInView) =
             (false, true, .clear, context.coordinator, UIEdgeInsets(top: 50, left: 50, bottom: 50, right: 50), false)
         v.addGestureRecognizer(tap)
@@ -188,31 +349,31 @@ struct SelectablePlainTextReader: UIViewRepresentable {
             v.flatMap { v in v.closestPosition(to: CGPoint(x: v.textContainerInset.left, y: v.contentOffset.y + v.textContainerInset.top)).map { v.offset(from: v.beginningOfDocument, to: $0) } }
         }
         if let offset = readingPosition?.offset, offset > 0 {
-            DispatchQueue.main.async { [weak v] in
-                guard let v, let pos = v.position(from: v.beginningOfDocument, offset: offset) else { return }
-                v.layoutIfNeeded()
-                let inset = v.adjustedContentInset, y = v.caretRect(for: pos).minY - v.textContainerInset.top
-                v.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(y, v.contentSize.height - v.bounds.height + inset.bottom))), animated: false)
-            }
+            DispatchQueue.main.async { [weak v] in if let v { Self.restore(offset, in: v) } }
         }
         return v
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        (view as? ReadingTextView)?.titleScale = context.environment.documentHoverTitleScale
         if view.isHidden != hidesHostedDocument { view.isHidden = hidesHostedDocument }
         let c = context.coordinator, query = ReaderSearch.cleaned(search.query), customAccent = WeiBeiThemeRuntime.customAccent
         let sourceChanged = !Self.isSameText(c.parent.text, text), research = c.query != query || sourceChanged
         let appearanceChanged = !c.initialized || c.parent.appearanceMode != appearanceMode || c.accent != customAccent
-        let contentChanged = appearanceChanged || research || c.parent.underlineSnippets != underlineSnippets
-        (c.parent, c.initialized, c.accent, c.suppressSelection) = (self, true, customAccent, true)
+        let scaleChanged = c.initialized && c.textScale != textScale
+        let contentChanged = appearanceChanged || scaleChanged || research || c.parent.underlineSnippets != underlineSnippets
+        (c.parent, c.initialized, c.accent, c.suppressSelection, c.textScale) = (self, true, customAccent, true, textScale)
         defer { c.suppressSelection = false }
         if appearanceChanged { view.tintColor = WeiBeiNativePalette.selectionFill(for: appearanceMode) }
         let matches = research ? ReaderSearch.matches(in: text, query: query) : c.matches
         if contentChanged {
             let (sel, offset, attributed) = (view.selectedRange, view.contentOffset, styledText(matches: matches))
+            let position = scaleChanged && !sourceChanged ? readingPosition?.captureNativeOffset?() : nil
             view.attributedText = attributed
             if NSMaxRange(sel) <= attributed.length { view.selectedRange = sel }
-            if !sourceChanged { view.setContentOffset(offset, animated: false) }
+            if let position { Self.restore(position, in: view) }
+            else if !sourceChanged { view.setContentOffset(offset, animated: false) }
+            if scaleChanged && !research { c.repositionSelection(in: view) }
         }
         if c.sessionID != search.sessionID { (c.sessionID, c.searchOrigin) = (search.sessionID, nil) }
         let returned = c.returnRequest != search.returnRequest
@@ -240,9 +401,21 @@ struct SelectablePlainTextReader: UIViewRepresentable {
         }
     }
 
+    private static func restore(_ offset: Int, in view: UITextView) {
+        guard let pos = view.position(from: view.beginningOfDocument, offset: offset) else { return }
+        view.layoutIfNeeded()
+        let inset = view.adjustedContentInset, y = view.caretRect(for: pos).minY - view.textContainerInset.top
+        view.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(y, view.contentSize.height - view.bounds.height + inset.bottom))), animated: false)
+    }
+
     private func styledText(matches: [NSRange]) -> NSAttributedString {
         let accent = WeiBeiNativePalette.accent(for: appearanceMode), ns = text as NSString
-        let attr = NSMutableAttributedString(string: text, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 15, weight: .regular), .foregroundColor: WeiBeiNativePalette.ink(for: appearanceMode)])
+        let font = UIFont.monospacedSystemFont(ofSize: 15 * textScale, weight: .regular)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = (font.pointSize * 0.35).rounded()
+        let attr = NSMutableAttributedString(string: text, attributes: [
+            .font: font, .paragraphStyle: paragraph, .foregroundColor: WeiBeiNativePalette.ink(for: appearanceMode)
+        ])
         let style: [NSAttributedString.Key: Any] = [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: accent]
         for needle in underlineSnippets.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where needle.count >= 4 {
             var loc = 0
@@ -264,7 +437,7 @@ struct SelectablePlainTextReader: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
-        var parent: SelectablePlainTextReader, initialized = false, suppressSelection = false, query = ""
+        var parent: SelectablePlainTextReader, initialized = false, suppressSelection = false, query = "", textScale: CGFloat = 1
         var navigationRequest = 0, sessionID = 0, returnRequest = 0, index = -1, accent = WeiBeiThemeRuntime.customAccent
         var searchOrigin: (offset: CGPoint, range: NSRange)?, matches: [NSRange] = []
         private var cachedResults: [ReaderSearchResult] = []
@@ -285,11 +458,38 @@ struct SelectablePlainTextReader: UIViewRepresentable {
             }
             parent.search.onResults(query, cachedResults, index)
         }
+        private var selectionID: UUID?
+        private var repositionPending = false
+
+        private func anchor(_ rect: CGRect, in view: UITextView) -> SelectionPopoverAnchor? {
+            guard !rect.isNull else { return nil }
+            return SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: rect.midX, y: rect.maxY), in: view, selectionHeight: rect.height)
+        }
+
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !suppressSelection else { return }
+            selectionID = nil
             guard let (txt, rect) = textView.selectedContent else { return parent.onSelectionChange("", nil) }
-            let anchor = rect.isNull ? nil : SelectionAnchorContentPoint.fromLocalPoint(CGPoint(x: rect.midX, y: rect.maxY), in: textView, selectionHeight: rect.height)
-            parent.onSelectionChange(txt, anchor)
+            parent.onSelectionChange(txt, anchor(rect, in: textView))
+            selectionID = parent.interaction.selectionContext?.id
+        }
+
+        // Layout may move an unchanged range without a selection callback.
+        // Move only its existing menu, never create a new selection or attachment.
+        func repositionSelection(in view: UITextView) {
+            guard selectionID != nil, view.selectedRange.length > 0, !repositionPending else { return }
+            repositionPending = true
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self else { return }
+                repositionPending = false
+                let state = parent.interaction
+                guard let view, view.window != nil, !view.isHidden, let selectionID,
+                      state.selectionContext?.id == selectionID, state.selectionContext?.source == .document,
+                      state.agentSurface == .selectionFloat, state.selectionAnchor != nil,
+                      !state.keepFloatingSelectionForAnswer, !state.pinnedFloatingAgent,
+                      let (_, rect) = view.selectedContent, let point = anchor(rect, in: view) else { return }
+                state.selectionAnchor = point
+            }
         }
     }
 }

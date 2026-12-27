@@ -12,7 +12,7 @@ struct EmptyWorkspaceLauncherView: View {
     @State private var appearanceEpoch = 0
 
     private var requiresLibraryPlacement: Bool {
-        store.needsInitialLibrarySetup || (!libraryPlacementConfirmed && store.courses.isEmpty && store.importedItems.isEmpty)
+        store.needsInitialLibrarySetup || store.launcherLibraryFailure != nil || (!libraryPlacementConfirmed && store.courses.isEmpty && store.importedItems.isEmpty)
     }
 
     var body: some View {
@@ -79,8 +79,15 @@ struct EmptyWorkspaceLauncherView: View {
                         .weiBeiText(13, weight: .medium).foregroundStyle(WeiBeiTheme.accent)
                 }
                 if store.canContinueLastWork && !requiresLibraryPlacement {
-                    Button(store.ui("继续上次", "Continue where you left off")) { store.continueLastWork() }
-                        .buttonStyle(.plain).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk).padding(.top, 8)
+                    Button { store.continueLastWork() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.counterclockwise")
+                            Text(store.ui("继续上次", "Continue where you left off")).fixedSize()
+                            Text(store.lastWorkSummary).lineLimit(1).truncationMode(.middle).foregroundStyle(WeiBeiTheme.secondaryInk)
+                        }
+                    }
+                    .buttonStyle(.plain).weiBeiText(12).foregroundStyle(WeiBeiTheme.ink).padding(.top, 8)
+                    .accessibilityIdentifier("resume-last-work")
                 }
                 if requiresLibraryPlacement { LibraryPlacementNoticeCard() }
             }
@@ -235,6 +242,7 @@ enum EmptyWorkspaceCalligraphyResource {
 private struct LibraryPlacementNoticeCard: View {
     @EnvironmentObject private var store: WorkspaceStore
     @AppStorage("weibei.libraryPlacementConfirmed") private var confirmed = false
+    @State private var showingError = false
 
     var body: some View {
         let hasRoot = store.courseLibraryRootURL != nil, path = store.courseLibraryRootPath ?? CourseLibraryLayout.defaultRootURL().path
@@ -248,11 +256,22 @@ private struct LibraryPlacementNoticeCard: View {
                 : (store.ui("原资料库暂时无法访问，请重新连接。", "Your existing library is unavailable. Reconnect it to continue."),
                    store.ui("重新连接", "Reconnect"), nil, { _ = store.restoreCourseProjectRoots() })
         VStack(spacing: 9) {
-            Text(state.message).weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
+            Text(store.libraryPlacementInFlight ? store.ui("正在确认资料库位置…", "Checking the library location…") : state.message)
+                .weiBeiText(12).foregroundStyle(WeiBeiTheme.secondaryInk)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 7) {
                 Image(systemName: "folder").weiBeiText(11, weight: .medium).foregroundStyle(WeiBeiTheme.tertiaryInk)
-                Text(path).weiBeiText(11, weight: .medium).foregroundStyle(WeiBeiTheme.ink).lineLimit(1).truncationMode(.middle)
+                Text(path).weiBeiText(11, weight: .medium).foregroundStyle(WeiBeiTheme.ink).lineLimit(1).truncationMode(.middle).help(path)
+                if !store.libraryPlacementInFlight, let failure = store.launcherLibraryFailure {
+                    Button(store.ui("查看原因", "Details")) { showingError = true }
+                        .buttonStyle(.plain).weiBeiText(11).foregroundStyle(WeiBeiTheme.accent)
+                        .popover(isPresented: $showingError) {
+                            ScrollView {
+                                Text(failure).weiBeiText(13).textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                            }.padding(16).frame(width: 320, height: 152)
+                        }
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 7).frame(maxWidth: .infinity)
             .weibeiEtchedBackground(fill: WeiBeiTheme.paperInset.opacity(0.32), stroke: WeiBeiTheme.hairline.opacity(0.45), cornerRadius: 8).clipShape(shape)

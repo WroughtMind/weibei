@@ -56,7 +56,7 @@ extension WorkspaceStore {
     var hasPersistedGeneratingAgentReply: Bool { messages.contains { $0.role == .assistant && $0.origin?.requestID == activeAgentRequestID } }
     var isAgentStreamingSurfaceVisible: Bool { showAgent || agentSurface == .selectionFloat }
     func isAgentRunning(in chatID: UUID) -> Bool { agentRuns[chatID]?.agentRequestTask != nil }
-    func settleAgentStreamingDisplayImmediately() { if agentStreaming.displayingMessageID != nil { agentStreamingDisplayPump.settleImmediately(cumulativeText: latestAgentStreamingText) } }
+    func settleAgentStreamingDisplayImmediately() { if agentStreaming.displayingMessageID != nil { agentStreamingDisplayPump.finish(cumulativeText: latestAgentStreamingText) } }
     func landAgentStreamingDisplayIfHidden() { if !isAgentStreamingSurfaceVisible { landAgentStreamingDisplayImmediately() } }
 
     func startComposerPrediction(after replyID: UUID, in run: AgentConversationRun) {

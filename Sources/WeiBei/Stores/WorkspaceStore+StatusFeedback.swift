@@ -4,6 +4,18 @@ import WeiBeiCore
 enum PendingDeletionUndo {
     case selectionAsk(thread: SelectionAskThread, session: StudySession?)
     case excerpt(record: SelectionRemarkRecord, index: Int)
+
+    var subject: String {
+        switch self {
+        case let .selectionAsk(thread, session): session?.title ?? thread.ownerTitle
+        case let .excerpt(record, _): record.ownerTitle
+        }
+    }
+}
+
+enum TransientNoteFeedback {
+    case message(String, revealURL: URL?)
+    case deletions([PendingDeletionUndo])
 }
 
 private let inspirationAsWatermarkDefaultsKey = "weibei.dailyInspiration.watermark"
@@ -32,10 +44,36 @@ extension WorkspaceStore {
 
     func setInspirationAsWatermark(_ enabled: Bool) { if inspirationAsWatermark != enabled { inspirationAsWatermark = enabled } }
 
+    var transientNoteStatus: String? {
+        switch transientNoteFeedback {
+        case let .message(text, _): return text
+        case let .deletions(items):
+            guard let latest = items.last else { return nil }
+            let subject = switch latest {
+            case .selectionAsk: ui("对话“\(latest.subject)”", "discussion “\(latest.subject)”")
+            case .excerpt: ui("“\(latest.subject)”中的摘录", "excerpt from “\(latest.subject)”")
+            }
+            return items.count == 1 ? ui("已删除\(subject)", "Deleted \(subject)")
+                : ui("已删除 \(items.count) 项，最近一项为\(subject)", "\(items.count) deleted. Latest item — \(subject)")
+        case nil: return nil
+        }
+    }
+
+    var transientNoteStatusRevealURL: URL? {
+        guard case let .message(_, url) = transientNoteFeedback else { return nil }
+        return url
+    }
+
+    var pendingDeletions: [PendingDeletionUndo] {
+        guard case let .deletions(items) = transientNoteFeedback else { return [] }
+        return items
+    }
+
     func undoPendingDeletion() {
-        guard let pending = pendingDeletionUndo else { return }
-        transientNoteStatusTask?.cancel()
-        (pendingDeletionUndo, transientNoteStatus, transientNoteStatusRevealURL) = (nil, nil, nil)
+        var remaining = pendingDeletions
+        guard let pending = remaining.popLast() else { return }
+        if remaining.isEmpty { dismissTransientNoteStatus() }
+        else { presentTransientStatus(.deletions(remaining)) }
         switch pending {
         case let .selectionAsk(thread, session):
             if !selectionAskThreads.contains(where: { $0.id == thread.id }) { selectionAskThreads.insert(thread, at: 0) }
@@ -51,32 +89,35 @@ extension WorkspaceStore {
     }
 
     func armDeletionUndo(_ undo: PendingDeletionUndo) {
-        pendingDeletionUndo = undo
-        presentTransientStatus(ui("已删除", "Deleted"), revealURL: nil, timeoutNanoseconds: 4_000_000_000, clearsUndo: true)
+        presentTransientStatus(.deletions(pendingDeletions + [undo]))
     }
 
     func showTransientNoteStatus(_ message: String, revealURL: URL? = nil) {
-        presentTransientStatus(message, revealURL: revealURL, timeoutNanoseconds: revealURL == nil ? 2_400_000_000 : nil, clearsUndo: false)
+        presentTransientStatus(.message(message, revealURL: revealURL))
     }
 
-    private func presentTransientStatus(_ message: String, revealURL: URL?, timeoutNanoseconds: UInt64?, clearsUndo: Bool) {
+    private func presentTransientStatus(_ feedback: TransientNoteFeedback) {
         transientNoteStatusGeneration += 1
         let generation = transientNoteStatusGeneration
         transientNoteStatusTask?.cancel()
-        (transientNoteStatus, transientNoteStatusRevealURL) = (message, revealURL)
-        guard let timeoutNanoseconds else { return }
+        transientNoteFeedback = feedback
+        let lifetime: Duration
+        switch feedback {
+        case .deletions: lifetime = .seconds(4)
+        case .message(_, nil): lifetime = .milliseconds(2400)
+        case .message: return
+        }
         transientNoteStatusTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+            try? await Task.sleep(for: lifetime)
             guard let self, !Task.isCancelled, self.transientNoteStatusGeneration == generation else { return }
-            (self.transientNoteStatus, self.transientNoteStatusRevealURL) = (nil, nil)
-            if clearsUndo { self.pendingDeletionUndo = nil }
+            self.transientNoteFeedback = nil
         }
     }
 
     func dismissTransientNoteStatus() {
         transientNoteStatusGeneration += 1
         transientNoteStatusTask?.cancel()
-        (transientNoteStatus, transientNoteStatusRevealURL) = (nil, nil)
+        transientNoteFeedback = nil
     }
 
     func showImportantOperationError(_ message: String) { (importantOperationNotice, importantOperationError) = (nil, message) }

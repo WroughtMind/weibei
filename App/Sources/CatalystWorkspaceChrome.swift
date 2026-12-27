@@ -4,7 +4,6 @@ import WeiBeiCore
 
 private extension UIView {
     var nearestViewController: UIViewController? { sequence(first: self as UIResponder, next: { $0.next }).dropFirst().compactMap { $0 as? UIViewController }.first }
-    func ancestor<T: UIView>(of type: T.Type) -> T? { superview.flatMap { sequence(first: $0, next: \.superview).compactMap { $0 as? T }.first } }
     func workspaceToolbarOverlap(fullScreenHeight: CGFloat) -> CGFloat {
         guard let window, let scene = window.windowScene, scene.titlebar?.toolbar != nil else { return 0 }
         let bottom = scene.isFullScreen ? max(window.safeAreaInsets.top, fullScreenHeight) : window.safeAreaInsets.top
@@ -68,10 +67,11 @@ private func fitProposal(_ p: ProposedViewSize, to v: UIView) -> CGSize { CGSize
 /// titlebar leaves AppKit's window double-click handling over those controls.
 struct CatalystTopBar: UIViewControllerRepresentable {
     @Environment(\.weibeiReduceMotion) private var reduceMotion
-    let leading: AnyView, center: AnyView, trailing: AnyView, overflowMenus: [UIMenu], isVisible: Bool, isFullScreen: Bool, revealingUpdate: Bool
+    let leading: AnyView, center: AnyView, trailing: AnyView, overflowMenus: [UIMenu], isVisible: Bool, isFullScreen: Bool, revealingUpdate: Bool, modalPresented: Bool
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ c: Controller, context: Context) {
+        c.modalPresented = modalPresented
         c.update([leading, center, trailing], menus: overflowMenus, isVisible: isVisible, isFullScreen: isFullScreen,
                  reduceMotion: reduceMotion, revealingUpdate: revealingUpdate && !isFullScreen)
     }
@@ -84,6 +84,12 @@ struct CatalystTopBar: UIViewControllerRepresentable {
         private var contents = Array(repeating: AnyView(EmptyView()), count: 3), menus = (0..<3).map { _ in UIMenu(children: []) }
         private weak var scene: UIWindowScene?
         private var state = State(), appliedState: State?
+        var modalPresented = false {
+            didSet {
+                guard modalPresented != oldValue else { return }
+                for host in hosts.allObjects { host.accessibilityElementsHidden = modalPresented }
+            }
+        }
 
         override func loadView() {
             let probe = CallbackView()
@@ -150,6 +156,7 @@ struct CatalystTopBar: UIViewControllerRepresentable {
             guard let idx = identifiers.firstIndex(of: id) else { return nil }
             let host = HostingView(index: idx, content: contents[idx])
             hosts.add(host)
+            host.accessibilityElementsHidden = modalPresented
             let item = NSUIViewToolbarItem(itemIdentifier: id, uiView: host)
             host.toolbarItem = item
             (item.autovalidates, item.isEnabled, item.isBordered, item.label, item.itemMenuFormRepresentation) =
@@ -232,8 +239,29 @@ struct CatalystFullScreenToolbar: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var documentHoverTitleScale: CGFloat? = nil
+}
+
 struct CatalystPaneToolbarPlacement: ViewModifier {
     static let minimumGap: CGFloat = 12
+
+    // Hide-on-leave titles still own this strip while the pointer is over them.
+    // Pin a new question or a search hit below it, without shrinking the scroll view.
+    static func contentInset(in view: UIView, titleScale: CGFloat?) -> CGFloat {
+        guard let scale = titleScale, let pane = view.ancestor(of: PersistentPaneHost.Container.self) else { return view.safeAreaInsets.top }
+        let toolbar = pane.workspaceToolbarOverlap(fullScreenHeight: pane.fullScreenToolbarHeight)
+        let titleBottom = toolbar + minimumGap + PaneTitleMetrics.slipHeight(scale) + PaneTitleMetrics.height(scale)
+        return max(view.safeAreaInsets.top, titleBottom - view.convert(view.bounds, to: pane).minY)
+    }
+
+    // Reserve space before the first line only. Never resize or scroll a
+    // document in response to the pointer revealing or hiding its controls.
+    static func documentTop(in view: UIView, titleScale: CGFloat?) -> CGFloat {
+        guard let titleScale, view.window != nil else { return 0 }
+        return contentInset(in: view, titleScale: titleScale) + minimumGap
+    }
+
     @State private var overlap: CGFloat = 0
 
     func body(content: Content) -> some View {
@@ -448,6 +476,7 @@ struct PersistentPaneHost: UIViewRepresentable {
     }
     func updateUIView(_ view: Container, context: Context) {
         if view.isHidden != store.courseWorkspacePresented { view.isHidden = store.courseWorkspacePresented }
+        view.accessibilityElementsHidden = store.settingsPresented || store.courseWorkspacePresented
         view.fullScreenToolbarHeight = WeiBeiMetric.topBarHeight * textScale
         if view.window != nil { context.coordinator.attach(role, registry: registry, store: store, view: view) }
     }
@@ -548,6 +577,8 @@ struct StableDocumentWorkspace: UIViewRepresentable {
     }
 
     func updateUIView(_ view: StableDocumentSplitView, context: Context) {
+        // These UIHostingControllers are independent accessibility roots.
+        view.accessibilityElementsHidden = store.settingsPresented || store.courseWorkspacePresented
         if view.appliedAppearance != appearanceMode {
             (view.appliedAppearance, view.backgroundColor) = (appearanceMode, WeiBeiNativePalette.paper(for: appearanceMode))
         }
@@ -778,6 +809,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
     var fullScreenEdgeInset: CGFloat? = nil
     var identifier: String? = nil
     var toolbarVisible: Bool? = nil
+    var slipHeight: CGFloat = 0
     var tracksToolbarItem = false
     var onHoverChange: (Bool) -> Void
     func makeUIView(context: Context) -> Probe {
@@ -787,6 +819,7 @@ struct HoverPassThroughRegion: UIViewRepresentable {
     }
     func updateUIView(_ view: Probe, context: Context) {
         (view.fullScreenEdgeInset, view.toolbarVisible, view.changed) = (fullScreenEdgeInset, toolbarVisible, onHoverChange)
+        view.slipHeight = slipHeight
         if view.accessibilityIdentifier != identifier { view.accessibilityIdentifier = identifier }
         if toolbarVisible != nil { view.setNeedsLayout() }
     }
@@ -798,6 +831,9 @@ struct HoverPassThroughRegion: UIViewRepresentable {
         private weak var observedView: UIView?, observedAnchor: NSObject?, readerSurface: ReaderToolbarSurfaceView?
         private var windowObserver: NSObject?
         private(set) var inside = false
+        var slipHeight: CGFloat = 0
+        private var pendingEntry: Task<Void, Never>?, restingPoint: CGPoint?
+        private var held = false, dragged = false
         private lazy var hover = UIHoverGestureRecognizer(target: self, action: #selector(moved(_:)))
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
         override func didMoveToWindow() {
@@ -821,18 +857,86 @@ struct HoverPassThroughRegion: UIViewRepresentable {
                   windowObserver == nil || observedAnchor !== anchor else { return }
             if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
             observedAnchor = anchor
-            windowObserver = CatalystDesktopWindow.shared.observeToolbarPointer(anchor: anchor) { [weak self, weak item] point, active in
+            windowObserver = CatalystDesktopWindow.shared.observeToolbarPointer(anchor: anchor) { [weak self, weak item] point, active, phase in
                 guard let self, let source = item?.uiView ?? self.window else { return }
-                let trigger = bounds.inset(by: UIEdgeInsets(top: fullScreenEdgeInset ?? 0, left: 0, bottom: 0, right: 0))
-                setInside(active && trigger.contains(convert(point, from: source)))
+                let local = convert(point, from: source)
+                if fullScreenEdgeInset == nil && toolbarVisible != nil && !tracksToolbarItem {
+                    trackPanePointer(local, active: active, phase: phase)
+                } else if phase != .scroll {
+                    let trigger = bounds.inset(by: UIEdgeInsets(top: fullScreenEdgeInset ?? 0, left: 0, bottom: 0, right: 0))
+                    setInside(active && trigger.contains(local))
+                }
             }
         }
+        private func cancelEntry() {
+            pendingEntry?.cancel()
+            (pendingEntry, restingPoint) = (nil, nil)
+        }
+
+        // A hidden slip is still document space. Only a path through its title
+        // can continue into the slip, and dragging from the page never arms it.
+        private func trackPanePointer(_ point: CGPoint, active: Bool, phase: WorkspacePointerPhase) {
+            guard active else {
+                cancelEntry()
+                (held, dragged) = (false, false)
+                setInside(false)
+                return
+            }
+            let onTitle = bounds.contains(point)
+            let toSlips = (restingPoint != nil || inside) && toolbarVisible == false
+                && bounds.inset(by: UIEdgeInsets(top: -slipHeight, left: 0, bottom: 0, right: 0)).contains(point)
+            switch phase {
+            case .press:
+                cancelEntry()
+                (held, dragged) = (onTitle && toolbarVisible == true, false)
+                setInside(held)
+                return
+            case .drag:
+                cancelEntry()
+                dragged = true
+                if !held { setInside(false) }
+                return
+            case .release:
+                defer { (held, dragged) = (false, false) }
+                setInside(onTitle && (held || !dragged))
+                return
+            case .scroll:
+                cancelEntry()
+                if !held { setInside(false) }
+                return
+            case .move:
+                // Recover when a release was delivered outside the window.
+                (held, dragged) = (false, false)
+            }
+            guard onTitle || toSlips else {
+                cancelEntry()
+                setInside(false)
+                return
+            }
+            if toolbarVisible == true || inside {
+                cancelEntry()
+                setInside(true)
+                return
+            }
+            if let restingPoint, hypot(point.x - restingPoint.x, point.y - restingPoint.y) < PaneTitleMetrics.controlSize / 4 { return }
+            cancelEntry()
+            restingPoint = point
+            pendingEntry = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(WeiBeiMotionTokens.durationControl / 2)) } catch { return }
+                guard let self, window != nil else { return }
+                pendingEntry = nil
+                setInside(true)
+            }
+        }
+
         private func attachReaderSurface() {
             guard let surface = ancestor(of: ReaderToolbarSurfaceView.self),
                   let pane = surface.ancestor(of: PersistentPaneHost.Container.self) else { return }
             (readerSurface, surface.region, pane.readerToolbarSurface) = (surface, self, surface)
         }
         func detach() {
+            cancelEntry()
+            (held, dragged) = (false, false)
             if readerSurface?.region === self { readerSurface?.region = nil }
             if let windowObserver { CatalystDesktopWindow.shared.removeToolbarPointerObserver(windowObserver) }
             observedView?.removeGestureRecognizer(hover)

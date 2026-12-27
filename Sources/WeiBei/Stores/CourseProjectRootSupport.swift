@@ -952,6 +952,10 @@ actor CourseProjectFileWorker {
     }
 
     func validatedRegularSource(_ rawURL: URL) throws -> CourseFileSourceInfo {
+        try Self.checkedRegularSource(rawURL)
+    }
+
+    nonisolated private static func checkedRegularSource(_ rawURL: URL) throws -> CourseFileSourceInfo {
         guard rawURL.isFileURL else { throw CourseProjectFileWorkerError.unsafePath }
         let source = rawURL.standardizedFileURL, resolved = source.resolvingSymlinksInPath().standardizedFileURL
         let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey, .fileSizeKey, .contentModificationDateKey])
@@ -1596,12 +1600,23 @@ actor CourseProjectFileWorker {
         )
     }
 
-    func repairSharedLink(at linkURL: URL, courseRoot: URL, from oldSharedURL: URL, to newSharedURL: URL, expectedLinkIdentity: ImportedFileIdentity) throws {
-        let canonicalRoot = try CourseProjectPathPolicy.existingDirectory(courseRoot)
-        let canonicalNewShared = try validatedRegularSource(newSharedURL).url
+    struct SharedLinkRepair: Sendable {
+        let entry: CourseItemMembership
+        let link, root, oldURL, newURL: URL
+        let expectedIdentity: ImportedFileIdentity
+    }
+
+    func repairSharedLink(_ repair: SharedLinkRepair) -> Result<ImportedFileIdentity, Error> {
+        Result { try Self.repairSharedLink(repair) }
+    }
+
+    nonisolated static func repairSharedLink(_ repair: SharedLinkRepair) throws -> ImportedFileIdentity {
+        let linkURL = repair.link, expectedLinkIdentity = repair.expectedIdentity, fileManager = FileManager.default
+        let canonicalRoot = try CourseProjectPathPolicy.existingDirectory(repair.root)
+        let canonicalNewShared = try checkedRegularSource(repair.newURL).url
         let linkParent = linkURL.deletingLastPathComponent()
         let canonicalLinkParent = try CourseProjectPathPolicy.existingDirectory(linkParent)
-        let canonicalOldShared = Self.canonicalizingParent(oldSharedURL)
+        let canonicalOldShared = Self.canonicalizingParent(repair.oldURL)
         func matchesLink(_ url: URL, identity expected: ImportedFileIdentity, target: URL) -> Bool {
             Self.isSymbolicLink(at: url) && Self.identity(at: url) == expected && Self.symbolicLink(at: url, pointsTo: target)
         }
@@ -1625,6 +1640,7 @@ actor CourseProjectFileWorker {
             throw CourseProjectFileWorkerError.verificationFailed
         }
         try fileManager.removeItem(at: temporary)
+        return preparedID
     }
 
     func scanSharedLinks(at root: URL, sharedDirectory: URL) throws -> [CourseSharedLinkObservation] {
@@ -2571,7 +2587,7 @@ enum CourseProjectRootError: LocalizedError {
     case rootIdentityUnavailable, bookmarkUnavailable, bookmarkResolutionFailed, securityScopeDenied
     case libraryIdentityMismatch, metadataConflict, manifestMismatch, workspaceSaveFailed
     case destinationInsideLibrary, destinationContainsLibrary, destinationIsLibrary, destinationNotEmpty
-    case migrationFailed(String)
+    case migrationFailed(String), migrationRecoveryRequired(URL, URL)
 
     var errorDescription: String? { userFacingDescription(language: .chinese) }
 
@@ -2602,6 +2618,9 @@ enum CourseProjectRootError: LocalizedError {
         case .destinationContainsLibrary: return language.text("所选位置是当前资料库的上级目录，请选择其他位置。", "That location is a parent of the current library. Choose another place.")
         case .destinationIsLibrary: return language.text("所选位置已经是一个魏碑资料库，可以直接认领。", "That location is already a WeiBei library and can be claimed directly.")
         case .destinationNotEmpty: return language.text("所选位置下的「魏碑资料库」文件夹里已有内容，不能覆盖。请换一个位置。", "The WeiBei library folder in that location already has contents and cannot be overwritten. Choose another place.")
+        case .migrationRecoveryRequired(let first, let second):
+            return language.text("资料库位置未能恢复。请保留这两个位置的文件，核对后再重新连接。\n\(first.path)\n\(second.path)",
+                                 "The library location could not be restored. Keep both folders and check them before reconnecting.\n\(first.path)\n\(second.path)")
         case .migrationFailed(let detail):
             return detail.isEmpty
                 ? language.text("资料库迁移未完成，原资料库保持不变。", "The library move did not finish. The original library is unchanged.")

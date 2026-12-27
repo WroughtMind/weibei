@@ -3,17 +3,16 @@ import SwiftUI
 struct WorkspacePersistStatusDot: View {
     @EnvironmentObject private var store: WorkspaceStore
     @State private var showingDetail = false
-    @State private var dismissTask: Task<Void, Never>?
 
     var body: some View {
         if store.lastPersistState == .failed {
             let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-            Button(action: retrySave) {
-                Image(systemName: "exclamationmark.circle").weiBeiText(13, weight: .semibold).foregroundStyle(.red)
-                    .frame(width: 19, height: 19).contentShape(Rectangle())
+            Button { showingDetail = true } label: {
+                Image(systemName: "exclamationmark.circle").weiBeiText(13, weight: .semibold).foregroundStyle(WeiBeiTheme.failure)
+                    .frame(width: 24, height: 24).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).accessibilityLabel(Text(store.ui("保存失败，点此重试", "Save failed, click to retry")))
-            .onHover(perform: handleHover)
+            .buttonStyle(.plain).accessibilityLabel(Text(store.ui("查看保存失败原因和重试选项", "View save failure and retry options")))
+            .help(store.workspaceSaveError ?? store.ui("查看保存详情", "View save details"))
             .popover(isPresented: $showingDetail, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(store.ui("上次保存失败", "Last save failed")).weiBeiText(12, weight: .semibold).foregroundStyle(WeiBeiTheme.ink)
@@ -25,22 +24,13 @@ struct WorkspacePersistStatusDot: View {
                             .padding(.horizontal, 10).padding(.vertical, 5).background(WeiBeiTheme.paperRaised, in: shape)
                             .overlay { shape.strokeBorder(WeiBeiTheme.failure.opacity(0.35), lineWidth: 1) }.contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel(Text(store.ui("重试保存", "Retry save")))
-                }.padding(12).frame(maxWidth: 280, alignment: .leading).onHover(perform: handleHover)
+                }.padding(12).frame(maxWidth: 280, alignment: .leading)
             }
         }
     }
 
     private func retrySave() {
         showingDetail = false
-        _ = store.retryWorkspaceSave()
-    }
-
-    private func handleHover(_ hovering: Bool) {
-        dismissTask?.cancel()
-        if hovering { return showingDetail = true }
-        dismissTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            if !Task.isCancelled { showingDetail = false }
-        }
+        Task { await store.retryWorkspaceSave() }
     }
 }

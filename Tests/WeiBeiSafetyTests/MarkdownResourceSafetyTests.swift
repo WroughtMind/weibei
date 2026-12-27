@@ -8,10 +8,12 @@ import WebKit
 private final class RecordingURLSchemeTask: NSObject, WKURLSchemeTask {
     let request: URLRequest
     init(request: URLRequest) { self.request = request }
-    func didReceive(_ response: URLResponse) {}
-    func didReceive(_ data: Data) {}
-    func didFinish() {}
-    func didFailWithError(_ error: Error) {}
+    var received = Data(), callbackCount = 0
+    var onFinish: (() -> Void)?
+    func didReceive(_ response: URLResponse) { callbackCount += 1 }
+    func didReceive(_ data: Data) { callbackCount += 1; received.append(data) }
+    func didFinish() { callbackCount += 1; onFinish?() }
+    func didFailWithError(_ error: Error) { callbackCount += 1; onFinish?() }
 }
 
 final class MarkdownResourceSafetyTests: XCTestCase {
@@ -76,6 +78,34 @@ final class MarkdownResourceSafetyTests: XCTestCase {
         ] {
             XCTAssertNil(MarkdownImageSchemeHandler.sanitizedRemoteRequest(for: try XCTUnwrap(URL(string: value))), value)
         }
+    }
+
+    @MainActor
+    func testChangingDocumentDuringAnImageReadKeepsOriginalRootsAndHonorsStop() async throws {
+        let root = try makeFixtureDirectory(), next = try makeFixtureDirectory()
+        let data = try encodeFrames(type: .png, images: [makeImage(width: 8, height: 6)])
+        let source = root.appendingPathComponent("illustration.png")
+        try data.write(to: source)
+        let handler = MarkdownImageSchemeHandler(), web = WKWebView()
+        func open(_ directory: URL) {
+            handler.update(markdownBaseURLString: directory.absoluteString, attachmentDirectory: nil, appearanceMode: .paper, interfaceLanguage: .chinese)
+        }
+        open(root)
+        var parts = try XCTUnwrap(URLComponents(string: "weibeiimage://resource"))
+        parts.queryItems = [URLQueryItem(name: "src", value: source.absoluteString)]
+        let request = URLRequest(url: try XCTUnwrap(parts.url))
+        let stopped = RecordingURLSchemeTask(request: request), kept = RecordingURLSchemeTask(request: request)
+        let finished = expectation(description: "pending image completes")
+        kept.onFinish = { finished.fulfill() }
+        handler.webView(web, start: stopped)
+        handler.webView(web, stop: stopped)
+        handler.webView(web, start: kept)
+        open(next)
+        await fulfillment(of: [finished], timeout: 5)
+        XCTAssertEqual(kept.received, data)
+        let outside = await handler.validatedLocalImageURL(source: source.absoluteString)
+        XCTAssertNil(outside)
+        XCTAssertEqual(stopped.callbackCount, 0)
     }
 
     @MainActor

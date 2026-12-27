@@ -952,7 +952,7 @@ enum ImportedIdentitySelfCheck {
         let saveSwitch = SaveSwitch()
         let store = fixture.makeStore(workspaceSnapshotWriter: { try saveSwitch.write($0, to: $1) })
         let fullText = String(repeating: "这段学习记忆需要完整保留。", count: 80)
-        let savedFullText = store.updateLearningMemory(memory.id, in: scope, kind: .progress, text: fullText)
+        let savedFullText = try store.waitForCourseFileOperation { await store.updateLearningMemory(memory.id, in: scope, kind: .progress, text: fullText) }
         let fullTextSnapshot = try fixture.readSnapshot()
         try check(
             savedFullText
@@ -964,7 +964,7 @@ enum ImportedIdentitySelfCheck {
         saveSwitch.arm()
         let editedText = "已完成第一轮复习"
         try check(
-            !store.updateLearningMemory(memory.id, in: scope, kind: .progress, text: editedText)
+            !(try store.waitForCourseFileOperation { await store.updateLearningMemory(memory.id, in: scope, kind: .progress, text: editedText) })
                 && store.workspaceSaveError != nil,
             "学习记忆写盘失败却返回成功"
         )
@@ -974,7 +974,7 @@ enum ImportedIdentitySelfCheck {
         )
 
         try check(
-            store.updateLearningMemory(memory.id, in: scope, kind: .progress, text: editedText),
+            try store.waitForCourseFileOperation { await store.updateLearningMemory(memory.id, in: scope, kind: .progress, text: editedText) },
             "学习记忆修改没有写入正式工作区快照"
         )
         try check(
@@ -985,7 +985,7 @@ enum ImportedIdentitySelfCheck {
         let revisionBeforeDelete = store.learningMemoryRevision(in: scope)
         saveSwitch.arm()
         try check(
-            !store.deleteLearningMemory(memory.id, in: scope)
+            !(try store.waitForCourseFileOperation { await store.deleteLearningMemory(memory.id, in: scope) })
                 && store.learningMemoryEntries(in: scope).first?.text == editedText
                 && store.learningMemoryRevision(in: scope) == revisionBeforeDelete,
             "删除学习记忆写盘失败后没有恢复条目和修订号"
@@ -996,7 +996,7 @@ enum ImportedIdentitySelfCheck {
                 && reopenedAfterFailure.learningMemoryRevision(in: scope) == revisionBeforeDelete,
             "删除失败后的回滚没有经过正式异步写盘，重开后条目或修订丢失"
         )
-        try check(store.deleteLearningMemory(memory.id, in: scope), "用户无法删除单条学习记忆")
+        try check(try store.waitForCourseFileOperation { await store.deleteLearningMemory(memory.id, in: scope) }, "用户无法删除单条学习记忆")
         let snapshotAfterDelete = try fixture.readSnapshot()
         try check(
             store.learningMemoryEntries(in: scope).isEmpty
@@ -1160,15 +1160,10 @@ enum ImportedIdentitySelfCheck {
         let globalRevisionBeforeCourseEdit = reopened.learningMemoryRevision(in: .global)
         let courseBRevisionBeforeCourseEdit = reopened.learningMemoryRevision(in: .course(courseB.id))
         let courseRevisionBeforeEdit = reopened.learningMemoryRevision(in: .course(courseA.id))
-        try check(
-            reopened.updateLearningMemory(
-                courseLearningMemory.id,
-                in: .course(courseA.id),
-                kind: .understood,
-                text: "已经完成课程 A 的第一轮复习"
-            ),
-            "用户无法修改课程记忆"
-        )
+        let edited = try reopened.waitForCourseFileOperation {
+            await reopened.updateLearningMemory(courseLearningMemory.id, in: .course(courseA.id), kind: .understood, text: "已经完成课程 A 的第一轮复习")
+        }
+        try check(edited, "用户无法修改课程记忆")
         let editedCourseMemory = try require(
             reopened.learningMemoryEntries(in: .course(courseA.id)).first { $0.id == courseLearningMemory.id },
             "用户修改课程记忆后稳定 ID 丢失"

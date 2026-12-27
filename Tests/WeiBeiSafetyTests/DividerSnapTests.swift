@@ -3,6 +3,17 @@ import WeiBeiCore
 import XCTest
 
 final class DividerSnapTests: XCTestCase {
+    func testCompressedRailScrubsOneTickAtATime() {
+        for count in [20, 100, 300] {
+            let mid = count / 2
+            XCTAssertEqual(ContentRailPolicy.scrubIndex(start: mid, translation: 2, count: count), mid)
+            XCTAssertEqual(ContentRailPolicy.scrubIndex(start: mid, translation: 11, count: count), mid + 1)
+            XCTAssertEqual(ContentRailPolicy.scrubIndex(start: mid, translation: -22, count: count), mid - 2)
+            XCTAssertEqual(ContentRailPolicy.scrubIndex(start: 0, translation: -22, count: count), 0)
+            XCTAssertEqual(ContentRailPolicy.scrubIndex(start: count - 1, translation: 22, count: count), count - 1)
+        }
+    }
+
     func testSnapPreservesPrecisionAndUnaffectedPane() {
         for ratio: CGFloat in [0.25, 0.5, 0.75] {
             let left = 1200 * ratio

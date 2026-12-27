@@ -250,9 +250,9 @@ extension WorkspaceStore {
     }
 
     @discardableResult
-    func restorePortableCourseStates() -> Bool {
+    func restorePortableCourseStates(only courseIDs: Set<UUID>? = nil) -> Bool {
         var changed = false, unreadable = unreadableCourseHistoryIDs.intersection(courses.map(\.id))
-        for courseID in courses.map(\.id) {
+        for courseID in courses.map(\.id) where courseIDs?.contains(courseID) != false {
             guard let stateURL = coursePortableStateURL(for: courseID) else { continue }
             guard FileManager.default.fileExists(atPath: stateURL.path) else {
                 needsPortableCourseStateBootstrap = true

@@ -9,6 +9,7 @@ enum ConfirmedFileImportDisposition: Equatable, Sendable { case ready, duplicate
 struct ConfirmedFileImportCandidate: Identifiable, Equatable, Sendable {
     let sourceURL: URL
     var disposition: ConfirmedFileImportDisposition
+    var existingCopy: URL?
     var id: String { sourceURL.path }
 }
 
@@ -38,7 +39,7 @@ struct ConfirmedFileImportBatch: Identifiable, Equatable, Sendable {
     var currentFileName: String? = nil, stopped = false, destinationError: String? = nil, pendingSourceURLs: [URL] = []
 
     var role: CourseOwnedFileRole { importsMarkdownAsNotes ? .note : .material }
-    var confirmableCount: Int { candidates.count }
+    var additions: Int { candidates.filter { $0.disposition != .duplicate }.count }
     var skippedCount: Int { duplicateCount + unsupportedCount }
     var duplicateCount: Int { previousDuplicateCount + candidates.filter { $0.disposition == .duplicate }.count }
     var unsupportedCount: Int { previousUnsupportedCount + unsupportedNames.count }
@@ -187,7 +188,7 @@ extension WorkspaceStore {
     }
 
     func confirmFileImport() {
-        guard var batch = confirmedFileImport, batch.stage == .reviewing, batch.confirmableCount > 0, batch.destinationError == nil else { return }
+        guard var batch = confirmedFileImport, batch.stage == .reviewing, !batch.candidates.isEmpty, batch.destinationError == nil else { return }
         let preflightFailures = batch.failures
         (batch.stage, batch.failures, batch.completed, batch.total, batch.currentFileName, batch.stopped) =
             (.importing, [], 0, batch.candidates.count + batch.unsupportedNames.count, nil, false)
@@ -215,10 +216,12 @@ extension WorkspaceStore {
                     publishConfirmedFileImportProgress(batch)
                 }
                 do {
-                    let prior = batch.successfulCopiesByOriginalName[fileName, default: []]
+                    var prior = batch.successfulCopiesByOriginalName[fileName, default: []]
+                    if let existing = planned.existingCopy { prior.append(existing) }
                     if candidate.disposition == .duplicate || !prior.isEmpty {
                         candidate.disposition = .ready
                         candidate.disposition = try await revalidatedDuplicateDisposition(candidate.sourceURL, batch: batch, successfulCopies: prior)
+                        if candidate.disposition != .duplicate { candidate.existingCopy = nil }
                         batch.candidates[index] = candidate
                         if candidate.disposition == .duplicate { continue }
                     }
@@ -262,7 +265,15 @@ extension WorkspaceStore {
                 ? ui("导入已停止；\(remaining) 份未导入。", "Import stopped; \(remaining) item(s) were not imported.")
                 : ui("导入已停止；已完成的导入仍然保留。", "Import stopped. Completed imports were kept."))
         }
-        let feedback = confirmedImportCompletionFeedback(settled)
+        var feedback = confirmedImportCompletionFeedback(settled)
+        let renamed = settled.successfulCopiesByOriginalName.flatMap { name, urls in
+            urls.compactMap { $0.lastPathComponent == name ? nil : $0.lastPathComponent }
+        }.sorted()
+        if !renamed.isEmpty {
+            let names = renamed.joined(separator: ui("、", ", "))
+            let detail = ui("已新增 \(settled.importedItems.count) 份，同名文件保存为 \(names)", "\(settled.importedItems.count) added. Renamed to \(names)")
+            feedback = [detail, feedback].compactMap { $0 }.joined(separator: " · ")
+        }
         if settled.importedItems.count == 1 { openSingleConfirmedImport() }
         else if !settled.importedItems.isEmpty { showConfirmedImportBatch() }
         else { dismissConfirmedFileImport() }
@@ -345,11 +356,29 @@ extension WorkspaceStore {
         }
     }
 
-    nonisolated private static func hasIdenticalPriorCopy(_ sourceURL: URL, in resolvedDest: URL, copies: [URL]) -> Bool {
-        copies.contains {
-            CourseProjectPathPolicy.isSame($0.deletingLastPathComponent().resolvingSymlinksInPath(), resolvedDest)
-                && (try? ImportFileCopy.sourceHasIdenticalImportedContents(sourceURL, at: $0)) == true
+    nonisolated private static func identicalPriorCopy(_ sourceURL: URL, in resolvedDest: URL, copies: [URL]) -> URL? {
+        copies.first { copy in
+            guard CourseProjectPathPolicy.isSame(copy.deletingLastPathComponent().resolvingSymlinksInPath(), resolvedDest),
+                  let info = try? URL(fileURLWithPath: copy.path).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  info.isRegularFile == true, info.isSymbolicLink != true else { return false }
+            return (try? ImportFileCopy.sourceHasIdenticalImportedContents(sourceURL, at: copy)) == true
         }
+    }
+
+    // Only a conflict needs a search for earlier "Name 2.ext" copies. Read the folder once
+    // per review, including later copies if the user has removed a lower-numbered one.
+    nonisolated private static func numberedCopies(in directory: URL) -> [String: [URL]] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        var copies: [String: [URL]] = [:]
+        for url in files {
+            let stem = url.deletingPathExtension().lastPathComponent
+            guard let space = stem.lastIndex(of: " "), space != stem.startIndex else { continue }
+            let suffix = stem[stem.index(after: space)...]
+            guard let number = Int(suffix), number >= 2, String(number) == suffix else { continue }
+            let name = stem[..<space] + (url.pathExtension.isEmpty ? "" : "." + url.pathExtension)
+            copies[String(name), default: []].append(url)
+        }
+        return copies
     }
 
     nonisolated static func makeConfirmedFileImportPlan(
@@ -358,13 +387,19 @@ extension WorkspaceStore {
         let expansion = CourseProjectFileWorker.expandedImportSelection(from: urls, markdownOnly: markdownOnly)
         var candidates: [ConfirmedFileImportCandidate] = [], reservedNames = Set<String>(), reservedByName: [String: [URL]] = [:]
         let resolvedDest = destination.resolvingSymlinksInPath()
+        var earlierCopies: [String: [URL]]?
         for url in expansion.supported {
             let name = url.lastPathComponent
-            let isDup = (try? ImportFileCopy.collision(from: url, into: destination)) == .duplicate
-                || hasIdenticalPriorCopy(url, in: resolvedDest, copies: successfulCopiesByOriginalName[name, default: []])
-                || reservedByName[name, default: []].contains { (try? ImportFileCopy.sourcesHaveIdenticalImportedContents($0, url)) == true }
-            if isDup {
-                candidates.append(ConfirmedFileImportCandidate(sourceURL: url, disposition: .duplicate))
+            let collision = try? ImportFileCopy.collision(from: url, into: destination)
+            var copies = successfulCopiesByOriginalName[name, default: []]
+            if case .conflict = collision {
+                if earlierCopies == nil { earlierCopies = numberedCopies(in: resolvedDest) }
+                copies.append(contentsOf: earlierCopies?[name] ?? [])
+            }
+            let existing = collision == .duplicate ? nil : identicalPriorCopy(url, in: resolvedDest, copies: copies)
+            if collision == .duplicate || existing != nil
+                || reservedByName[name, default: []].contains(where: { (try? ImportFileCopy.sourcesHaveIdenticalImportedContents($0, url)) == true }) {
+                candidates.append(ConfirmedFileImportCandidate(sourceURL: url, disposition: .duplicate, existingCopy: existing))
                 continue
             }
             let target = nextConfirmedImportTargetName(for: url, in: destination, reserved: reservedNames)
@@ -387,7 +422,7 @@ extension WorkspaceStore {
     private func revalidatedDuplicateDisposition(_ sourceURL: URL, batch: ConfirmedFileImportBatch, successfulCopies: [URL]) async throws -> ConfirmedFileImportDisposition {
         guard let dest = confirmedImportDestination(for: batch) else { throw CocoaError(.fileNoSuchFile) }
         return try await Task.detached(priority: .userInitiated) {
-            if Self.hasIdenticalPriorCopy(sourceURL, in: dest.resolvingSymlinksInPath(), copies: successfulCopies) { return .duplicate }
+            if Self.identicalPriorCopy(sourceURL, in: dest.resolvingSymlinksInPath(), copies: successfulCopies) != nil { return .duplicate }
             return switch try ImportFileCopy.collision(from: sourceURL, into: dest) {
             case .available: .ready
             case .duplicate: .duplicate
@@ -440,6 +475,7 @@ struct ConfirmedFileImportView: View {
     private struct SummaryRow: Identifiable {
         let id, icon, title: String, detail: String?, tint: Color?
         var detailColor: Color = WeiBeiTheme.secondaryInk
+        var sourcePath: String?
     }
 
     var body: some View {
@@ -517,8 +553,20 @@ struct ConfirmedFileImportView: View {
             case .preparing, .reviewing:
                 dialogButton(store.ui("取消", "Cancel"), shortcut: .cancelAction) { store.dismissConfirmedFileImport() }
                 if batch.stage == .reviewing {
+                    let enabled = !batch.candidates.isEmpty && batch.destinationError == nil
                     dialogButton(store.ui("导入", "Import"), primary: true, shortcut: .defaultAction,
-                                 disabled: batch.confirmableCount == 0 || batch.destinationError != nil) { store.confirmFileImport() }
+                                 disabled: !enabled) { store.confirmFileImport() }
+                        .accessibilityIdentifier("import-confirm")
+#if targetEnvironment(macCatalyst)
+                        .background {
+                            if enabled && !creatingCourse {
+                                CatalystImportConfirmationKey {
+                                    guard store.userOperationRisks.pendingRequest == nil else { return }
+                                    store.confirmFileImport()
+                                }.frame(width: 1, height: 1)
+                            }
+                        }
+#endif
                 }
             case .importing: dialogButton(store.ui("停止剩余导入", "Stop Remaining")) { store.stopConfirmedFileImport() }
             case .finished:
@@ -532,25 +580,37 @@ struct ConfirmedFileImportView: View {
 
     private func fileSummary(_ batch: ConfirmedFileImportBatch) -> some View {
         let unsupportedDetail = batch.importsMarkdownAsNotes ? store.ui("仅支持 Markdown", "Markdown only") : store.ui("格式不支持", "Unsupported format")
+        let grouped = Dictionary(grouping: batch.candidates.map(\.sourceURL) + batch.failures.map(\.sourceURL)) { $0.lastPathComponent.lowercased() }
+        func sourceTitle(_ url: URL) -> String {
+            let name = url.lastPathComponent
+            guard let peers = grouped[name.lowercased()], peers.count > 1 else { return name }
+            var depth = 2
+            while depth < url.pathComponents.count && peers.contains(where: {
+                $0 != url && $0.pathComponents.suffix(depth).elementsEqual(url.pathComponents.suffix(depth))
+            }) { depth += 1 }
+            return url.pathComponents.suffix(depth).joined(separator: "/")
+        }
         let rows: [SummaryRow] = batch.candidates.map { c in
             let detail: (String, Color)? = switch c.disposition {
             case .ready: nil
-            case .duplicate: (store.ui("已存在", "Already exists"), WeiBeiTheme.tertiaryInk)
+            case .duplicate:
+                if let existing = c.existingCopy?.lastPathComponent, existing != c.sourceURL.lastPathComponent {
+                    (store.ui("已保存为 \(existing)", "Already saved as \(existing)"), WeiBeiTheme.tertiaryInk)
+                } else { (store.ui("已存在", "Already exists"), WeiBeiTheme.tertiaryInk) }
             case .conflict(let name): (store.ui("同名，另存为 \(name)", "Name conflict, save as \(name)"), WeiBeiTheme.failure)
             }
-            return SummaryRow(id: "c:\(c.id)", icon: StudyItemKind.detect(from: c.sourceURL).systemImage, title: c.sourceURL.lastPathComponent,
-                              detail: detail?.0, tint: nil, detailColor: detail?.1 ?? WeiBeiTheme.secondaryInk)
+            return SummaryRow(id: "c:\(c.id)", icon: StudyItemKind.detect(from: c.sourceURL).systemImage, title: sourceTitle(c.sourceURL),
+                              detail: detail?.0, tint: nil, detailColor: detail?.1 ?? WeiBeiTheme.secondaryInk, sourcePath: c.sourceURL.path)
         } + batch.unsupportedNames.enumerated().map {
             SummaryRow(id: "u:\($0):\($1)", icon: "nosign", title: $1, detail: unsupportedDetail, tint: WeiBeiTheme.accent)
         } + batch.failures.map {
-            SummaryRow(id: "f:\($0.id)", icon: "exclamationmark.triangle", title: $0.sourceURL.lastPathComponent, detail: $0.message, tint: WeiBeiTheme.failure)
+            SummaryRow(id: "f:\($0.id)", icon: "exclamationmark.triangle", title: sourceTitle($0.sourceURL), detail: $0.message, tint: WeiBeiTheme.failure, sourcePath: $0.sourceURL.path)
         }
         return VStack(alignment: .leading, spacing: 8) {
-            if !batch.sourceFolderNames.isEmpty {
-                Text(store.ui("可导入文稿 · \(batch.candidates.count)个", "Importable documents · \(batch.candidates.count)")).weiBeiText(12, weight: .semibold)
-            } else if rows.count > 1 {
-                Text(store.ui("\(rows.count)个文件", "\(rows.count) files")).weiBeiText(12, weight: .semibold)
-            }
+            let duplicates = batch.candidates.count - batch.additions
+            Text(store.ui("将新增 \(batch.additions) · 已存在 \(duplicates) · 不支持 \(batch.unsupportedNames.count) · 需处理 \(batch.failures.count)",
+                          "\(batch.additions) new · \(duplicates) existing · \(batch.unsupportedNames.count) unsupported · \(batch.failures.count) need attention"))
+                .weiBeiText(12, weight: .semibold).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 { Divider().overlay(WeiBeiTheme.hairline.opacity(0.30)) }
@@ -562,7 +622,7 @@ struct ConfirmedFileImportView: View {
                                 Text(detail).weiBeiText(12, weight: .medium).foregroundStyle(row.tint ?? row.detailColor).fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                    }.padding(.vertical, 6).help(row.title)
+                    }.padding(.vertical, 6).help(row.sourcePath ?? row.title)
                 }
             }
         }
@@ -628,6 +688,9 @@ struct ConfirmedFileImportView: View {
         return VStack(alignment: .leading, spacing: 14) {
             Text(summary).weiBeiText(13, weight: .semibold)
             if let statusNote { secondaryNote(statusNote) }
+            ForEach(batch.importedItems) { item in
+                Text(item.url?.lastPathComponent ?? item.title).weiBeiText(12).textSelection(.enabled)
+            }
             if !batch.failures.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     if let commonFailure { secondaryNote(commonFailure) }

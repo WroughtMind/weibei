@@ -16,6 +16,8 @@ struct CourseRelationPaperView: View {
     @State private var zoomScale: CGFloat = 1
     @State private var zoomGestureStartScale: CGFloat?
     @State private var fitScrollRequest = 0
+    @State private var visiblePages = 1
+    private var pageSize: Int { isCompact ? 36 : 72 }
     @State private var layoutCache = GraphPaperLayoutCache()
 
     private static let minZoom: CGFloat = 0.2
@@ -52,7 +54,7 @@ struct CourseRelationPaperView: View {
             materials: materials.map { graphItem(for: $0, kind: .material, courseOrder: courseOrder, courseTitles: courseTitles) },
             notes: notes.map { graphItem(for: $0, kind: .note, courseOrder: courseOrder, courseTitles: courseTitles) },
             links: store.noteSourceLinks, query: search, selectedNoteID: selectedNoteID, selectedMaterialID: selectedMaterialID,
-            showsOnlyUnlinked: effectiveScope == .unlinked, maxVisibleNodes: isCompact ? 36 : 72
+            showsOnlyUnlinked: effectiveScope == .unlinked, maxVisibleNodes: visiblePages * pageSize
         )
     }
 
@@ -89,6 +91,8 @@ struct CourseRelationPaperView: View {
         }
         .background(WeiBeiTheme.paper.opacity(0.94))
         .animation(WeiBeiMotion.hover, value: hoveredNodeID).animation(WeiBeiMotion.layout, value: effectiveScope.id)
+        .onChange(of: effectiveScope.id) { _, _ in visiblePages = 1 }
+        .onChange(of: search) { _, _ in visiblePages = 1 }
         .onAppear { if scope == nil { scope = defaultScope } }
         .onChange(of: store.courseWorkspaceCourseID) { _, newID in
             guard let newID, hasCourse(newID) else { return }
@@ -130,7 +134,7 @@ struct CourseRelationPaperView: View {
     private func courseScopeRow(title: String, detail: String, accent: Color, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Capsule().fill(accent).frame(width: 3, height: selected ? 28 : 18).opacity(selected ? 1 : 0.55)
+                Circle().fill(accent).frame(width: 6, height: 6).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).weiBeiText(12.5, weight: selected ? .semibold : .medium).foregroundStyle(WeiBeiTheme.ink).lineLimit(1)
                     Text(detail).weiBeiText(10.5).foregroundStyle(WeiBeiTheme.secondaryInk).lineLimit(1)
@@ -338,8 +342,11 @@ struct CourseRelationPaperView: View {
     }
 
     private func hiddenCountBadge(_ count: Int) -> some View {
-        Text(store.ui("其余 \(count) 项已收起", "\(count) more items hidden"))
-            .weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.secondaryInk).padding(.horizontal, 12).frame(height: 30)
+        Button { visiblePages += 1 } label: {
+            Label(store.ui("继续显示 · 还剩 \(count) 项", "Show more · \(count) remaining"), systemImage: "chevron.down")
+                .weiBeiText(12, weight: .medium).foregroundStyle(WeiBeiTheme.accent).padding(.horizontal, 12).frame(height: 30)
+        }
+            .buttonStyle(.plain).accessibilityIdentifier("course-relations-show-more")
             .background(WeiBeiTheme.paper.opacity(0.82), in: Capsule()).overlay(Capsule().stroke(WeiBeiTheme.hairline.opacity(0.72), lineWidth: 1))
     }
 

@@ -12,6 +12,16 @@ final class SelectionExperienceTests: XCTestCase {
         setenv("WEIBEI_SAFETY_TEST_MODE", "1", 1)
     }
 
+    func testReflowCanChangeSelectionHeightWithoutMovingItsLowerEdge() {
+        let interaction = WorkspaceInteractionState()
+        let end = SelectionPopoverAnchor(x: 170, y: 300, selectionHeight: 22)
+        interaction.selectionAnchor = end
+        var wrapped = end
+        wrapped.selectionHeight = 44
+        interaction.selectionAnchor = wrapped
+        XCTAssertEqual(interaction.selectionAnchor, wrapped)
+    }
+
     func testReaderTabsSwitchAndCloseWithReadingProgress() {
         let (_, store) = makeStore()
         let pdf = makeItem("paper", "Paper", kind: .pdf)
@@ -72,6 +82,51 @@ final class SelectionExperienceTests: XCTestCase {
         let reloaded = openStore(at: root, startsAtBlankEntries: false)
         XCTAssertEqual(reloaded.readerTabMaterials.map(\.id), [renamedA.id, c.id])
         XCTAssertEqual(reloaded.selectedMaterialItem?.id, c.id)
+    }
+
+    func testContinueFromBlankRestoresOrderedTabsFocusAndUnsentQuestion() throws {
+        let (root, store) = makeStore()
+        let a = makeItem("paper-a", "Alpha", kind: .pdf), b = makeItem("paper-b", "Beta", kind: .pdf)
+        let c = makeItem("paper-c", "Gamma", kind: .pdf)
+        store.importedItems = [a, b, c]
+        for item in [c, a, b] { store.openContextualItem(item.id, kind: .material) }
+        store.selectReaderTab(a.id)
+        store.updateReaderPageIndex(5)
+        let session = try XCTUnwrap(store.createStudySession(courseID: nil))
+        store.saveComposerDraft("不要在入口展示这句", for: session.id)
+        store.focus(.reader)
+        XCTAssertTrue(store.flushPendingWorkspaceSave())
+        let blank = openStore(at: root, startsAtBlankEntries: true)
+        XCTAssertTrue(blank.readerTabMaterials.isEmpty)
+        XCTAssertFalse(blank.lastWorkSummary.contains("不要在入口展示这句"))
+        blank.continueLastWork()
+        XCTAssertEqual(blank.readerTabMaterials.map(\.id), [c.id, a.id, b.id])
+        XCTAssertEqual(blank.selectedMaterialItem?.id, a.id)
+        XCTAssertEqual(blank.readerPageIndex, 5)
+        XCTAssertEqual(blank.readerTargetPageIndex, 5)
+        XCTAssertEqual(blank.focusedPane, .reader)
+        XCTAssertEqual(blank.composerDraft(for: session.id), "不要在入口展示这句")
+        blank.fileMissingSinceByItemID[c.id] = Date()
+        blank.continueLastWork()
+        XCTAssertEqual(blank.readerTabMaterials.map(\.id), [a.id, b.id])
+        XCTAssertTrue(blank.transientNoteStatus?.contains(c.title) == true)
+    }
+
+    func testAmbiguousSourceRequiresAnExplicitChoiceAndDiscussionFailureNamesItsType() {
+        let (_, store) = makeStore()
+        let a = makeItem("source-a", "第一讲", kind: .pdf), b = makeItem("source-b", "第一讲", kind: .pdf)
+        store.importedItems = [a, b]
+        XCTAssertFalse(store.openSourceReference("来源：第一讲，第 3 页"))
+        XCTAssertEqual(store.sourceChoices?.ids, [a.id, b.id])
+        XCTAssertNil(store.selectedMaterialItem)
+        store.commandPalettePresented = false
+        XCTAssertTrue(store.openSourceReference("来源：第一讲，第 3 页", itemID: b.id))
+        XCTAssertEqual(store.selectedMaterialItem?.id, b.id)
+        XCTAssertEqual(store.readerTargetPageIndex, 2)
+        var citation = AgentReplySource(itemID: nil, kind: .discussion, title: "课堂", label: "原讨论", excerpt: "")
+        citation.discussionID = UUID()
+        XCTAssertFalse(store.openAgentReplySource(citation))
+        XCTAssertTrue(store.transientNoteStatus?.contains(store.ui("讨论", "discussion")) == true)
     }
 
     func testReaderTabsIsolateByActiveCourseAndFormatProgress() {
@@ -320,6 +375,59 @@ final class SelectionExperienceTests: XCTestCase {
 
         XCTAssertEqual(store.composerDraft(for: sessionID), "我的问题")
         XCTAssertEqual(store.conversationQuotes(in: sessionID).map(\.text), ["保留的引用"])
+    }
+
+    func testMissingCourseRejectsInPlaceWithoutBlockingTheMainActorOnSave() async throws {
+        let (root, store) = makeStore(configureOpenAI: true)
+        let id = try XCTUnwrap(store.createStudySession(courseID: nil)?.id)
+        let question = "先解释为什么。\n  2. 再给一个例子。"
+        store.saveComposerDraft(question, for: id)
+        let reason = store.askAgent(targetCourseID: UUID(), targetSessionID: id)
+        XCTAssertNotNil(reason)
+        XCTAssertNil(store.importantOperationError)
+        XCTAssertFalse(store.isAgentRunning(in: id))
+        XCTAssertEqual(store.messages.first?.text, question)
+        XCTAssertEqual(store.messages.last?.retryQuestion, question)
+        XCTAssertEqual(store.composerDraft(for: id), question)
+        let saved = await store.flushPendingWorkspaceSaveAsync()
+        XCTAssertTrue(saved)
+        let reopened = openStore(at: root, startsAtBlankEntries: false)
+        XCTAssertEqual(reopened.activeStudySessionID, id)
+        XCTAssertEqual(reopened.composerDraft(for: id), question)
+        XCTAssertEqual(reopened.conversationMessages(in: id).last?.retryQuestion, question)
+    }
+
+    func testUnsentQuestionsCanBeSwitchedAndResumedWithoutBecomingHistory() async throws {
+        let (root, store) = makeStore()
+        store.showAgent = true
+        let first = try XCTUnwrap(store.createStudySession(courseID: nil)?.id)
+        XCTAssertEqual(store.createStudySession(courseID: nil)?.id, first)
+        store.saveComposerDraft("第一条\n  缩进", for: first)
+        let second = try XCTUnwrap(store.createStudySession(courseID: nil)?.id)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(store.composerDraft(for: second), "")
+        store.saveComposerDraft("第二条", for: second)
+        XCTAssertTrue(store.activateStudySession(first, expectedCourseID: nil, expectedScopeNeedsReview: false))
+        XCTAssertEqual(store.composerDraft(for: first), "第一条\n  缩进")
+        XCTAssertEqual(store.composerDraft(for: second), "第二条")
+        let saved = await store.flushPendingWorkspaceSaveAsync()
+        XCTAssertTrue(saved)
+        let reopened = openStore(at: root)
+        XCTAssertEqual(reopened.agentDraft, "")
+        XCTAssertEqual(Set(reopened.switchableStudySessions.map(\.id)), [first, second])
+        XCTAssertTrue(reopened.historicalStudySessions.isEmpty)
+        XCTAssertFalse(reopened.lastWorkSummary.contains("第一条"))
+        reopened.continueLastWork()
+        XCTAssertEqual(reopened.agentDraft, "第一条\n  缩进")
+        reopened.saveComposerDraft("改写后的提问", for: first)
+        reopened.continueLastWork()
+        XCTAssertEqual(reopened.agentDraft, "改写后的提问")
+        XCTAssertTrue(reopened.activateStudySession(second, expectedCourseID: nil, expectedScopeNeedsReview: false))
+        XCTAssertEqual(reopened.agentDraft, "第二条")
+        reopened.deleteStudySession(first)
+        reopened.deleteStudySession(second)
+        XCTAssertEqual(reopened.agentDraft, "")
+        XCTAssertTrue(reopened.switchableStudySessions.isEmpty)
     }
 
     func testUnsentConversationQuoteSurvivesWorkspaceReopenWithoutAQuestion() throws {
@@ -664,6 +772,24 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertEqual(store.selectedMaterialItem?.id, item.id)
         let request = try XCTUnwrap(store.excerptRevealRequest)
         XCTAssertEqual(request.recordID, record.id)
+        store.excerptRevealRequest = nil
+        let reference = "weibei-source://excerpt/\(record.id.uuidString)"
+        XCTAssertTrue(store.openSourceReference(reference))
+        XCTAssertEqual(store.excerptRevealRequest?.recordID, record.id)
+
+        // A link tapped in chat carries a URL. The same link in a note arrives as text.
+        let other = makeItem("unrelated", "excerpt", kind: .markdown)
+        store.importedItems.append(other)
+        store.select(itemID: other.id)
+        store.excerptRevealRequest = nil
+        XCTAssertTrue(store.openSourceReference(try XCTUnwrap(URL(string: reference))))
+        XCTAssertEqual(store.selectedMaterialItem?.id, item.id)
+        XCTAssertEqual(store.excerptRevealRequest?.recordID, record.id)
+        XCTAssertFalse(store.openSourceReference("weibei-source://excerpt/\(UUID().uuidString)"))
+        XCTAssertFalse(store.openSourceReference("weibei-source://missing/excerpt"))
+        XCTAssertFalse(store.openSourceReference("weibei-source-group://excerpt"))
+        XCTAssertEqual(store.selectedMaterialItem?.id, item.id)
+        XCTAssertNil(store.sourceChoices)
         let json = selectionRemarkMarksJSON([record], activeID: record.id, revealRequest: request)
         let marks = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
         XCTAssertEqual(marks.first?["reveal"] as? String, request.id.uuidString)
@@ -752,18 +878,39 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertFalse(store.selectionAskThreads.contains(where: { $0.id == thread.id }))
         XCTAssertFalse(store.studySessions.contains(where: { $0.id == thread.id }))
         XCTAssertTrue(store.studySessions.contains(where: { $0.id == parent.id }))
-        XCTAssertNotNil(store.pendingDeletionUndo)
-        XCTAssertEqual(store.transientNoteStatus, store.ui("已删除", "Deleted"))
+        XCTAssertEqual(store.pendingDeletions.count, 1)
+        XCTAssertTrue(store.transientNoteStatus?.contains(store.pendingDeletions.last?.subject ?? "") == true)
 
         store.undoPendingDeletion()
         XCTAssertTrue(store.selectionAskThreads.contains(where: { $0.id == thread.id }))
-        XCTAssertNil(store.pendingDeletionUndo)
+        XCTAssertTrue(store.pendingDeletions.isEmpty)
 
         store.deleteSelectionAskThread(thread.id)
         XCTAssertTrue(store.flushPendingWorkspaceSave())
         let reopened = openStore(at: root)
         XCTAssertFalse(reopened.selectionAskThreads.contains(where: { $0.id == thread.id }))
         XCTAssertTrue(reopened.studySessions.contains(where: { $0.id == parent.id }))
+    }
+
+    func testDeletionUndoBelongsOnlyToTheVisibleDeletionAndUnwindsInOrder() {
+        let (_, store) = makeStore()
+        let records = ["文稿甲", "文稿乙"].map { SelectionRemarkRecord(selectionText: "原句", remarkText: "", source: .document, ownerTitle: $0) }
+        store.selectionRemarkRecords = records
+        store.deleteExcerpt(records[0].id)
+        store.deleteExcerpt(records[1].id)
+        XCTAssertEqual(store.pendingDeletions.count, 2)
+        XCTAssertTrue(store.transientNoteStatus?.contains("文稿乙") == true)
+        store.undoPendingDeletion()
+        XCTAssertEqual(store.selectionRemarkRecords, [records[1]])
+        XCTAssertTrue(store.transientNoteStatus?.contains("文稿甲") == true)
+        store.showTransientNoteStatus("导入完成")
+        store.undoPendingDeletion()
+        XCTAssertTrue(store.pendingDeletions.isEmpty)
+        XCTAssertEqual(store.transientNoteStatus, "导入完成")
+        XCTAssertEqual(store.selectionRemarkRecords, [records[1]])
+        store.deleteExcerpt(records[1].id)
+        store.dismissTransientNoteStatus()
+        XCTAssertTrue(store.pendingDeletions.isEmpty)
     }
 
     func testRemarkDraftFollowsSelectionAnchorAndExcerptInsertsWithoutReplacing() throws {
@@ -790,6 +937,7 @@ final class SelectionExperienceTests: XCTestCase {
         XCTAssertEqual(command.kind, .insertMarkdown)
         XCTAssertTrue(command.markdown.contains("摘抄原文"))
         XCTAssertTrue(command.markdown.contains("批注一句"))
+        XCTAssertTrue(command.markdown.contains("weibei-source://excerpt/\(record.id.uuidString)"))
 
         store.deleteExcerpt(record.id)
         XCTAssertTrue(store.selectionRemarkRecords.isEmpty)

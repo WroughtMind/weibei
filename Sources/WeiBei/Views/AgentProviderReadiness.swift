@@ -51,10 +51,10 @@ struct AgentConnectionRecoveryView: View {
     static func isRelevant(_ failure: AgentFailureKind?) -> Bool { [.unauthorized, .insufficientQuota, .modelUnavailable].contains(failure) }
 
     var body: some View {
-        Button(store.ui("打开对话设置", "Open Chat Settings")) {
-            store.openConnectionSettings(at: failureKind == .modelUnavailable && AgentProviderReadiness.isConfigured(for: store) ? .model : .credentials)
+        SettingsTrigger(step: failureKind == .modelUnavailable && AgentProviderReadiness.isConfigured(for: store) ? .model : .credentials) { open in
+            Button(store.ui("打开对话设置", "Open Chat Settings"), action: open)
+                .buttonStyle(WeiBeiTextActionButtonStyle())
         }
-        .buttonStyle(WeiBeiTextActionButtonStyle())
     }
 }
 
@@ -73,11 +73,11 @@ struct AgentUnconfiguredHint: View {
                     Text(configured ? store.ui("选择模型后即可提问", "Choose a model to start chatting") : store.ui("还没有连接模型服务", "No model service connected yet"))
                         .weiBeiText(12.5, weight: .medium).foregroundStyle(WeiBeiTheme.ink)
                 }
-                Button(store.ui("打开对话设置", "Open Chat Settings")) {
-                    store.openConnectionSettings(at: configured ? .model : .credentials)
+                SettingsTrigger(step: configured ? .model : .credentials) { open in
+                    Button(store.ui("打开对话设置", "Open Chat Settings"), action: open)
+                        .accessibilityIdentifier("agent-open-connection-settings")
+                        .buttonStyle(WeiBeiTextActionButtonStyle(active: true))
                 }
-                .accessibilityIdentifier("agent-open-connection-settings")
-                .buttonStyle(WeiBeiTextActionButtonStyle(active: true))
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
             .background(WeiBeiEtchedBackdrop(shape: card, fill: WeiBeiTheme.paperRaised.opacity(0.45), stroke: WeiBeiTheme.hairline.opacity(0.5)))

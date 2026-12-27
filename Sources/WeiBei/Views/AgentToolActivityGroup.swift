@@ -45,39 +45,60 @@ struct AgentToolActivityGroup: View {
 
     private var running: Bool { message.completionState == .generating && message.toolActivities.contains { $0.state == .running } }
     private var expanded: Bool { ui.userExpanded ?? autoOpen ?? running }
+    private var failedCount: Int { message.toolActivities.count { $0.state == .failed } }
     private var heading: String {
         if running, let cur = message.toolActivities.last(where: { $0.state == .running }) {
-            return cur.name == "$web_search" ? store.ui("正在搜索网页", "Searching the web") : store.ui("正在", "Working: ") + title(cur.name)
+            if cur.name == "$web_search" { return store.ui("正在搜索网页", "Searching the web") }
+            guard let item = AgentActivityIcon.catalog[cur.name] else { return store.ui("正在处理", "Working") }
+            return store.ui("正在" + item.zh, item.en + "…")
         }
-        let kinds = message.toolActivities.map { AgentActivityIcon.catalog[$0.name]?.kind ?? .other }
-        let (s, r, o) = (kinds.filter { $0 == .search }.count, kinds.filter { $0 == .read }.count, kinds.filter { $0 == .other }.count)
-        var parts = [s > 0 ? store.ui("搜索 \(s) 次", "\(s) searches") : nil, r > 0 ? store.ui("读取 \(r) 次", "\(r) reads") : nil, o > 0 ? store.ui("执行 \(o) 项操作", "\(o) operations") : nil].compactMap { $0 }
-        if parts.isEmpty { parts = [store.ui("查看搜索来源", "View search sources")] }
-        if message.toolActivities.contains(where: { $0.state == .failed }) { parts.append(store.ui("有失败项", "Includes failures")) }
-        return parts.joined(separator: " · ")
+        let failed = failedCount
+        if failed == 1, message.toolActivities.contains(where: { $0.name == "weibei_course_read" && $0.state == .failed }) {
+            return store.ui("未能读取资料", "Couldn’t read the material")
+        }
+        if failed > 0 {
+            return store.ui("有 \(failed) 项操作未完成", failed == 1 ? "One action failed" : "\(failed) actions failed")
+        }
+        let read = message.toolActivities.contains { AgentActivityIcon.catalog[$0.name]?.kind == .read }
+        return read ? store.ui("查阅过程", "Reading activity") : store.ui("操作记录", "Activity")
+    }
+
+    private var disclosure: some View {
+        let headingText = heading
+        return Button { ui.userExpanded = !expanded } label: {
+            HStack(spacing: 2) {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .regular)).rotationEffect(.degrees(expanded ? 90 : 0)).frame(width: 16)
+                Text(headingText).lineLimit(1).overlay {
+                    if running && !reduceMotion {
+                        TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+                            GeometryReader { geo in
+                                let phase = tick.date.timeIntervalSince(ui.shimmerEpoch).truncatingRemainder(dividingBy: 3.4) / 3.4
+                                LinearGradient(colors: [.clear, WeiBeiTheme.ink.opacity(0.8), .clear], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: geo.size.width * 0.72).offset(x: geo.size.width * (phase * 1.72 - 0.72))
+                            }
+                        }.mask(Text(headingText).lineLimit(1)).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }.transaction { $0.animation = nil }
+            }.frame(minHeight: 26, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityValue(expanded ? store.ui("已展开", "Expanded") : store.ui("已折叠", "Collapsed"))
+        .accessibilityIdentifier("chat-activity-toggle")
+        .help(expanded ? store.ui("收起详情", "Hide details") : store.ui("展开详情", "Show details"))
     }
 
     var body: some View {
-        let headingText = heading
         VStack(alignment: .leading, spacing: 0) {
-            Button { ui.userExpanded = !expanded } label: {
+            if message.sources.isEmpty {
+                disclosure
+            } else if running || failedCount > 0 {
+                disclosure
+                AgentReplySourceTags(sources: message.sources)
+            } else {
                 HStack(spacing: 6) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .regular)).rotationEffect(.degrees(expanded ? 90 : 0)).frame(width: 22)
-                    Text(headingText).lineLimit(1).overlay {
-                        if running && !reduceMotion {
-                            TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
-                                GeometryReader { geo in
-                                    let phase = tick.date.timeIntervalSince(ui.shimmerEpoch).truncatingRemainder(dividingBy: 3.4) / 3.4
-                                    LinearGradient(colors: [.clear, WeiBeiTheme.ink.opacity(0.8), .clear], startPoint: .leading, endPoint: .trailing)
-                                        .frame(width: geo.size.width * 0.72).offset(x: geo.size.width * (phase * 1.72 - 0.72))
-                                }
-                            }.mask(Text(headingText).lineLimit(1)).allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }.transaction { $0.animation = nil }
-                }.frame(height: 26, alignment: .leading).contentShape(Rectangle())
+                    AgentReplySourceTags(sources: message.sources)
+                    disclosure.fixedSize()
+                }
             }
-            .buttonStyle(.plain).accessibilityValue(expanded ? store.ui("已展开", "Expanded") : store.ui("已折叠", "Collapsed"))
-
             AgentActivityRevealLayout(progress: expanded ? 1 : 0) {
                 TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !ui.revealing)) { tick in
                     VStack(alignment: .leading, spacing: 0) {

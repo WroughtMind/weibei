@@ -49,7 +49,7 @@ public enum StudyItemKind: String, Codable, CaseIterable, Identifiable, Sendable
     }
 }
 
-public enum PaneFocus: String, Codable, Hashable { case library, reader, notes, agent }
+public enum PaneFocus: String, Codable, Hashable, Sendable { case library, reader, notes, agent }
 
 public enum WorkspacePaneRole: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case reader, agent, notes

@@ -116,7 +116,7 @@ final class SessionMessageExternalizationTests: XCTestCase {
     }
 
     /// 聊天保存失败后正文仍在，重试会把新增消息真正写进同一个会话文件。
-    func testFailedSaveRetriesNewMessagesToSessionFile() throws {
+    func testFailedSaveRetriesNewMessagesToSessionFile() async throws {
         let session = makeSession(title: "重试", texts: ["原问"])
         let root = try seedLegacyWorkspace(sessions: [session], activeID: session.id)
         let failureFlag = root.appendingPathComponent("fail-workspace-save")
@@ -131,7 +131,8 @@ final class SessionMessageExternalizationTests: XCTestCase {
             },
             startsCourseFileMaintenance: false
         )
-        XCTAssertTrue(store.flushPendingWorkspaceSave())
+        let initial = await store.flushPendingWorkspaceSaveAsync()
+        XCTAssertTrue(initial)
         XCTAssertTrue(activate(session.id, in: store))
 
         let file = StudySessionMessageFile.fileURL(sessionID: session.id, in: root)
@@ -139,13 +140,15 @@ final class SessionMessageExternalizationTests: XCTestCase {
         try Data().write(to: failureFlag)
 
         store.appendAgentMessage(AgentMessage(role: .user, text: "追加一句", source: nil))
-        XCTAssertFalse(store.flushPendingWorkspaceSave())
+        let saved = await store.flushPendingWorkspaceSaveAsync()
+        XCTAssertFalse(saved)
         XCTAssertEqual(store.workspaceSaveFailure?.kind, .workspaceChangesUnwritten)
         XCTAssertEqual(store.messages.map(\.text), ["原问", "追加一句"])
         XCTAssertEqual(try Data(contentsOf: file), savedBytes)
 
         try FileManager.default.removeItem(at: failureFlag)
-        XCTAssertTrue(store.retryWorkspaceSave())
+        let retried = await store.retryWorkspaceSave()
+        XCTAssertTrue(retried)
         XCTAssertNil(store.workspaceSaveFailure)
         XCTAssertEqual(try decodePersistedMessages(at: file).map(\.text), ["原问", "追加一句"])
     }

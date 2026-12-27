@@ -31,7 +31,7 @@ struct AgentComposerTextEditor: UIViewRepresentable {
         }
         if c.appliedLineLimit != lineLimit { (c.appliedLineLimit, dirty) = (lineLimit, true) }
         if view.accessibilityLabel != accessibilityLabel { view.accessibilityLabel = accessibilityLabel }
-        view.submitsAgentDraft = submitsAgentDraft
+        view.submitAgentDraft = submitsAgentDraft ? submit : nil
         if view.markedTextRange == nil, view.text != text {
             let accepted = !view.hasText && view.acceptSuggestion != nil
             view.text = text
@@ -67,6 +67,7 @@ struct AgentComposerTextEditor: UIViewRepresentable {
         func textViewDidEndEditing(_ textView: UITextView) { (parent.active, parent.focused.wrappedValue) = (false, false) }
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             guard text == "\n", textView.markedTextRange == nil, (textView as? ComposerTextView)?.shiftPressed != true else { return true }
+            guard !parent.submitsAgentDraft else { return true }
             parent.submit()
             return false
         }
@@ -74,14 +75,19 @@ struct AgentComposerTextEditor: UIViewRepresentable {
             DispatchQueue.main.async { [weak self, weak view] in
                 guard let self, let view, view.bounds.width > 1 else { return }
                 let h = AgentComposerTextEditor.heights(view, width: view.bounds.width, lineLimit: parent.lineLimit), scrolls = h.content > h.fitted + 1
-                if view.isScrollEnabled != scrolls { view.isScrollEnabled = scrolls }
+                if view.isScrollEnabled != scrolls {
+                    view.isScrollEnabled = scrolls
+                    if !scrolls { view.contentOffset = .zero }
+                    else if view.isFirstResponder, view.markedTextRange == nil { view.scrollRangeToVisible(view.selectedRange) }
+                }
                 if abs(parent.measuredHeight - h.fitted) > 0.5 { parent.measuredHeight = h.fitted }
             }
         }
     }
 
     final class ComposerTextView: UITextView {
-        var submitsAgentDraft = true, shiftPressed = false
+        var submitAgentDraft: (() -> Void)?
+        var shiftPressed = false
         var acceptSuggestion: (() -> Bool)?, onAttachment: (() -> Void)?, onLayout: ((UITextView) -> Void)?
         override func layoutSubviews() {
             super.layoutSubviews()

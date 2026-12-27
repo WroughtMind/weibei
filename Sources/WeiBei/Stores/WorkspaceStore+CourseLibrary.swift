@@ -141,6 +141,7 @@ extension WorkspaceStore {
     func configureCourseLibrary(at rootURL: URL) throws { try waitForCourseFileOperation { try await self.configureCourseLibraryAsync(at: rootURL) } }
 
     func configureCourseLibraryAsync(at rootURL: URL) async throws {
+        await pendingCourseRecovery?.value
         let canonicalRoot = try PathPolicy.existingDirectory(rootURL)
         try validateLibraryRoot(canonicalRoot)
         guard let identity = importedFileIdentityResolver(canonicalRoot) else { throw CourseProjectRootError.rootIdentityUnavailable }
@@ -155,7 +156,8 @@ extension WorkspaceStore {
         let prevScope = activeCourseSecurityScopes["library"], rollbackCore = captureCoreCourseRollback()
         let prevLib = (courseLibraryRootPath, courseLibraryRootIdentity, courseLibraryRootBookmarkData, courseLibraryRootURL, courseLibraryUnavailableReason)
         (activeCourseSecurityScopes["library"], courseLibraryRootPath, courseLibraryRootIdentity, courseLibraryRootBookmarkData, courseLibraryRootURL, courseLibraryUnavailableReason) = (scopedURL, resolvedRoot.path, identity, bookmark, resolvedRoot, nil)
-        _ = await restoreCourseReferencesInsideLibraryAsync()
+        let restored = restoreCourseReferencesInsideLibrary()
+        if !restored.sealed.isEmpty { _ = await recoverSealedCourses(restored.sealed, in: resolvedRoot) }
         for course in courses where resolvedCourseRootURLs[course.id] != nil { _ = resolveCourseOwnedItems(for: course.id) }
         guard await persistWorkspaceNow(skippingPortableCourseIDs: Set(courses.map(\.id))) else {
             courseSecurityScopeStopper(scopedURL)
@@ -175,7 +177,7 @@ extension WorkspaceStore {
         }
     }
 
-    private func acquireSecurityScopedRoot(_ canonicalRoot: URL, expectedIdentity: ImportedFileIdentity) throws -> (bookmark: Data, scopedURL: URL, resolvedRoot: URL) {
+    func acquireSecurityScopedRoot(_ canonicalRoot: URL, expectedIdentity: ImportedFileIdentity) throws -> (bookmark: Data, scopedURL: URL, resolvedRoot: URL) {
         guard let bookmark = courseRootBookmarkMaker(canonicalRoot) else { throw CourseProjectRootError.bookmarkUnavailable }
         guard let resolution = courseRootBookmarkResolver(bookmark) else { throw CourseProjectRootError.bookmarkResolutionFailed }
         let scopedURL = resolution.url
@@ -1066,7 +1068,9 @@ extension WorkspaceStore {
             guard readTransactionEntry(at: dirURL) == entry, dirURL.withUnsafeFileSystemRepresentation({ $0.map { Darwin.rmdir($0) == 0 } ?? false }) else { return }
         }
         guard importedFileIdentityResolver(root) == expected.rootIdentity else { return }
-        _ = root.withUnsafeFileSystemRepresentation { $0.map { Darwin.rmdir($0) == 0 } ?? false }
+        root.withUnsafeFileSystemRepresentation { path in
+            if let path { _ = Darwin.rmdir(path) }
+        }
     }
 
     // MARK: - Root Validation, Restoration & Discovery
@@ -1105,6 +1109,7 @@ extension WorkspaceStore {
 
     @discardableResult
     func restoreCourseProjectRoots() -> Bool {
+        guard pendingCourseRecovery == nil else { return false }
         var changed = false
         (courseLibraryRootURL, courseLibraryUnavailableReason) = (nil, nil)
         resolvedCourseRootURLs.removeAll()
@@ -1113,16 +1118,37 @@ extension WorkspaceStore {
         else if courseLibraryRootPath != nil || courseLibraryRootIdentity != nil || courseLibraryRootBookmarkData != nil {
             courseLibraryUnavailableReason = courseLibraryUnavailableReason ?? ui("原资料库暂时无法连接；课程记录和文件仍在原位置。请重新选择原来的资料库。", "The original library could not be reconnected. Course records and files remain in their original location. Re-select the original library.")
         }
-        return (courses.contains(where: { $0.sourceRootRelativePath != nil }) && ((try? waitForCourseFileOperation { await self.restoreCourseReferencesInsideLibraryAsync() }) ?? false)) || changed
+        let restored = restoreCourseReferencesInsideLibrary()
+        // Only a crash between registering an import and consuming its export seal
+        // needs a background tree check. Never pump the main run loop during init.
+        if !restored.sealed.isEmpty, let libraryRoot = courseLibraryRootURL {
+            pendingCourseRecovery = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { pendingCourseRecovery = nil }
+                let recovered = await recoverSealedCourses(restored.sealed, in: libraryRoot)
+                guard !recovered.isEmpty else { return }
+                restorePortableCourseStates(only: recovered)
+                rebuildCourseMembershipsFromStorage()
+                for id in recovered { resolveCourseOwnedItems(for: id) }
+                courseDocumentSearchIndex.synchronize(allItems)
+                invalidateAgentContext()
+                save()
+            }
+        }
+        return restored.changed || changed
     }
 
-    private func restoreCourseReferencesInsideLibraryAsync() async -> Bool {
+    private struct SealedCourse {
+        let id: UUID, root: URL, identity: ImportedFileIdentity, manifestData: Data
+    }
+
+    private func restoreCourseReferencesInsideLibrary() -> (changed: Bool, sealed: [SealedCourse]) {
         guard let libraryRoot = courseLibraryRootURL else {
             let reason = courseLibraryUnavailableReason ?? ui("课程文件夹暂时不可用；文件仍在原位置。请重新选择原来的资料库。", "The course folder is temporarily unavailable. Files remain in their original location. Re-select the original library.")
             for course in courses where course.sourceRootRelativePath != nil { courseRootUnavailableReasons[course.id] = reason }
-            return false
+            return (false, [])
         }
-        var changed = false
+        var changed = false, sealed: [SealedCourse] = []
         for index in courses.indices {
             guard let relativePath = courses[index].sourceRootRelativePath else { continue }
             let courseID = courses[index].id
@@ -1131,17 +1157,53 @@ extension WorkspaceStore {
                 courseRootUnavailableReasons[courseID] = ui("课程文件夹当前不可用；文件仍在原位置。请重新选择原来的资料库。", "The course folder is unavailable. Files remain in their original location. Re-select the original library.")
                 continue
             }
-            do { try await validateRestoredCourseRootAsync(resolvedURL, course: courses[index], mustBeInsideLibrary: true) } catch {
-                recordCourseLibraryUIFailure(error, operation: "validate_restored_course_root", path: resolvedURL)
-                courseRootUnavailableReasons[courseID] = ui("课程文件夹当前无法安全读取；魏碑没有修改其中内容。请重新选择原来的资料库。", "The course folder cannot be read safely. WeiBei did not modify its contents. Re-select the original library.")
-                continue
-            }
-            resolvedCourseRootURLs[courseID] = resolvedURL
-            courseRootUnavailableReasons.removeValue(forKey: courseID)
-            if let liveID = importedFileIdentityResolver(resolvedURL), courses[index].sourceRootIdentity != liveID { (courses[index].sourceRootIdentity, changed) = (liveID, true) }
-            if courses[index].sourceRootRelativePath != nextRelPath { (courses[index].sourceRootRelativePath, courses[index].updatedAt, changed) = (nextRelPath, Date(), true) }
+            do {
+                if let pending = try inspectRestoredCourseRoot(resolvedURL, course: courses[index], mustBeInsideLibrary: true) {
+                    courseRootUnavailableReasons[courseID] = ui("正在核对上次导入的课程文件…", "Checking files from the interrupted course import…")
+                    sealed.append(pending)
+                    continue
+                }
+                if attachRestoredCourse(at: index, root: resolvedURL, relativePath: nextRelPath) { changed = true }
+            } catch { recordInvalidCourseRoot(error, id: courseID, root: resolvedURL) }
+        }
+        return (changed, sealed)
+    }
+
+    private func attachRestoredCourse(at index: Int, root: URL, relativePath: String) -> Bool {
+        let id = courses[index].id
+        resolvedCourseRootURLs[id] = root
+        courseRootUnavailableReasons.removeValue(forKey: id)
+        var changed = false
+        if let liveID = importedFileIdentityResolver(root), courses[index].sourceRootIdentity != liveID {
+            courses[index].sourceRootIdentity = liveID
+            changed = true
+        }
+        if courses[index].sourceRootRelativePath != relativePath {
+            (courses[index].sourceRootRelativePath, courses[index].updatedAt) = (relativePath, Date())
+            changed = true
         }
         return changed
+    }
+
+    private func recordInvalidCourseRoot(_ error: Error, id: UUID, root: URL) {
+        recordCourseLibraryUIFailure(error, operation: "validate_restored_course_root", path: root)
+        courseRootUnavailableReasons[id] = ui("课程文件夹当前无法安全读取；魏碑没有修改其中内容。请重新选择原来的资料库。", "The course folder cannot be read safely. WeiBei did not modify its contents. Re-select the original library.")
+    }
+
+    private func recoverSealedCourses(_ pending: [SealedCourse], in library: URL) async -> Set<UUID> {
+        var recovered = Set<UUID>()
+        for item in pending {
+            guard courseLibraryRootURL == library, course(withID: item.id) != nil else { continue }
+            do {
+                try await normalizeSealedCourse(item)
+                guard courseLibraryRootURL == library, let index = courses.firstIndex(where: { $0.id == item.id }) else { continue }
+                guard importedFileIdentityResolver(item.root) == item.identity,
+                      let relative = PathPolicy.relativePath(of: item.root, inside: library) else { throw CourseProjectRootError.manifestMismatch }
+                _ = attachRestoredCourse(at: index, root: item.root, relativePath: relative)
+                recovered.insert(item.id)
+            } catch { recordInvalidCourseRoot(error, id: item.id, root: item.root) }
+        }
+        return recovered
     }
 
     func discoverTopLevelCourseFolders() {
@@ -1157,6 +1219,7 @@ extension WorkspaceStore {
             let name = child.lastPathComponent
             guard !Self.reservedCommonDirs.contains(name) else { continue }
             if let index = courses.firstIndex(where: { $0.sourceRootRelativePath == name || courseRootURL(for: $0.id) == child }) {
+                guard courseRootUnavailableReasons[courses[index].id] == nil else { continue }
                 if courses[index].sourceRootIdentity != identity { courses[index].sourceRootIdentity = identity }
                 ensureCourseScaffold(at: child)
                 continue
@@ -1189,6 +1252,12 @@ extension WorkspaceStore {
     }
 
     private func validateRestoredCourseRootAsync(_ root: URL, course: Course, mustBeInsideLibrary: Bool) async throws {
+        if let sealed = try inspectRestoredCourseRoot(root, course: course, mustBeInsideLibrary: mustBeInsideLibrary) {
+            try await normalizeSealedCourse(sealed)
+        }
+    }
+
+    private func inspectRestoredCourseRoot(_ root: URL, course: Course, mustBeInsideLibrary: Bool) throws -> SealedCourse? {
         try validateCourseProjectRoot(root, identity: course.sourceRootIdentity, mustBeInsideLibrary: mustBeInsideLibrary, excludingCourseID: course.id)
         let liveID = importedFileIdentityResolver(root)
         let identityMatches = course.sourceRootIdentity.flatMap { expected in liveID.map { expected.matchesAcrossVolumeDrift($0) } } ?? false
@@ -1197,13 +1266,19 @@ extension WorkspaceStore {
         let manifestData = try FileWorker.readBoundedRegularFile(at: manifestURL, maximumByteCount: 1_048_576)
         let manifest = try JSONDecoder().decode(CourseProjectManifest.self, from: manifestData)
         guard manifest.courseID == course.id, manifest.schemaVersion == CourseProjectManifest.currentSchemaVersion else { throw CourseProjectRootError.manifestMismatch }
-        if manifest.portableExport != nil {
-            guard let expectedRootID = liveID ?? course.sourceRootIdentity else { throw CourseProjectRootError.manifestMismatch }
-            let snapshot = try await courseProjectFileWorker.adoptionSnapshot(at: root, expectedRootIdentity: expectedRootID)
-            lastPortableAdoptionReadRanOnMainThread = false
-            guard snapshot.manifest.courseID == course.id, snapshot.manifest.portableExport != nil, snapshot.manifestData == manifestData else { throw CourseProjectRootError.manifestMismatch }
-            try await courseProjectFileWorker.normalizePortableCourseManifest(with: CourseProjectManifest(courseID: course.id).encoded(), at: manifestURL, expectedDirectoryIdentity: snapshot.metadataIdentity, expectedPreviousData: snapshot.manifestData)
-        }
+        guard manifest.portableExport != nil else { return nil }
+        guard let expectedRootID = liveID ?? course.sourceRootIdentity else { throw CourseProjectRootError.manifestMismatch }
+        return SealedCourse(id: course.id, root: root, identity: expectedRootID, manifestData: manifestData)
+    }
+
+    private func normalizeSealedCourse(_ item: SealedCourse) async throws {
+        let snapshot = try await courseProjectFileWorker.adoptionSnapshot(at: item.root, expectedRootIdentity: item.identity)
+        lastPortableAdoptionReadRanOnMainThread = false
+        guard snapshot.manifest.courseID == item.id, snapshot.manifest.portableExport != nil,
+              snapshot.manifestData == item.manifestData else { throw CourseProjectRootError.manifestMismatch }
+        try await courseProjectFileWorker.normalizePortableCourseManifest(
+            with: CourseProjectManifest(courseID: item.id).encoded(), at: item.root.appendingPathComponent(".weibei/course.json"),
+            expectedDirectoryIdentity: snapshot.metadataIdentity, expectedPreviousData: snapshot.manifestData)
     }
 
     func findDirectory(with identity: ImportedFileIdentity, inside libraryRoot: URL) -> URL? {
@@ -1227,7 +1302,7 @@ extension WorkspaceStore {
     private typealias PreparedCourseRemoval = (course: Course, root: URL?, rootIdentity: ImportedFileIdentity?, token: UUID, allowsUnsavedRemoval: Bool)
 
     private func withCourseRemoval<T>(_ courseID: UUID, requiresAvailableRoot: Bool, riskContext: UserOperationRiskCenter.Context, body: (PreparedCourseRemoval) async throws -> T) async throws -> T {
-        guard activeCourseRemovalTransactionID == nil else { throw CourseRemovalError.courseBusy }
+        guard activeCourseRemovalTransactionID == nil, libraryMigrationProgress == nil else { throw CourseRemovalError.courseBusy }
         let txID = UUID()
         activeCourseRemovalTransactionID = txID
         defer { if activeCourseRemovalTransactionID == txID { activeCourseRemovalTransactionID = nil } }
@@ -1262,6 +1337,30 @@ extension WorkspaceStore {
     }
 
     func courseHasNeverHadFolder(_ courseID: UUID) -> Bool { course(withID: courseID).map { $0.sourceRootRelativePath == nil && $0.sourceRootIdentity == nil } ?? false }
+
+    func canOfferCourseDeletion(_ course: Course) async -> Bool {
+        if courseHasNeverHadFolder(course.id) { return true }
+        guard let root = courseRootURL(for: course.id), courseRootUnavailableReasons[course.id] == nil else { return false }
+        return await Task.detached(priority: .userInitiated) {
+            guard let data = try? FileWorker.readBoundedRegularFile(at: root.appendingPathComponent(".weibei/course.json"), maximumByteCount: 1_048_576),
+                  let manifest = try? JSONDecoder().decode(CourseProjectManifest.self, from: data) else { return false }
+            return manifest.courseID == course.id && manifest.schemaVersion == CourseProjectManifest.currentSchemaVersion
+        }.value
+    }
+
+    func reconnectCourseFolder(_ id: UUID) async throws {
+        guard let course = course(withID: id), let path = course.sourceRootRelativePath, !libraryLocationBusy else {
+            throw CourseRemovalError.courseRootUnavailable
+        }
+        if courseLibraryRootURL == nil { _ = bindLibraryRootFromBookmark() || bindLibraryRootOnThisComputer() }
+        guard let library = courseLibraryRootURL,
+              let root = resolveRegisteredCourseFolder(relativePath: path, expectedIdentity: course.sourceRootIdentity, courseID: id, inside: library),
+              let identity = importedFileIdentityResolver(root), courseManifestCourseID(at: root) == id else {
+            throw CourseRemovalError.courseRootUnavailable
+        }
+        _ = try await refreshAdoptedCourse(course, at: root, identity: identity)
+        refreshRuntimeItemURLs()
+    }
 
     func deleteCourse(_ courseID: UUID) async throws {
         guard course(withID: courseID) != nil else { throw CourseRemovalError.courseNotFound }
@@ -1465,11 +1564,6 @@ extension WorkspaceStore {
         if activeCourseID == courseID { activeCourseID = courses.first?.id }
         if courseWorkspaceCourseID == courseID { (courseWorkspaceCourseID, courseWorkspaceDestination, courseWorkspaceTargetItemID) = (nil, .hub, nil) }
         ensureActiveStudySession()
-        if let activeStudySessionID { restoreAgentDraft(for: activeStudySessionID) }
-        if let activeStudySession {
-            messages = activeStudySession.messages
-            restoreAgentReplyState(from: activeStudySession)
-        }
         coursePortableStateRevisions.removeValue(forKey: courseID)
         coursePortableStateDigests.removeValue(forKey: courseID)
         dirtyPortableCourseIDs.remove(courseID)
@@ -1498,6 +1592,7 @@ extension WorkspaceStore {
     }
 
     private func beginCourseFileMutation(courseIDs: Set<UUID>, itemIDs: Set<String> = []) throws {
+        guard !libraryMigrationInFlight else { throw CourseProjectRootError.libraryOperationInProgress }
         guard courseIDs.allSatisfy({ id in courses.contains { $0.id == id } }) else { throw CourseOwnedFileError.courseNotFound }
         guard courseIDs.allSatisfy({ activeCourseRemovalTokens[$0] == nil }) else { throw CoursePortableExportError.unstableCourseState }
         guard itemIDs.allSatisfy({ id in importedItems.contains { $0.id == id } }) else { throw CourseOwnedFileError.unsupportedFile }
